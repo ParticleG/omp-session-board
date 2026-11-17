@@ -85,6 +85,19 @@ describe("collectDone", () => {
 		const done = await collectDone(baseline, NOW);
 		expect(done.files).toEqual([{ path: "both.txt", status: "M" }]);
 	});
+
+	test("a pruned baseline snapshot falls back to HEAD at baseline", async () => {
+		const repo = tempDir("sb-git-pruned");
+		git(repo, "init", "-q", "-b", "main");
+		fs.writeFileSync(path.join(repo, "a.txt"), "a\n");
+		git(repo, "add", "a.txt");
+		git(repo, "commit", "-q", "-m", "base");
+		const baseline = await captureBaseline(repo);
+		fs.writeFileSync(path.join(repo, "a.txt"), "agent edit\n");
+		const done = await collectDone({ ...baseline, snapshot: "0".repeat(40) }, NOW);
+		expect(done.error).toBeNull();
+		expect(done.files).toEqual([{ path: "a.txt", status: "M" }]);
+	});
 });
 
 test("parseNameStatus keeps the new path of renames and copies", () => {

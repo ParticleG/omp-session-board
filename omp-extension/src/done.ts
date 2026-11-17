@@ -133,7 +133,7 @@ export async function collectDone(baseline: Baseline, now: string, git: GitRunne
 	}
 	const repo = baseline.repo;
 	done.head = await headOf(git, repo);
-	const from = baseline.snapshot ?? baseline.head ?? EMPTY_TREE;
+	const base = baseline.head ?? EMPTY_TREE;
 
 	if (done.head !== null) {
 		const range = baseline.head === null ? [done.head] : [`${baseline.head}..${done.head}`];
@@ -145,7 +145,11 @@ export async function collectDone(baseline: Baseline, now: string, git: GitRunne
 		done.commits = parseLog(log.stdout);
 	}
 
-	const diff = await git(["diff", "--name-status", "-z", "--find-renames", from], repo);
+	const diffFrom = (from: string) => git(["diff", "--name-status", "-z", "--find-renames", from], repo);
+	let diff = await diffFrom(baseline.snapshot ?? base);
+	// The snapshot is an unreferenced commit that `git gc` eventually prunes; then
+	// pre-existing edits can no longer be told apart and HEAD at baseline is the best base left.
+	if (diff.code !== 0 && baseline.snapshot !== null) diff = await diffFrom(base);
 	if (diff.code !== 0) {
 		done.error = diff.stderr.trim() || `git diff exited ${diff.code}`;
 		return done;
