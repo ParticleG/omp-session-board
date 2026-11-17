@@ -1,0 +1,177 @@
+{
+	"$schema": "https://json-schema.org/draft/2020-12/schema",
+	"$id": "https://github.com/ParticleG/omp-session-board/schema/session.v1.schema.json",
+	"title": "omp-session-board session state, version 1",
+	"type": "object",
+	"additionalProperties": false,
+	"required": [
+		"schema",
+		"sessionId",
+		"title",
+		"cwd",
+		"sessionFile",
+		"backend",
+		"tern",
+		"tracking",
+		"live",
+		"startedAt",
+		"heartbeatAt",
+		"endedAt",
+		"turn",
+		"resume",
+		"decided",
+		"done",
+		"columns",
+		"writer"
+	],
+	"properties": {
+		"schema": { "const": "omp-session-board/session@1" },
+		"sessionId": { "type": "string", "minLength": 1 },
+		"title": { "type": "string" },
+		"cwd": { "type": "string" },
+		"sessionFile": { "type": ["string", "null"] },
+		"backend": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["kind", "pid"],
+			"properties": {
+				"kind": { "type": "string", "minLength": 1 },
+				"pid": { "type": "integer" }
+			}
+		},
+		"tern": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["pane"],
+			"properties": { "pane": { "type": ["integer", "null"] } }
+		},
+		"tracking": { "type": "boolean" },
+		"live": { "type": "boolean" },
+		"startedAt": { "$ref": "#/$defs/time" },
+		"heartbeatAt": { "$ref": "#/$defs/time" },
+		"endedAt": { "$ref": "#/$defs/timeOrNull" },
+		"turn": { "type": "integer", "minimum": 0 },
+		"resume": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["argv", "cwd"],
+			"properties": {
+				"argv": { "type": "array", "minItems": 1, "items": { "type": "string" } },
+				"cwd": { "type": "string" }
+			}
+		},
+		"decided": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["updatedAt", "items", "dropped"],
+			"properties": {
+				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
+				"items": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["at", "text"],
+						"properties": {
+							"at": { "$ref": "#/$defs/time" },
+							"text": { "type": "string", "minLength": 1 }
+						}
+					}
+				},
+				"dropped": { "type": "integer", "minimum": 0 }
+			}
+		},
+		"done": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["updatedAt", "repo", "baseline", "head", "commits", "files", "error"],
+			"properties": {
+				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
+				"repo": { "type": ["string", "null"] },
+				"baseline": { "type": ["string", "null"] },
+				"head": { "type": ["string", "null"] },
+				"commits": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["sha", "subject"],
+						"properties": {
+							"sha": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
+							"subject": { "type": "string" }
+						}
+					}
+				},
+				"files": {
+					"type": "array",
+					"items": {
+						"type": "object",
+						"additionalProperties": false,
+						"required": ["path", "status"],
+						"properties": {
+							"path": { "type": "string", "minLength": 1 },
+							"status": { "type": "string", "minLength": 1 }
+						}
+					}
+				},
+				"error": { "type": ["string", "null"] }
+			}
+		},
+		"columns": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["goal", "inProgress", "waitingOnMe", "next"],
+			"properties": {
+				"goal": { "$ref": "#/$defs/column" },
+				"inProgress": { "$ref": "#/$defs/column" },
+				"waitingOnMe": { "$ref": "#/$defs/column" },
+				"next": { "$ref": "#/$defs/column" }
+			}
+		},
+		"writer": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["model", "resolved", "state", "coveredTurn", "lastRunAt", "lastError", "lastDelta"],
+			"properties": {
+				"model": { "type": "string", "minLength": 1 },
+				"resolved": { "type": ["string", "null"] },
+				"state": { "enum": ["idle", "running", "failed", "disabled"] },
+				"coveredTurn": { "type": "integer", "minimum": 0 },
+				"lastRunAt": { "$ref": "#/$defs/timeOrNull" },
+				"lastError": { "type": ["string", "null"] },
+				"lastDelta": {
+					"oneOf": [
+						{ "type": "null" },
+						{
+							"type": "object",
+							"additionalProperties": false,
+							"required": ["fromEntry", "toEntry", "entries", "bytes", "reset"],
+							"properties": {
+								"fromEntry": { "type": ["string", "null"] },
+								"toEntry": { "type": ["string", "null"] },
+								"entries": { "type": "integer", "minimum": 0 },
+								"bytes": { "type": "integer", "minimum": 0 },
+								"reset": { "type": "boolean" }
+							}
+						}
+					]
+				}
+			}
+		}
+	},
+	"$defs": {
+		"time": { "type": "string", "format": "date-time" },
+		"timeOrNull": { "oneOf": [{ "type": "null" }, { "type": "string", "format": "date-time" }] },
+		"column": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["text", "updatedAt", "coversTurn", "status"],
+			"properties": {
+				"text": { "type": ["string", "null"] },
+				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
+				"coversTurn": { "type": "integer", "minimum": 0 },
+				"status": { "enum": ["pending", "fresh", "stale", "failed"] }
+			}
+		}
+	}
+}

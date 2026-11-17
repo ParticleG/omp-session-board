@@ -1,0 +1,7 @@
+schema = 1
+id = "session-board"
+name = "Session Board"
+version = "0.1.0"
+description = "One panel with every tracked agent session: goal, your decisions, git work, current step, what waits on you, next step."
+icon = "layout"
+window = "window.luau"
