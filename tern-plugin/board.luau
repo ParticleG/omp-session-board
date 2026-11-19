@@ -15,10 +15,15 @@ board.HEARTBEAT_STALE_S = 120
 -- An untracked session's file left by a crash is not shown and is cleaned up after this.
 board.UNTRACKED_GONE_S = 600
 
-export type GroupId = "need" | "working" | "done" | "idle" | "exited" | "archived"
+export type GroupId = "need" | "turn" | "working" | "done" | "idle" | "exited" | "archived"
 
+-- "need" is Tern's own Need you: the agent blocks on the user (a question or
+-- approval dialog, or a prompt Tern could not deliver). "turn" is the board's:
+-- the agent's turn ended with nothing blocking, and a tracked session's
+-- attention column says what its last reply left for the user.
 board.GROUPS = {
 	{ id = "need", label = "need you", title = "Need you", tone = "error", token = "error", open = true },
+	{ id = "turn", label = "your turn", title = "Your turn", tone = "warning", token = "warning", open = true },
 	{ id = "working", label = "working", title = "Working", tone = "accent", token = "accent", open = true },
 	{ id = "done", label = "done", title = "Done", tone = "success", token = "success", open = true },
 	{ id = "idle", label = "idle", title = "Idle", tone = "muted", token = "muted", open = false },
@@ -268,8 +273,9 @@ function board.attention(s: Session): string?
 end
 
 -- Which group a session's card belongs in, or nil when it is not shown, and
--- what the card says waits on the user. Groups follow the agent's state only,
--- as Tern's Agents panel does; an attention column marks the card, not its group.
+-- what the card says waits on the user. The agent's state decides first, as
+-- Tern's Agents panel does; a turn that ended with something left for the
+-- user (an attention column) goes to Your turn instead of Done or Idle.
 function board.group(s: Session, prefs: Prefs, settings: Settings, now: number): (GroupId?, string?)
 	local exited = board.exited(s, now)
 	if exited and not s.tracking then
@@ -286,11 +292,13 @@ function board.group(s: Session, prefs: Prefs, settings: Settings, now: number):
 		return "need", attention
 	elseif s.activity == "working" then
 		return "working", attention
+	elseif attention then
+		return "turn", attention
 	end
 	if s.activity == "done" and prefs.seen[s.id] ~= s.since and (s.since_s == nil or now - s.since_s < settings.idle_after_s) then
-		return "done", attention
+		return "done", nil
 	end
-	return "idle", attention
+	return "idle", nil
 end
 
 local function before(a: Card, b: Card): boolean

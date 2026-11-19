@@ -61,7 +61,7 @@ local function legend(model: board.Model, info: HeadInfo): Node
 	local entries: { Node } = {}
 	for _, g in model.groups do
 		local n = model.counts[g.id]
-		if n > 0 or g.id == "need" or g.id == "working" or g.id == "done" or g.id == "idle" then
+		if n > 0 or g.id == "need" or g.id == "turn" or g.id == "working" or g.id == "done" or g.id == "idle" then
 			local spans = { ui.span("● ", g.token), ui.span(tostring(n), "strong") }
 			if info.wide then
 				table.insert(spans, ui.span(" " .. g.label, "muted"))
@@ -166,7 +166,7 @@ local function status_of(c: board.Card): { text: string, tone: string }
 		return STATUS.working
 	elseif c.attention then
 		-- The turn ended, and the attention column says what the agent left for you.
-		return { text = "Asks you", tone = "warning" }
+		return { text = "Your turn", tone = "warning" }
 	elseif s.activity == "done" then
 		return STATUS.done
 	end

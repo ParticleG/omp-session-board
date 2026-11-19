@@ -88,8 +88,12 @@ local function attention_of(waiting: string): string?
 	local _, a = board.group(parse(raw("a", { activity = "done", waiting = waiting })), prefs(), SETTINGS, NOW)
 	return a
 end
-check("an attention column marks the card, not its group", group_of(parse(raw("a", { activity = "done", waiting = "Pick schema A or B?" }))) == "done"
+check("a finished turn that left something for you is your turn", group_of(parse(raw("a", { activity = "done", waiting = "Pick schema A or B?" }))) == "turn"
 	and attention_of("Pick schema A or B?") == "Pick schema A or B?")
+check("so is an idle one you have seen", group_of(parse(raw("a", { activity = "done", waiting = "Pick A?" })), prefs(nil, { a = iso(60) })) == "turn")
+check("a working agent stays working whatever the column says", group_of(parse(raw("a", { activity = "working", waiting = "Pick A?" }))) == "working")
+check("a blocking question is need you, not your turn", group_of(parse(raw("a", { activity = "waiting", question = "Approve?", waiting = "Pick A?" }))) == "need")
+check("an untracked session has no your turn", group_of(parse(raw("u", { tracking = false, activity = "done" }))) == "done")
 for _, none in { "None.", "none", "无", "无。", "none，无待答问题。启用需你操作：推送", "none（无待决问题）", "None — the agent asked nothing", "无待决问题；实际验证需由你在测试环境操作", "Nothing." } do
 	check("“" .. none .. "” says none", attention_of(none) == nil)
 end
@@ -122,10 +126,10 @@ local order = {}
 for _, g in m.groups do
 	table.insert(order, g.id)
 end
-check("groups in order", table.concat(order, ",") == "need,working,done,idle,exited,archived")
+check("groups in order", table.concat(order, ",") == "need,turn,working,done,idle,exited,archived")
 check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done == 2 and m.counts.idle == 1
 	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
-check("done sorted newest first", m.groups[3].cards[1].session.id == "done-new")
+check("done sorted newest first", m.groups[4].cards[1].session.id == "done-new")
 check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
 check("a crashed untracked file is marked for cleanup", #m.stale_untracked == 1 and m.stale_untracked[1] == "crashed")
 
