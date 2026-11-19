@@ -57,9 +57,8 @@ local model: board.Model = board.build({}, { archived = {}, seen = {} }, { keep_
 local exported = ""
 -- Whether a window on this machine wrote the agent feed lately.
 local feed_fresh = false
--- The omp session id of each agent pane, from `tern inspect`; other agents have none.
-local omp_of: { [number]: string } = {}
-local inspected: { [number]: boolean } = {}
+-- What each agent pane runs, from `tern inspect`: its omp session id, or false.
+local omp_of: board.OmpOf = {}
 local inspected_at = 0
 local inspecting = false
 local refresh: () -> ()
@@ -106,13 +105,11 @@ local function board_settings(): board.Settings
 	}
 end
 -- Asks `tern inspect` which omp session each agent pane runs, when a pane is
--- new to it or the last answer is old; the next refresh shows the result.
+-- new to it (at most every few seconds) or the last answer is old; the
+-- callback refreshes the board.
 local function inspect_panes(rows: { agents.Row }, now: number)
-	local unknown = false
-	for _, r in rows do
-		unknown = unknown or not inspected[r.pane]
-	end
-	if inspecting or not (unknown or now - inspected_at >= INSPECT_EVERY_S) then
+	local wait = if board.resolved(rows, omp_of) then INSPECT_EVERY_S else 5
+	if inspecting or now - inspected_at < wait then
 		return
 	end
 	inspecting = true
@@ -123,20 +120,14 @@ local function inspect_panes(rows: { agents.Row }, now: number)
 		if r.status ~= 0 or not decoded or type(tree) ~= "table" or type(tree.panes) ~= "table" then
 			return
 		end
-		local ids: { [number]: string } = {}
-		local seen: { [number]: boolean } = {}
+		local ids: board.OmpOf = {}
 		for _, p in tree.panes do
 			if type(p) == "table" and type(p.pane) == "number" then
-				seen[p.pane] = true
 				local file = if type(p.omp_session_file) == "string" then p.omp_session_file else ""
-				local id = string.match(file, "_([%x%-]+)%.jsonl$")
-				if id then
-					ids[p.pane] = id
-				end
+				ids[p.pane] = string.match(file, "_([%x%-]+)%.jsonl$") or false
 			end
 		end
 		omp_of = ids
-		inspected = seen
 		refresh()
 	end)
 	if not ok then
@@ -196,9 +187,10 @@ local function load()
 	models = { roles = roles, models = names }
 	local p = prefs()
 	-- Forget prefs of cards that are gone: a session whose file is gone, an agent
-	-- the feed no longer lists. Skip while either source is missing.
+	-- the feed no longer lists. Skip while a source is missing or an agent's card
+	-- id is not settled (`tern inspect` has not answered for its pane yet).
 	local pruned = false
-	if present and rows then
+	if present and rows and board.resolved(rows, omp_of) then
 		local known = present :: { [string]: boolean }
 		for _, s in list do
 			known[s.id] = true

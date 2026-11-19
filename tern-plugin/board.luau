@@ -318,9 +318,25 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 	return { groups = groups, counts = counts, total = total, stale_untracked = stale }
 end
 
+-- What `tern inspect` says a pane runs: its omp session id, or false when it
+-- is another agent. A pane missing from the map is not known yet.
+export type OmpOf = { [number]: string | false }
+
+-- Whether every pane the feed lists is known in `omp_of`: until then a card's id
+-- (an omp session id, or `pane:N`) is not settled, so prefs must not be pruned.
+function board.resolved(rows: { agents.Row }, omp_of: OmpOf): boolean
+	for _, r in rows do
+		if omp_of[r.pane] == nil then
+			return false
+		end
+	end
+	return true
+end
+
 -- `sessions` plus a card for every live agent the window feed lists that has
--- no state file: matched by omp session id (`omp_of`, by pane) or by pane.
-function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: { [number]: string }, now: number): { Session }
+-- no state file: matched by omp session id (`omp_of`, by pane) or by pane. A
+-- pane not in `omp_of` yet waits: its card's id would change once it is known.
+function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number): { Session }
 	local ids: { [string]: boolean } = {}
 	local panes: { [number]: boolean } = {}
 	for _, s in sessions do
@@ -332,8 +348,9 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 	local out = table.clone(sessions)
 	for _, r in rows do
 		local activity = agents.activity(r)
-		local omp = omp_of[r.pane]
-		if activity and not panes[r.pane] and not (omp and ids[omp]) then
+		local known = omp_of[r.pane]
+		local omp: string? = if type(known) == "string" then known else nil
+		if activity and known ~= nil and not panes[r.pane] and not (omp and ids[omp]) then
 			local base = if r.cwd then string.match(r.cwd, "([^/]+)/*$") else nil
 			local message = r.error or r.message
 			table.insert(out, {

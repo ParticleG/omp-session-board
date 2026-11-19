@@ -83,7 +83,7 @@ do
 	local s = board.parse(file) :: board.Session
 	local m: agents.Memory = {}
 	agents.observe(m, { raw(1, "working"), raw(2, "waiting_input", { message = "Pick A or B?", title = "B" }), raw(3, "idle"), raw(4, "idle") }, nil, T)
-	local list = board.with_agents({ s }, agents.rows(m), { [2] = "omp-b", [4] = "omp-a" }, T)
+	local list = board.with_agents({ s }, agents.rows(m), { [1] = false, [2] = "omp-b", [3] = false, [4] = "omp-a" }, T)
 	local by: { [string]: board.Session } = {}
 	for _, x in list do
 		by[x.id] = x
@@ -95,6 +95,24 @@ do
 	check("a state file wins over an agent with its session id", by["omp-a"].kind == "board")
 	local model = board.build(list, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, T)
 	check("agents group by their state", model.counts.need == 1 and model.counts.idle == 2, tostring(model.counts.need))
+end
+
+do
+	-- Hide an omp agent, reload the plugin (nothing inspected yet), then inspect answers.
+	local m: agents.Memory = {}
+	agents.observe(m, { raw(6, "idle"), raw(7, "working") }, nil, T)
+	local rows = agents.rows(m)
+	local p: board.Prefs = { archived = { ["omp-f"] = true }, seen = {} }
+	local settings: board.Settings = { keep_exited = true, idle_after_s = 1800 }
+	local before = board.with_agents({}, rows, {}, T)
+	check("after a reload, panes not inspected yet get no card", #before == 0)
+	check("ids are not settled before inspect answers", not board.resolved(rows, {}))
+	check("one known pane is not enough", not board.resolved(rows, { [6] = "omp-f" }))
+	local omp_of: board.OmpOf = { [6] = "omp-f", [7] = false }
+	check("ids settle once every pane is known", board.resolved(rows, omp_of))
+	local model = board.build(board.with_agents({}, rows, omp_of, T), p, settings, T)
+	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[6].cards[1].session.id == "omp-f")
+	check("another agent keeps its pane id", model.groups[2].cards[1].session.id == "pane:7")
 end
 
 if failures > 0 then
