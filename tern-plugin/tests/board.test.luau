@@ -84,9 +84,18 @@ check("a fresh finished run is done", group_of(parse(raw("a", { activity = "done
 check("a finished run you saw is idle", group_of(parse(raw("a", { activity = "done" })), prefs(nil, { a = iso(60) })) == "idle")
 check("an old finished run is idle", group_of(parse(raw("a", { activity = "done", since_ago = 4000 }))) == "idle")
 check("never ran is idle", group_of(parse(raw("a", { activity = "idle" }))) == "idle")
-check("an attention column with a question needs you", group_of(parse(raw("a", { activity = "done", waiting = "Pick schema A or B?" }))) == "need")
-check("an attention column saying none does not", group_of(parse(raw("a", { activity = "done", waiting = "None." }))) == "done")
-check("无 counts as none", group_of(parse(raw("a", { activity = "done", waiting = "无" }))) == "done")
+local function attention_of(waiting: string): string?
+	local _, a = board.group(parse(raw("a", { activity = "done", waiting = waiting })), prefs(), SETTINGS, NOW)
+	return a
+end
+check("an attention column marks the card, not its group", group_of(parse(raw("a", { activity = "done", waiting = "Pick schema A or B?" }))) == "done"
+	and attention_of("Pick schema A or B?") == "Pick schema A or B?")
+for _, none in { "None.", "none", "无", "无。", "none，无待答问题。启用需你操作：推送", "none（无待决问题）", "None — the agent asked nothing", "无待决问题；实际验证需由你在测试环境操作", "Nothing." } do
+	check("“" .. none .. "” says none", attention_of(none) == nil)
+end
+for _, some in { "需要你选：先装现成插件试用", "无法继续：需要你的 token", "Nobody answered: pick A or B", "没有阻塞项。代理留下两点待你决定" } do
+	check("“" .. some .. "” asks something", attention_of(some) == some)
+end
 check("untracked sessions use activity only", group_of(parse(raw("u", { tracking = false, activity = "working" }))) == "working")
 
 -- exited and archived

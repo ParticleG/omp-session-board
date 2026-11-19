@@ -96,7 +96,7 @@ do
 	local s = board.parse(file) :: board.Session
 	local m: agents.Memory = {}
 	agents.observe(m, { raw(1, "working"), raw(2, "waiting_input", { message = "Pick A or B?", title = "B" }), raw(3, "idle"), raw(4, "idle") }, T)
-	local list = board.with_agents({ s }, agents.rows(m), { [1] = false, [2] = "omp-b", [3] = false, [4] = "omp-a" }, T)
+	local list = board.with_agents({ s }, agents.rows(m), { [1] = false, [2] = "omp-b", [3] = false, [4] = "omp-a" }, T, true)
 	local by: { [string]: board.Session } = {}
 	for _, x in list do
 		by[x.id] = x
@@ -107,7 +107,31 @@ do
 	check("another agent is keyed by pane and has no omp id", by["pane:3"] ~= nil and by["pane:3"].omp_id == nil)
 	check("a state file wins over an agent with its session id", by["omp-a"].kind == "board")
 	local model = board.build(list, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, T)
-	check("agents group by their state", model.counts.need == 1 and model.counts.idle == 2, tostring(model.counts.need))
+	-- omp-a's state file says idle, but Tern reports its pane 1 working.
+	check("agents group by their state", model.counts.need == 1 and model.counts.working == 1 and model.counts.idle == 1, tostring(model.counts.idle))
+end
+
+do
+	-- A state file says done; Tern says the pane is idle with no unseen mark (the user looked).
+	local iso = os.date("!%Y-%m-%dT%H:%M:%S.000Z", T - 60) :: string
+	local file = {
+		schema = "omp-session-board/session@2",
+		sessionId = "omp-h",
+		tern = { pane = 11 },
+		tracking = true,
+		live = true,
+		heartbeatAt = iso,
+		activity = { state = "done", since = iso },
+	}
+	local s = board.parse(file) :: board.Session
+	local m: agents.Memory = {}
+	agents.observe(m, { raw(11, "idle") }, T)
+	local omp_of: board.OmpOf = { [11] = "omp-h" }
+	check("a window's Tern state wins over the state file", board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1].activity == "idle")
+	check("the daemon fallback keeps the state file's", board.with_agents({ s }, agents.rows(m), omp_of, T, false)[1].activity == "done")
+	check("the state file itself is left as it was", s.activity == "done")
+	agents.observe(m, { raw(11, "idle", { alert = true }) }, T)
+	check("an agreeing state keeps the state file's since", board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1].since == iso)
 end
 
 do
@@ -117,13 +141,13 @@ do
 	local rows = agents.rows(m)
 	local p: board.Prefs = { archived = { ["omp-f"] = true }, seen = {} }
 	local settings: board.Settings = { keep_exited = true, idle_after_s = 1800 }
-	local before = board.with_agents({}, rows, {}, T)
+	local before = board.with_agents({}, rows, {}, T, true)
 	check("after a reload, panes not inspected yet get no card", #before == 0)
 	check("ids are not settled before inspect answers", not board.resolved(rows, {}))
 	check("one known pane is not enough", not board.resolved(rows, { [6] = "omp-f" }))
 	local omp_of: board.OmpOf = { [6] = "omp-f", [7] = false }
 	check("ids settle once every pane is known", board.resolved(rows, omp_of))
-	local model = board.build(board.with_agents({}, rows, omp_of, T), p, settings, T)
+	local model = board.build(board.with_agents({}, rows, omp_of, T, true), p, settings, T)
 	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[6].cards[1].session.id == "omp-f")
 	check("another agent keeps its pane id", model.groups[2].cards[1].session.id == "pane:7")
 end
@@ -137,7 +161,7 @@ do
 	check("a settled window feed may prune", board.can_prune(window_rows, omp_of))
 	check("the daemon fallback never prunes", not board.can_prune(nil, omp_of))
 	local p: board.Prefs = { archived = { ["pane:9"] = true }, seen = {} }
-	local model = board.build(board.with_agents({}, window_rows, omp_of, T), p, { keep_exited = true, idle_after_s = 1800 }, T)
+	local model = board.build(board.with_agents({}, window_rows, omp_of, T, true), p, { keep_exited = true, idle_after_s = 1800 }, T)
 	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[6].cards[1].session.id == "pane:9")
 end
 

@@ -229,54 +229,68 @@ function board.exited(s: Session, now: number): boolean
 	return not s.live or s.heartbeat == nil or now - s.heartbeat > board.HEARTBEAT_STALE_S
 end
 
-local NONE: { [string]: boolean } = {
-	[""] = true,
-	["none"] = true,
-	["nothing"] = true,
-	["n/a"] = true,
-	["无"] = true,
-	["没有"] = true,
-	["暂无"] = true,
-}
+-- Words a writer uses to say nothing waits on the user, as the whole answer or
+-- its lead ("none", "None — the agent asked nothing", "无。", "无待决问题").
+local NONE_WORDS = { "none", "nothing", "n/a" }
+local NONE_ZH = { "无", "没有", "暂无" }
+-- What may follow a Chinese "none" word: punctuation, or 待/需 ("无待决问题", "无需…"); not "无法…".
+local NONE_ZH_NEXT: { [string]: boolean } = { ["。"] = true, ["，"] = true, ["；"] = true, ["（"] = true, ["："] = true, ["、"] = true, ["待"] = true, ["需"] = true }
+
+local function says_none(text: string): boolean
+	local t = string.lower(string.match(text, "^[%s%-%*]*(.-)%s*$") or "")
+	if t == "" then
+		return true
+	end
+	for _, w in NONE_WORDS do
+		if string.sub(t, 1, #w) == w and not string.match(string.sub(t, #w + 1, #w + 1), "%a") then
+			return true
+		end
+	end
+	for _, w in NONE_ZH do
+		if string.sub(t, 1, #w) == w then
+			local rest = string.sub(t, #w + 1)
+			if rest == "" or string.match(rest, "^[%p%s]") or NONE_ZH_NEXT[string.sub(rest, 1, 3)] then
+				return true
+			end
+		end
+	end
+	return false
+end
 
 -- The value of the first attention column when it says something other than "none".
 function board.attention(s: Session): string?
 	for _, c in s.columns do
-		if c.attention and c.text then
-			local t = string.lower((string.gsub(c.text, "^%s*(.-)[%s%.。！!]*$", "%1")))
-			if not NONE[t] then
-				return c.text
-			end
+		if c.attention and c.text and not says_none(c.text) then
+			return c.text
 		end
 	end
 	return nil
 end
 
--- Which group a session's card belongs in, or nil when it is not shown.
+-- Which group a session's card belongs in, or nil when it is not shown, and
+-- what the card says waits on the user. Groups follow the agent's state only,
+-- as Tern's Agents panel does; an attention column marks the card, not its group.
 function board.group(s: Session, prefs: Prefs, settings: Settings, now: number): (GroupId?, string?)
 	local exited = board.exited(s, now)
 	if exited and not s.tracking then
 		return nil, nil
 	end
+	local attention = if s.activity == "waiting" then s.question or "Waiting for you" elseif s.tracking then board.attention(s) else nil
 	if prefs.archived[s.id] then
-		return "archived", nil
+		return "archived", attention
 	end
 	if exited then
-		return if settings.keep_exited then "exited" else nil, nil
+		return if settings.keep_exited then "exited" else nil, attention
 	end
 	if s.activity == "waiting" then
-		return "need", s.question or "Waiting for you"
-	elseif s.activity == "working" then
-		return "working", nil
-	end
-	local attention = if s.tracking then board.attention(s) else nil
-	if attention then
 		return "need", attention
+	elseif s.activity == "working" then
+		return "working", attention
 	end
 	if s.activity == "done" and prefs.seen[s.id] ~= s.since and (s.since_s == nil or now - s.since_s < settings.idle_after_s) then
-		return "done", nil
+		return "done", attention
 	end
-	return "idle", nil
+	return "idle", attention
 end
 
 local function before(a: Card, b: Card): boolean
@@ -344,16 +358,38 @@ end
 -- `sessions` plus a card for every live agent the window feed lists that has
 -- no state file: matched by omp session id (`omp_of`, by pane) or by pane. A
 -- pane not in `omp_of` yet waits: its card's id would change once it is known.
-function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number): { Session }
+-- With `from_tern` (the rows are a window's, not the daemon fallback's), a
+-- state file's live session takes its activity from Tern too, so every card
+-- counts as Tern's Agents panel does; the backend's question still shows.
+function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number, from_tern: boolean): { Session }
+	local by_pane: { [number]: agents.Row } = {}
+	for _, r in rows do
+		by_pane[r.pane] = r
+	end
 	local ids: { [string]: boolean } = {}
 	local panes: { [number]: boolean } = {}
+	local out: { Session } = {}
 	for _, s in sessions do
 		ids[s.id] = true
-		if s.pane and not board.exited(s, now) then
-			panes[s.pane] = true
+		local live = s.pane and not board.exited(s, now)
+		if live then
+			panes[s.pane :: number] = true
+		end
+		local r = if live and from_tern then by_pane[s.pane :: number] else nil
+		local activity = if r then agents.activity(r) else nil
+		if r and activity and activity ~= s.activity then
+			local t = table.clone(s)
+			t.activity = activity
+			t.since = tostring(r.since)
+			t.since_s = r.since
+			if activity ~= "waiting" then
+				t.question = nil
+			end
+			table.insert(out, t)
+		else
+			table.insert(out, s)
 		end
 	end
-	local out = table.clone(sessions)
 	for _, r in rows do
 		local activity = agents.activity(r)
 		local known = omp_of[r.pane]

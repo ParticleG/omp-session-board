@@ -186,8 +186,8 @@ local function column_rows(cfg: config.Config, i: number, col: config.Column, n:
 	end
 	table.insert(rows, {
 		id = prefix .. "attention",
-		label = "Signals “need you”",
-		hint = "When this column says anything but “none”, the session moves to Need you.",
+		label = "Marks what waits on you",
+		hint = "When this column says anything but “none”, the card shows it with an “Asks you” badge. Groups follow the agent's state.",
 		control = { k = "switch", on = col.attention },
 	})
 	if i > 1 then

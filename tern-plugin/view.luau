@@ -165,7 +165,8 @@ local function status_of(c: board.Card): { text: string, tone: string }
 	elseif s.activity == "working" then
 		return STATUS.working
 	elseif c.attention then
-		return { text = "Needs you", tone = "warning" }
+		-- The turn ended, and the attention column says what the agent left for you.
+		return { text = "Asks you", tone = "warning" }
 	elseif s.activity == "done" then
 		return STATUS.done
 	end

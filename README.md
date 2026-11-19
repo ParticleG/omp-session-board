@@ -42,10 +42,11 @@ Restart omp sessions to load the extension. Open the board with **Session Board*
 entries jump to their group (opening it). At the right, the writer model (a menu to switch it), the version and
 the settings button. A narrow board drops the legend's words and the version.
 
-**Groups**, in order: **Need you** (the agent waits on a question, an approval or a plan review, or a tracked
-session's attention column says something), **Working**, **Done** (a finished run you have not looked at yet),
-**Idle**, **Exited**, **Archived**. The first three start open. Cards move between groups as their agents change
-state; going to a session or opening its card marks its finished run seen.
+**Groups**, in order: **Need you** (the agent waits on a question, an approval or a plan review), **Working**,
+**Done** (a finished run you have not looked at yet), **Idle**, **Exited**, **Archived**. The first three start
+open. Groups follow the agent's state as Tern reports it, so the live groups count as Tern's Agents panel does;
+cards move between them as the state changes. A tracked card whose attention column ("Waiting on me") names
+something the agent left for you stays in its group and wears an **Asks you** badge with that text.
 
 Agent states exist only in Tern windows (`cx.agents:list()`), so the plugin's window half on this machine writes
 them to `agents.json` in the plugin's data folder (each agent's last reply kept as one line). An idle agent with
@@ -99,7 +100,7 @@ The gear opens Tern-style preferences, with search:
 - **Columns**: the active preset; rename, duplicate or delete presets; per column its label, icon, what it reads
   (transcript, your messages, agent replies, last reply, tool calls, git work, nothing), how it is extracted (raw,
   a command fed the source on stdin, or a prompt for the writer model, each with presets to start from), its height,
-  how many items it keeps, and whether it signals "need you"; move, add and remove columns.
+  how many items it keeps, and whether it marks what waits on you; move, add and remove columns.
 
 Three presets ship: **Status card** (Goal, Decided, Done, In progress, Waiting on me, Next), **Compact** (Goal,
 Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).

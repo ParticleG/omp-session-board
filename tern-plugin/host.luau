@@ -173,7 +173,7 @@ local function load()
 		rows = agents.rows(daemon_memory)
 	end
 	if rows then
-		list = board.with_agents(list, rows, omp_of, now)
+		list = board.with_agents(list, rows, omp_of, now, feed_fresh)
 	end
 	sessions = list
 	cfg = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
