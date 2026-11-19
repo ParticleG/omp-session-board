@@ -26,3 +26,14 @@ test("a command past the limit is stopped with its children", async () => {
 	const ps = Bun.spawnSync(["pgrep", "-f", `touch ${dir}/late`]);
 	expect(ps.stdout.toString().trim()).toBe("");
 });
+
+test("a background job left running does not hold the result", async () => {
+	const dir = tempDir("sb-cmd");
+	const started = Date.now();
+	// `sh` exits at once, so timeout exits too; the job still has the pipes.
+	const r = await runCommand(`echo hi; (sleep 30; touch ${dir}/late) &`, dir, "", 10_000);
+	expect(r).toEqual({ ok: true, text: "hi", error: null });
+	expect(Date.now() - started).toBeLessThan(3000);
+	const ps = Bun.spawnSync(["pgrep", "-f", `touch ${dir}/late`]);
+	expect(ps.stdout.toString().trim()).toBe("");
+});

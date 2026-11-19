@@ -17,8 +17,8 @@ function cap(text: string): string {
 }
 
 export const runCommand = async (command: string, cwd: string, stdin: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<CommandResult> => {
-	// GNU timeout runs the command in its own process group and signals the whole
-	// group, so pipelines and children of `sh` stop too; KILL follows 2 s later.
+	// GNU timeout leads its own process group and signals the whole group, so
+	// pipelines and children of `sh` stop too; KILL follows 2 s later.
 	const seconds = String(timeoutMs / 1000);
 	const proc = Bun.spawn(["timeout", "-k", "2", seconds, "sh", "-c", command], {
 		cwd,
@@ -27,11 +27,18 @@ export const runCommand = async (command: string, cwd: string, stdin: string, ti
 		stderr: "pipe",
 		env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat", PAGER: "cat", NO_COLOR: "1" },
 	});
-	const [stdout, stderr, code] = await Promise.all([
-		new Response(proc.stdout).text(),
-		new Response(proc.stderr).text(),
-		proc.exited,
-	]);
+	// Read while it runs, so a full pipe never blocks the command.
+	const out = new Response(proc.stdout).text();
+	const err = new Response(proc.stderr).text();
+	const code = await proc.exited;
+	// Background jobs left behind still hold the pipes open; end the group so
+	// the reads finish. What they already wrote stays readable.
+	try {
+		process.kill(-proc.pid, "SIGKILL");
+	} catch {
+		// ESRCH: nothing left in the group.
+	}
+	const [stdout, stderr] = await Promise.all([out, err]);
 	if (code === 0) return { ok: true, text: cap(stdout.trimEnd()), error: null };
 	const reason = code === 124 || code === 137 ? `stopped after ${seconds}s` : `exit ${code}`;
 	return { ok: false, text: cap(stdout.trimEnd()), error: `${reason}: ${stderr.trim().split("\n").slice(-3).join(" ")}`.trim() };
