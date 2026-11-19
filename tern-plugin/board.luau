@@ -3,6 +3,8 @@
 -- config and the user's board preferences in; groups of cards out. Pure Luau
 -- with no `tern` access, so tests run under the plain `luau` CLI.
 
+local agents = require("./agents")
+
 local board = {}
 
 board.SCHEMA = "omp-session-board/session@2"
@@ -43,6 +45,11 @@ export type Column = {
 
 export type Session = {
 	id: string,
+	-- "board": from an omp extension's state file; "agent": an agent Tern reports
+	-- that has no state file (another agent program, or an omp without the extension).
+	kind: string,
+	-- The omp session id, when the agent is omp.
+	omp_id: string?,
 	title: string,
 	cwd: string,
 	pane: number?,
@@ -192,6 +199,8 @@ function board.parse(raw: any): Session?
 	local since = str(activity.since) or ""
 	return {
 		id = raw.sessionId,
+		kind = "board",
+		omp_id = raw.sessionId,
 		title = str(raw.title) or raw.sessionId,
 		cwd = str(raw.cwd) or "",
 		pane = if type(pane) == "number" then pane else nil,
@@ -307,6 +316,55 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		table.insert(groups, group)
 	end
 	return { groups = groups, counts = counts, total = total, stale_untracked = stale }
+end
+
+-- `sessions` plus a card for every live agent the window feed lists that has
+-- no state file: matched by omp session id (`omp_of`, by pane) or by pane.
+function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: { [number]: string }, now: number): { Session }
+	local ids: { [string]: boolean } = {}
+	local panes: { [number]: boolean } = {}
+	for _, s in sessions do
+		ids[s.id] = true
+		if s.pane and not board.exited(s, now) then
+			panes[s.pane] = true
+		end
+	end
+	local out = table.clone(sessions)
+	for _, r in rows do
+		local activity = agents.activity(r)
+		local omp = omp_of[r.pane]
+		if activity and not panes[r.pane] and not (omp and ids[omp]) then
+			local base = if r.cwd then string.match(r.cwd, "([^/]+)/*$") else nil
+			local message = r.error or r.message
+			table.insert(out, {
+				id = omp or ("pane:" .. r.pane),
+				kind = "agent",
+				omp_id = omp,
+				title = r.title or base or ("Agent " .. r.pane),
+				cwd = r.cwd or "",
+				pane = r.pane,
+				tracking = false,
+				live = true,
+				heartbeat = now,
+				ended = nil,
+				activity = activity,
+				since = tostring(r.since),
+				since_s = r.since,
+				message = message,
+				question = if activity == "waiting" then message else nil,
+				turn = 0,
+				preset = nil,
+				columns = {},
+				writer_state = "idle",
+				writer_model = "",
+				writer_resolved = nil,
+				writer_error = nil,
+				resume_argv = {},
+				resume_cwd = r.cwd or "",
+			})
+		end
+	end
+	return out
 end
 
 -- "~/coding/x" for a path under `home`.

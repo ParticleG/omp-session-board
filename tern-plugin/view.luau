@@ -20,6 +20,8 @@ export type HeadInfo = {
 	model_label: string,
 	model_options: { { id: string, label: string, detail: string? } },
 	wide: boolean,
+	-- Why the board may be missing agents, shown under the legend.
+	notice: string?,
 	home: string?,
 	now: number,
 }
@@ -130,14 +132,18 @@ function view.head(model: board.Model, info: HeadInfo, vs: ViewState): Node
 		title = "Session Board settings",
 		actions = { click = "settings" },
 	}))
-	return node("col", { key = "head", gap = "sm" }, {
+	local rows: { Node } = {
 		node("row", { key = "top", justify = "between", align = "center", gap = "sm" }, {
 			text({ ui.span("Agents", "title"), ui.span("  " .. shown, "muted num") }, { key = "name", wrap = "none" }),
 			node("row", { key = "tools", gap = "sm" }, tools),
 		}),
 		bar(model),
 		legend(model, info),
-	})
+	}
+	if info.notice then
+		table.insert(rows, text({ ui.span(info.notice, "dim") }, { key = "notice" }))
+	end
+	return node("col", { key = "head", gap = "sm" }, rows)
 end
 
 -- ---- cards ----
@@ -182,7 +188,7 @@ end
 local function actions(c: board.Card): Node
 	local s = c.session
 	local buttons: { Node } = {}
-	if not s.tracking and not c.exited then
+	if not s.tracking and not c.exited and s.omp_id then
 		table.insert(buttons, ui.button("Track", {
 			key = "track",
 			icon = "plus",
@@ -215,12 +221,19 @@ local function head(c: board.Card, info: HeadInfo): Node
 	local s = c.session
 	local st = status_of(c)
 	local when = s.since_s or s.heartbeat
-	local line2 = c.attention or s.message or (if s.tracking then "" else "Not tracked")
+	local line2 = c.attention or s.message or (if s.tracking then "" elseif s.omp_id then "Not tracked" else "Not an omp session: shown, not tracked")
 	local where = board.short_path(s.cwd, info.home)
 	local avatar_tone = if st.tone == "muted" then nil else st.tone
 	return node("col", { key = "head", gap = "none", grow = 1 }, {
 		node("row", { key = "l1", gap = "sm", align = "center" }, {
-			node("avatar", { key = "av", variant = "square", size = "xs", icon = "app-omp", status = avatar_tone, title = s.title }),
+			node("avatar", {
+				key = "av",
+				variant = "square",
+				size = "xs",
+				icon = if s.omp_id then "app-omp" else "sparkle",
+				status = avatar_tone,
+				title = s.title,
+			}),
 			text({ ui.span(s.title, "strong") }, { key = "t", truncate = "end", grow = 1 }),
 			text({ ui.span(if when then board.age(math.max(0, info.now - when)) .. " ago" else "", "muted") }, {
 				key = "age",

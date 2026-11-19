@@ -6,6 +6,7 @@
 -- (docs/contract.md), keeps every open board current, and acts through the
 -- board folder and the `tern` command line.
 
+local agents = require("./agents")
 local board = require("./board")
 local config = require("./config")
 local settings = require("./settings")
@@ -32,7 +33,11 @@ local CONTROL = DIR .. "/control"
 local CONFIG_FILE = DIR .. "/config.json"
 local MODELS_FILE = DIR .. "/models.json"
 local EXPORT = tern.plugin.data .. "/rendered.json"
+local FEED = tern.plugin.data .. "/" .. agents.FILE
+local MAX_FEED_BYTES = 1024 * 1024
 local HOME = tern.getenv("HOME")
+-- How often `tern inspect` is asked again for the omp session ids of agent panes.
+local INSPECT_EVERY_S = 60
 
 type BlockState = {
 	mode: string,
@@ -50,7 +55,14 @@ local cfg: config.Config? = nil
 local models: settings.Models = { roles = {}, models = {} }
 local model: board.Model = board.build({}, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, 0)
 local exported = ""
-
+-- Whether a window on this machine wrote the agent feed lately.
+local feed_fresh = false
+-- The omp session id of each agent pane, from `tern inspect`; other agents have none.
+local omp_of: { [number]: string } = {}
+local inspected: { [number]: boolean } = {}
+local inspected_at = 0
+local inspecting = false
+local refresh: () -> ()
 local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
 local ticking = false
 
@@ -93,8 +105,56 @@ local function board_settings(): board.Settings
 		idle_after_s = (if c then c.idleAfterMinutes else 30) * 60,
 	}
 end
+-- Asks `tern inspect` which omp session each agent pane runs, when a pane is
+-- new to it or the last answer is old; the next refresh shows the result.
+local function inspect_panes(rows: { agents.Row }, now: number)
+	local unknown = false
+	for _, r in rows do
+		unknown = unknown or not inspected[r.pane]
+	end
+	if inspecting or not (unknown or now - inspected_at >= INSPECT_EVERY_S) then
+		return
+	end
+	inspecting = true
+	inspected_at = now
+	local ok = pcall(tern.process.run, { "tern", "inspect", "--json" }, { timeout_ms = 10000 }, function(r: ProcessResult)
+		inspecting = false
+		local decoded, tree = pcall(tern.json.decode, r.stdout)
+		if r.status ~= 0 or not decoded or type(tree) ~= "table" or type(tree.panes) ~= "table" then
+			return
+		end
+		local ids: { [number]: string } = {}
+		local seen: { [number]: boolean } = {}
+		for _, p in tree.panes do
+			if type(p) == "table" and type(p.pane) == "number" then
+				seen[p.pane] = true
+				local file = if type(p.omp_session_file) == "string" then p.omp_session_file else ""
+				local id = string.match(file, "_([%x%-]+)%.jsonl$")
+				if id then
+					ids[p.pane] = id
+				end
+			end
+		end
+		omp_of = ids
+		inspected = seen
+		refresh()
+	end)
+	if not ok then
+		inspecting = false
+	end
+end
+
+-- The window feed's rows, or nil when no window wrote it lately.
+local function feed(now: number): { agents.Row }?
+	local raw = read_json(FEED, MAX_FEED_BYTES)
+	if type(raw) ~= "table" or type(raw.at) ~= "number" or now - raw.at > agents.STALE_S then
+		return nil
+	end
+	return agents.rows(agents.decode(raw))
+end
 
 local function load()
+	local now = os.time()
 	local list: { board.Session } = {}
 	-- Ids by file name, parsed or not: an unreadable or older-format file still keeps its prefs.
 	local present: { [string]: boolean }? = nil
@@ -110,6 +170,12 @@ local function load()
 				end
 			end
 		end
+	end
+	local rows = feed(now)
+	feed_fresh = rows ~= nil
+	if rows then
+		inspect_panes(rows, now)
+		list = board.with_agents(list, rows, omp_of, now)
 	end
 	sessions = list
 	cfg = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
@@ -129,12 +195,17 @@ local function load()
 	end
 	models = { roles = roles, models = names }
 	local p = prefs()
-	-- Forget prefs of sessions whose file is gone; skip while the folder itself is missing.
+	-- Forget prefs of cards that are gone: a session whose file is gone, an agent
+	-- the feed no longer lists. Skip while either source is missing.
 	local pruned = false
-	if present then
+	if present and rows then
+		local known = present :: { [string]: boolean }
+		for _, s in list do
+			known[s.id] = true
+		end
 		for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
 			for id in map do
-				if not present[id] then
+				if not known[id] then
 					map[id] = nil
 					pruned = true
 				end
@@ -144,7 +215,7 @@ local function load()
 	if pruned then
 		save_prefs(p)
 	end
-	model = board.build(sessions, p, board_settings(), os.time())
+	model = board.build(sessions, p, board_settings(), now)
 	-- A session whose omp died without exiting and never tracked: nothing to keep.
 	for _, id in model.stale_untracked do
 		pcall(tern.fs.remove, SESSIONS .. "/" .. id .. ".json")
@@ -205,7 +276,7 @@ local function render_all()
 	end
 end
 
-local function refresh()
+refresh = function()
 	local ok, err = pcall(function()
 		load()
 	end)
@@ -481,8 +552,18 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 		end
 		save_prefs(p)
 	elseif act == "track" then
-		request(s.id, "track")
-		toast(cx, "info", "Tracking " .. s.title, "Its card fills in as the writer catches up.")
+		local id = s.omp_id
+		if not id then
+			toast(cx, "error", "Only omp sessions can be tracked")
+		elseif s.kind == "agent" then
+			-- No state file: this omp runs without the board's extension (started before it was
+			-- installed or updated). The request waits in the control folder until it starts.
+			request(id, "track")
+			toast(cx, "info", "Tracking starts when " .. s.title .. " restarts", "This omp runs an older build of the board extension; exit it and run omp --resume " .. id .. ".")
+		else
+			request(id, "track")
+			toast(cx, "info", "Tracking " .. s.title, "Its card fills in as the writer catches up.")
+		end
 	elseif act == "stop" or act == "delete" then
 		state.confirm = {
 			act = "untrack",
@@ -557,6 +638,9 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		model_label = if short and cx.cols >= NARROW_COLS then current .. " · " .. short else current,
 		model_options = options,
 		wide = cx.cols >= NARROW_COLS,
+		notice = if feed_fresh
+			then nil
+			else "Only sessions with the omp board extension show: agent states come from a Tern window on this machine, and none reports them.",
 		home = HOME,
 		now = os.time(),
 	}

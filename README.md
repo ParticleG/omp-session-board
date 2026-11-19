@@ -18,7 +18,9 @@ The project has two halves that only share a [data contract](docs/contract.md):
 - `omp-extension/`: the backend, an omp extension. Every omp main session publishes what its agent is doing; a
   tracked one also keeps the columns of the active preset.
 - `tern-plugin/`: the frontend, a Tern plugin. The board is a host-half block, so it opens and takes clicks in
-  every window, remote clients included, even when the plugin is only installed on the host.
+  every window, remote clients included, even when the plugin is only installed on the host. Its window half
+  lists every coding agent Tern runs on this machine (`cx.agents:list()`, the source of Tern's own agent panel),
+  so agents without the extension, other agent programs included, show too.
 
 Another frontend (a web page) or backend (another agent) only has to read or write the same files.
 
@@ -45,13 +47,18 @@ session's attention column says something), **Working**, **Done** (a finished ru
 **Idle**, **Exited**, **Archived**. The first three start open. Cards move between groups as their agents change
 state; going to a session or opening its card marks its finished run seen.
 
+Agent states exist only in Tern windows, so the plugin's window half on this machine writes them, with the
+agent panel's done-until-focused memory, to `agents.json` in the plugin's data folder (each agent's last reply
+kept as one line). With no Tern window open on this machine, for example while only a remote client is
+attached, the board shows the sessions the omp extension reports and says so under the legend.
+
 **Cards** show, folded, the session name and age, its state with the agent's question or last reply, and its
 folder. Buttons at the right:
 
 | Card | Buttons |
 | --- | --- |
 | Running, tracked | Go, Hide, Stop tracking (its card stays, untracked) |
-| Running, untracked | Track, Go, Hide; it has no columns to open |
+| Running, untracked | Track (omp only), Go, Hide; it has no columns to open. An omp that runs an older extension build starts tracking when it restarts |
 | Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete |
 | Archived | Show instead of Hide; Show returns an exited card to Exited, Resume moves it back to the active groups |
 
