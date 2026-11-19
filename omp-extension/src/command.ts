@@ -16,25 +16,23 @@ function cap(text: string): string {
 	return text.length <= COMMAND_OUTPUT_LIMIT ? text : `${text.slice(0, COMMAND_OUTPUT_LIMIT)}\n… [output cut]`;
 }
 
-export const runCommand: CommandRunner = async (command, cwd, stdin) => {
-	const proc = Bun.spawn(["sh", "-c", command], {
+export const runCommand = async (command: string, cwd: string, stdin: string, timeoutMs = COMMAND_TIMEOUT_MS): Promise<CommandResult> => {
+	// GNU timeout runs the command in its own process group and signals the whole
+	// group, so pipelines and children of `sh` stop too; KILL follows 2 s later.
+	const seconds = String(timeoutMs / 1000);
+	const proc = Bun.spawn(["timeout", "-k", "2", seconds, "sh", "-c", command], {
 		cwd,
 		stdin: new Blob([stdin]),
 		stdout: "pipe",
 		stderr: "pipe",
 		env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", GIT_PAGER: "cat", PAGER: "cat", NO_COLOR: "1" },
 	});
-	const timer = setTimeout(() => proc.kill(), COMMAND_TIMEOUT_MS);
-	try {
-		const [stdout, stderr, code] = await Promise.all([
-			new Response(proc.stdout).text(),
-			new Response(proc.stderr).text(),
-			proc.exited,
-		]);
-		if (code === 0) return { ok: true, text: cap(stdout.trimEnd()), error: null };
-		const reason = proc.signalCode ? `killed (${proc.signalCode}) after ${COMMAND_TIMEOUT_MS / 1000}s` : `exit ${code}`;
-		return { ok: false, text: cap(stdout.trimEnd()), error: `${reason}: ${stderr.trim().split("\n").slice(-3).join(" ")}`.trim() };
-	} finally {
-		clearTimeout(timer);
-	}
+	const [stdout, stderr, code] = await Promise.all([
+		new Response(proc.stdout).text(),
+		new Response(proc.stderr).text(),
+		proc.exited,
+	]);
+	if (code === 0) return { ok: true, text: cap(stdout.trimEnd()), error: null };
+	const reason = code === 124 || code === 137 ? `stopped after ${seconds}s` : `exit ${code}`;
+	return { ok: false, text: cap(stdout.trimEnd()), error: `${reason}: ${stderr.trim().split("\n").slice(-3).join(" ")}`.trim() };
 };

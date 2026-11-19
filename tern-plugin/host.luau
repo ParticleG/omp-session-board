@@ -96,9 +96,14 @@ end
 
 local function load()
 	local list: { board.Session } = {}
+	-- Ids by file name, parsed or not: an unreadable or older-format file still keeps its prefs.
+	local present: { [string]: boolean }? = nil
 	if tern.fs.exists(SESSIONS) then
+		local names: { [string]: boolean } = {}
+		present = names
 		for _, name in tern.fs.list(SESSIONS) do
 			if string.sub(name, 1, 1) ~= "." and string.sub(name, -5) == ".json" then
+				names[string.sub(name, 1, -6)] = true
 				local s = board.parse(read_json(SESSIONS .. "/" .. name, MAX_STATE_BYTES))
 				if s then
 					table.insert(list, s)
@@ -124,16 +129,15 @@ local function load()
 	end
 	models = { roles = roles, models = names }
 	local p = prefs()
-	local present: { [string]: boolean } = {}
-	for _, s in list do
-		present[s.id] = true
-	end
+	-- Forget prefs of sessions whose file is gone; skip while the folder itself is missing.
 	local pruned = false
-	for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
-		for id in map do
-			if not present[id] then
-				map[id] = nil
-				pruned = true
+	if present then
+		for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
+			for id in map do
+				if not present[id] then
+					map[id] = nil
+					pruned = true
+				end
 			end
 		end
 	end

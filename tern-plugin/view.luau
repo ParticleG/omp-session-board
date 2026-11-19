@@ -265,7 +265,9 @@ local function column_body(col: board.Column, info: HeadInfo): Node
 	if col.error then
 		table.insert(children, 1, text({ ui.span(first_line(col.error, 300), "error") }, { key = "err" }))
 	end
-	return node("scroll", { key = "box", variant = "fade", max = { h = col.height .. "lines" } }, children)
+	-- min = max: every column keeps its set height, so cards do not move as content changes.
+	local h = col.height .. "lines"
+	return node("scroll", { key = "box", variant = "fade", min = { h = h }, max = { h = h } }, children)
 end
 
 local function column(c: board.Card, col: board.Column, info: HeadInfo, card_id: string): Node
