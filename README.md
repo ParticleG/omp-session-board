@@ -1,84 +1,118 @@
 # omp-session-board
 
-One panel that tells you, for every agent session you run in parallel, where it stands:
+One panel for every omp session you run in parallel, grouped by who needs you, with a status card for the ones
+you track.
 
-| Column | Source |
-| --- | --- |
-| **Goal** | Column writer model |
-| **Decided** | Your own messages, verbatim, recorded when you send them (no model) |
-| **Done** | git: commits since tracking started and changed files (no model) |
-| **In progress** | Column writer model |
-| **Waiting on me** | Column writer model |
-| **Next** | Column writer model |
+```text
+Agents 6                                   ✦ @smol · deepseek-flash ⌄   v0.2.0  ⚙
+████████▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇░░░░░░░░░░░░
+● 1 need you  ● 2 working  ● 2 done  ● 1 idle
+⌄ Need you 1
+  [π] API: Migrate billing                                 3m ago   → ⊘ ■ ⌄
+      Question  Pick schema A or B?                    ~/work/api
+⌄ Working 2 …
+```
 
 The project has two halves that only share a [data contract](docs/contract.md):
 
-- `omp-extension/`: the backend, an omp extension. `/board` turns tracking on for a session; a tracked session
-  writes `~/.local/state/omp-session-board/v1/sessions/<sessionId>.json` every run.
-- `tern-plugin/`: the frontend, a Tern window plugin. It draws every state file in one canvas and handles
-  hide, show, delete, resume and go-to.
+- `omp-extension/`: the backend, an omp extension. Every omp main session publishes what its agent is doing; a
+  tracked one also keeps the columns of the active preset.
+- `tern-plugin/`: the frontend, a Tern plugin. The board is a host-half block, so it opens and takes clicks in
+  every window, remote clients included, even when the plugin is only installed on the host.
 
 Another frontend (a web page) or backend (another agent) only has to read or write the same files.
 
 ## Install
 
-Requires omp and Tern 0.9 or newer.
+Requires omp and Tern 0.9 or newer, on the machine that runs the sessions.
 
 ```sh
 omp plugin link ./omp-extension
 tern plugin link ./tern-plugin
 ```
 
-Restart the omp sessions you want to track; Tern loads the plugin right away.
+Restart omp sessions to load the extension. Open the board with **Session Board** in the palette
+(`Ctrl+Alt+Shift+B` where the plugin is installed); a remote client opens it from the palette's block list.
 
-## Use
+## The board
+
+**Head** (stays put while the groups scroll): the agent count, a bar of each group's share, and a legend whose
+entries jump to their group (opening it). At the right, the writer model (a menu to switch it), the version and
+the settings button. A narrow board drops the legend's words and the version.
+
+**Groups**, in order: **Need you** (the agent waits on a question, an approval or a plan review, or a tracked
+session's attention column says something), **Working**, **Done** (a finished run you have not looked at yet),
+**Idle**, **Exited**, **Archived**. The first three start open. Cards move between groups as their agents change
+state; going to a session or opening its card marks its finished run seen.
+
+**Cards** show, folded, the session name and age, its state with the agent's question or last reply, and its
+folder. Buttons at the right:
+
+| Card | Buttons |
+| --- | --- |
+| Running, tracked | Go, Hide, Stop tracking (its card stays, untracked) |
+| Running, untracked | Track, Go, Hide; it has no columns to open |
+| Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete |
+| Archived | Show instead of Hide; Show returns an exited card to Exited, Resume moves it back to the active groups |
+
+Go and Resume act through the `tern` command line from the host, so they reach remote windows too. Destructive
+actions ask first in a strip at the bottom (Enter confirms, Esc cancels).
+
+A tracked card opens to its columns. Each column is a folding section with its status (`fresh`, `stale` while the
+writer catches up, `failed`, `pending`) and age, and scrolls inside the height set for it, so cards keep their size
+as the content changes. Lists (your messages, git work, tool calls) draw as rows, writer text as Markdown, command
+output as code.
+
+## Tracking
 
 In an omp session:
 
 | Command | Effect |
 | --- | --- |
-| `/board` | Toggle tracking for this session |
-| `/board on [model]` | Track it; the optional model is the column writer's (default `@smol`, or `OMP_SESSION_BOARD_MODEL`) |
-| `/board off` | Stop tracking; the card stays on the board, marked "tracking off" |
-| `/board model <selector>` | Change the writer model, e.g. `@smol:high` or `provider/model` |
-| `/board status` | Tracking, writer state and last error |
+| `/board` | Toggle tracking |
+| `/board on [model]` | Track it; the optional model is this session's own writer model |
+| `/board off` | Stop tracking and forget its columns (it stays listed) |
+| `/board model <selector>` / `default` | This session's writer model, or back to the board's |
+| `/board status` | Tracking, preset, writer state and last error |
 
-Tracking is stored in the session itself, so `omp --resume` continues it.
+The board's **Track** and **Stop tracking** buttons do the same. With **Track every session** on, new sessions are
+tracked without asking; `/board off` still opts one out. Tracking is stored in the session, so `omp --resume`
+continues it.
 
-In Tern, run **Session Board** from the palette (`Ctrl+Alt+Shift+B`). Each card shows the six columns:
+## Settings
 
-- **Go** focuses the session's pane. **Hide** moves the card into the collapsed **Archived** section, where
-  **Show** brings it back and **Delete** stops tracking it (the omp session itself is untouched).
-- When omp exits, the card stays, marked exited, with **Resume**: it opens a tab running
-  `omp --resume <id>`. **Session Board: keep exited sessions on or off** hides exited cards instead.
-- The LLM columns show `fresh`, `stale` (the writer has not caught up with the latest run yet) or
-  `failed` (its last attempt failed; it retries on the next run), with their age.
-- The status line counts sessions waiting on you.
-- **Session Board: track focused omp session** / **stop tracking focused omp session** send `/board on`
-  or `/board off` to the focused agent.
+The gear opens Tern-style preferences, with search:
 
-### Why there is no tab context-menu item
+- **General**: track every session; keep exited sessions (turning it off asks, then deletes the exited tracked
+  cards); how long a finished run stays in Done; the writer model, from the roles and models omp resolves or any
+  selector you type.
+- **Columns**: the active preset; rename, duplicate or delete presets; per column its label, icon, what it reads
+  (transcript, your messages, agent replies, last reply, tool calls, git work, nothing), how it is extracted (raw,
+  a command fed the source on stdin, or a prompt for the writer model, each with presets to start from), its height,
+  how many items it keeps, and whether it signals "need you"; move, add and remove columns.
 
-Tern's plugin API has no hook into the tab context menu: the only plugin menus are right-click menus on rows
-of a plugin's own `table` nodes (`TableRow.menu`). The two palette commands above do the same job.
+Three presets ship: **Status card** (Goal, Decided, Done, In progress, Waiting on me, Next), **Compact** (Goal,
+Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).
 
-## How the columns are written
+## How prompt columns are written
 
-Decided and Done are written before each run settles. The other four come from a separate writer model run
-by the extension (not omp's advisor: an advisor roster entry would replace the user's default advisor and
-could not be switched per session). It works like an advisor: it keeps its own conversation
-(`v1/writers/<sessionId>.jsonl`), each update sends only the transcript entries added since the previous
-one, and omp compacts its history when it grows. Updates run in the background, coalesce when runs finish
-faster than the writer, and retry twice before marking the columns `failed`.
+A separate writer model run by the extension, not omp's advisor (an advisor roster entry would replace the default
+advisor and could not be switched per session). It keeps its own conversation
+(`v1/writers/<sessionId>.jsonl`); each update sends only the transcript entries added since the previous one, with
+the columns' instructions and the deterministic facts (your messages, git work, other sources a column names), and
+omp compacts its history when it grows. Updates run in the background, coalesce when runs finish faster than the
+writer, and retry twice before marking the columns `failed`. A role selector without a level (`@smol`) uses the
+level configured for that role.
 
 ## Development
 
 ```sh
 cd omp-extension && bun install && bun test && bunx tsc --noEmit
 cd tern-plugin && tern plugin types . \
-  && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard *.luau tests/*.luau \
-  && luau tests/board.test.luau
+  && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
+       board.luau config.luau view.luau settings.luau host.luau window.luau tests/*.test.luau \
+  && luau tests/board.test.luau && luau tests/config.test.luau
 ```
 
-The Tern plugin writes what it renders to `<tern state>/plugin-data/session-board/rendered.json`, so scripts
-can compare the board with the state files.
+The board block writes what it renders to `<tern state>/plugin-data/session-board/rendered.json`, so scripts can
+compare the board with the state files.

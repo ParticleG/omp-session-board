@@ -1,0 +1,81 @@
+--!strict
+-- Tests for config.luau under the plain `luau` CLI: luau tests/config.test.luau
+
+local config = require("../config")
+
+local failures = 0
+local function check(name: string, cond: boolean)
+	if cond then
+		print("ok   " .. name)
+	else
+		failures += 1
+		print("FAIL " .. name)
+	end
+end
+
+local function sample(): config.Config
+	return config.read({
+		schema = config.SCHEMA,
+		autoTrack = false,
+		keepExited = true,
+		idleAfterMinutes = 30,
+		writerModel = "@smol",
+		activePreset = "status",
+		presets = {
+			{
+				id = "status",
+				name = "Status card",
+				columns = ({
+					{ id = "goal", label = "Goal", method = "prompt", source = "transcript", prompt = "Goal?" },
+					{ id = "done", label = "Done", method = "raw", source = "git" },
+				} :: { any }),
+			},
+		},
+		templates = {
+			prompts = { { id = "risks", label = "Risks", prompt = "Risks so far." } },
+			commands = { { id = "diff", label = "diff", command = "git diff --stat" } },
+		},
+		futureKey = { kept = true },
+	}) :: config.Config
+end
+
+check("read rejects other schemas", config.read({ schema = "x" }) == nil)
+
+local c = sample()
+check("read fills column defaults", c.presets[1].columns[2].height == 3 and c.presets[1].columns[2].icon == "note")
+check("unknown keys survive a write", (config.encode(c) :: any).futureKey.kept == true)
+
+check("switch rows", config.apply(c, "autoTrack", true) and c.autoTrack == true)
+check("number rows clamp", config.apply(c, "idle", 99999) and c.idleAfterMinutes == 1440)
+check("model row", config.apply(c, "model", "@slow:high") and c.writerModel == "@slow:high")
+check("empty model is refused", not config.apply(c, "model", "") and c.writerModel == "@slow:high")
+
+check("a prompt template fills the column's prompt", config.apply(c, "c:1:promptTemplate", "risks") and c.presets[1].columns[1].prompt == "Risks so far.")
+check("method change", config.apply(c, "c:2:method", "command") and c.presets[1].columns[2].method == "command")
+check("a command template fills the command", config.apply(c, "c:2:commandTemplate", "diff") and c.presets[1].columns[2].command == "git diff --stat")
+check("bad method is refused", not config.apply(c, "c:2:method", "magic"))
+check("unknown column index is refused", not config.apply(c, "c:9:label", "x"))
+
+check("add a column", config.apply(c, "colAdd", true) and #c.presets[1].columns == 3 and c.presets[1].columns[3].id == "col")
+check("add another gets a unique id", config.apply(c, "colAdd", true) and c.presets[1].columns[4].id == "col2")
+check("move up", config.apply(c, "c:4:up", true) and c.presets[1].columns[3].id == "col2")
+check("move down", config.apply(c, "c:3:down", true) and c.presets[1].columns[4].id == "col2")
+check("remove", config.apply(c, "c:4:remove", true) and #c.presets[1].columns == 3)
+
+check("new preset copies the active one and becomes active", config.apply(c, "presetNew", true) and #c.presets == 2
+	and c.activePreset == c.presets[2].id and #c.presets[2].columns == 3)
+c.presets[2].columns[1].label = "Changed"
+check("the copy is independent", c.presets[1].columns[1].label == "Goal")
+check("rename the active preset", config.apply(c, "presetName", "Mine") and c.presets[2].name == "Mine")
+check("switch preset", config.apply(c, "preset", "status") and c.activePreset == "status")
+check("unknown preset is refused", not config.apply(c, "preset", "nope"))
+check("delete the active preset", config.apply(c, "presetDelete", true) and #c.presets == 1 and c.activePreset == c.presets[1].id)
+check("the last preset cannot be deleted", not config.apply(c, "presetDelete", true))
+
+local encoded: any = config.encode(c)
+check("encode writes the schema and presets", encoded.schema == config.SCHEMA and #encoded.presets == 1 and encoded.presets[1].columns[1].id ~= nil)
+
+if failures > 0 then
+	error(failures .. " test(s) failed")
+end
+print("all passed")

@@ -20,90 +20,108 @@ local function iso(seconds_ago: number): string
 end
 
 local function raw(id: string, opts: { [string]: any }): { [string]: any }
+	local tracking = opts.tracking ~= false
 	return {
-		schema = "omp-session-board/session@1",
+		schema = "omp-session-board/session@2",
 		sessionId = id,
 		title = opts.title or id,
-		cwd = "/work/" .. id,
-		tern = { pane = opts.pane },
-		tracking = opts.tracking ~= false,
+		cwd = "/home/u/work/" .. id,
+		tern = { pane = opts.pane or 11 },
+		tracking = tracking,
 		live = opts.live ~= false,
 		heartbeatAt = iso(opts.heartbeat_ago or 10),
-		turn = 2,
-		resume = { argv = { "omp", "--resume", id }, cwd = "/work/" .. id },
-		decided = { items = opts.decided or {}, dropped = 0 },
-		done = { commits = {}, files = {} },
-		columns = {
-			goal = { text = "Ship " .. id, status = "fresh", updatedAt = iso(30) },
-			inProgress = { status = "stale" },
-			waitingOnMe = { text = opts.waiting or "none", status = "fresh" },
-			next = { status = "pending" },
+		activity = {
+			state = opts.activity or "idle",
+			since = iso(opts.since_ago or 60),
+			message = opts.message,
+			question = opts.question,
 		},
+		turn = 2,
+		resume = { argv = { "omp", "--resume", id }, cwd = "/home/u/work/" .. id },
+		preset = if tracking then { id = "status", name = "Status card" } else nil,
+		columns = if tracking
+			then ({
+				{ id = "goal", label = "Goal", method = "prompt", status = "fresh", text = "Ship " .. id, height = 3 },
+				{ id = "decided", label = "Decided", method = "raw", status = "fresh", items = opts.decided or {}, height = 4 },
+				{ id = "waitingOnMe", label = "Waiting on me", method = "prompt", attention = true, status = "fresh", text = opts.waiting or "none" },
+			} :: { any })
+			else {},
 		writer = { state = "idle", model = "@smol" },
 	}
-end
-
-local function prefs(archived: { [string]: boolean }?, keep_exited: boolean?): board.Prefs
-	return { archived = archived or {}, removing = {}, keep_exited = keep_exited ~= false }
 end
 
 local function parse(r: { [string]: any }): board.Session
 	return board.parse(r) :: board.Session
 end
 
--- epoch / age
+local function prefs(archived: { [string]: boolean }?, seen: { [string]: string }?): board.Prefs
+	return { archived = archived or {}, seen = seen or {} }
+end
+
+local SETTINGS: board.Settings = { keep_exited = true, idle_after_s = 1800 }
+
+local function group_of(s: board.Session, p: board.Prefs?, st: board.Settings?): string?
+	local g = board.group(s, p or prefs(), st or SETTINGS, NOW)
+	return g
+end
+
+-- time helpers
 check("epoch reads UTC", board.epoch("1970-01-02T00:00:01Z") == 86401)
 check("epoch leap year", board.epoch("2024-02-29T00:00:00Z") == 1709164800)
 check("epoch rejects junk", board.epoch("yesterday") == nil)
 check("age units", board.age(3) == "now" and board.age(42) == "42s" and board.age(300) == "5m" and board.age(7200) == "2h")
 
--- parse
-check("parse rejects other schemas", board.parse({ schema = "x", sessionId = "a" }) == nil)
-local s = parse(raw("a", { decided = { { at = iso(5), text = "选 A 不选 B" } } }))
-check("parse keeps decided text verbatim", s.decided[1].text == "选 A 不选 B")
-check("parse defaults missing column text to nil", s.columns.inProgress.text == nil and s.columns.inProgress.status == "stale")
+-- parsing
+check("parse rejects other schemas", board.parse({ schema = "omp-session-board/session@1", sessionId = "a" }) == nil)
+local s = parse(raw("a", { decided = { { text = "选 A 不选 B", at = iso(5) } } }))
+check("parse keeps items verbatim", s.columns[2].items ~= nil and (s.columns[2].items :: any)[1].text == "选 A 不选 B")
+check("parse reads activity", parse(raw("w", { activity = "waiting", question = "A or B?" })).question == "A or B?")
 
--- status
-check("fresh heartbeat is live", board.status(s, NOW) == "live")
-check("stale heartbeat is exited", board.status(parse(raw("b", { heartbeat_ago = 600 })), NOW) == "exited")
-check("clean exit is exited", board.status(parse(raw("c", { live = false })), NOW) == "exited")
-check("tracking off", board.status(parse(raw("d", { tracking = false })), NOW) == "off")
+-- groups from activity
+check("waiting needs you", group_of(parse(raw("a", { activity = "waiting" }))) == "need")
+check("working", group_of(parse(raw("a", { activity = "working" }))) == "working")
+check("a fresh finished run is done", group_of(parse(raw("a", { activity = "done" }))) == "done")
+check("a finished run you saw is idle", group_of(parse(raw("a", { activity = "done" })), prefs(nil, { a = iso(60) })) == "idle")
+check("an old finished run is idle", group_of(parse(raw("a", { activity = "done", since_ago = 4000 }))) == "idle")
+check("never ran is idle", group_of(parse(raw("a", { activity = "idle" }))) == "idle")
+check("an attention column with a question needs you", group_of(parse(raw("a", { activity = "done", waiting = "Pick schema A or B?" }))) == "need")
+check("an attention column saying none does not", group_of(parse(raw("a", { activity = "done", waiting = "None." }))) == "done")
+check("无 counts as none", group_of(parse(raw("a", { activity = "done", waiting = "无" }))) == "done")
+check("untracked sessions use activity only", group_of(parse(raw("u", { tracking = false, activity = "working" }))) == "working")
 
--- needs_you
-check("none does not need you", not board.needs_you(parse(raw("e", { waiting = "None." }))))
-check("chinese none does not need you", not board.needs_you(parse(raw("e2", { waiting = "无" }))))
-check("a question needs you", board.needs_you(parse(raw("f", { waiting = "Pick schema A or B?" }))))
+-- exited and archived
+check("a clean exit of a tracked session is exited", group_of(parse(raw("x", { live = false }))) == "exited")
+check("a stale heartbeat is exited", group_of(parse(raw("x", { heartbeat_ago = 600 }))) == "exited")
+check("exited sessions are hidden when not kept", group_of(parse(raw("x", { live = false })), nil, { keep_exited = false, idle_after_s = 1800 }) == nil)
+check("an exited untracked session is not shown", group_of(parse(raw("u", { tracking = false, live = false }))) == nil)
+check("hidden goes to archived, live or exited", group_of(parse(raw("a", { activity = "working" })), prefs({ a = true })) == "archived"
+	and group_of(parse(raw("x", { live = false })), prefs({ x = true })) == "archived")
 
--- build: ordering, archive, exited retention
+-- build: order, counts, stale cleanup
 local sessions = {
-	parse(raw("idle-live", {})),
-	parse(raw("asks", { waiting = "Approve the migration?", pane = 4 })),
+	parse(raw("idle-1", { activity = "idle", since_ago = 500 })),
+	parse(raw("asks", { activity = "waiting", question = "Approve?" })),
+	parse(raw("busy", { activity = "working" })),
+	parse(raw("done-old", { activity = "done", since_ago = 900 })),
+	parse(raw("done-new", { activity = "done", since_ago = 30 })),
 	parse(raw("gone", { live = false })),
-	parse(raw("parked", {})),
+	parse(raw("hidden", { activity = "working" })),
+	parse(raw("crashed", { tracking = false, heartbeat_ago = 3600 })),
 }
-local model = board.build(sessions, prefs({ parked = true }), NOW)
-check("needs-you first, exited last", model.active[1].id == "asks" and model.active[2].id == "idle-live" and model.active[3].id == "gone")
-check("archived cards move to the archive", #model.archived == 1 and model.archived[1].id == "parked" and model.archived[1].archived)
-check("counts", model.counts.live == 3 and model.counts.exited == 1 and model.counts.needs_you == 1)
-check("live card with a pane can be focused", model.active[1].can_focus and not model.active[1].can_resume)
-check("exited card can be resumed", model.active[3].can_resume and not model.active[3].can_focus)
-check("columns keep their status", model.active[2].columns[2].status == "stale" and model.active[2].columns[2].text == "—")
-
-local hidden = board.build(sessions, prefs({}, false), NOW)
-check("exited sessions hidden when not kept", #hidden.active == 3 and hidden.hidden_exited == 1)
-
-local removing = board.build(sessions, { archived = {}, removing = { asks = true }, keep_exited = true }, NOW)
-check("sessions being removed are not shown", #removing.active == 3 and removing.counts.needs_you == 0)
-
--- decided shows the newest few
-local many = {}
-for i = 1, 5 do
-	table.insert(many, { at = iso(100 - i), text = "msg " .. i })
+local m = board.build(sessions, prefs({ hidden = true }), SETTINGS, NOW)
+local order = {}
+for _, g in m.groups do
+	table.insert(order, g.id)
 end
-local card = board.build({ parse(raw("m", { decided = many })) }, prefs(), NOW).active[1]
-check("decided shows the newest 3", #card.decided == 3 and card.decided[3].text == "msg 5" and card.decided_more == 2)
+check("groups in order", table.concat(order, ",") == "need,working,done,idle,exited,archived")
+check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done == 2 and m.counts.idle == 1
+	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
+check("done sorted newest first", m.groups[3].cards[1].session.id == "done-new")
+check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
+check("a crashed untracked file is marked for cleanup", #m.stale_untracked == 1 and m.stale_untracked[1] == "crashed")
 
--- shell_join
+-- helpers
+check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")
 check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'it'\\''s here'")
 

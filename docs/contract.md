@@ -1,8 +1,8 @@
-# Data contract, version 1
+# Data contract
 
-Backends (the omp extension today) publish one JSON file per tracked session. Frontends (the Tern plugin
-today) only read those files and send requests through control files. Either side can be replaced without
-touching the other as long as it keeps this contract.
+Backends (the omp extension today) publish one JSON file per agent session and read a shared board
+configuration. Frontends (the Tern plugin today) read those files, edit the configuration, and send requests
+through control files. Either side can be replaced without touching the other as long as it keeps this contract.
 
 ## Directory
 
@@ -10,59 +10,106 @@ touching the other as long as it keeps this contract.
 
 | Path | Writer | Readers | Content |
 | --- | --- | --- | --- |
-| `v1/sessions/<sessionId>.json` | backend | frontends | Session state, [schema](../schema/session.v1.schema.json) |
+| `v1/sessions/<sessionId>.json` | backend | frontends | Session state, `omp-session-board/session@2` ([schema](../schema/session.v2.schema.json)) |
+| `v1/config.json` | frontends (backend writes the defaults once) | both | Board configuration, `omp-session-board/config@1` |
+| `v1/models.json` | backend | frontends | Model selectors the backend can resolve, for model pickers |
 | `v1/control/<sessionId>.json` | frontends | backend | One pending request (below) |
-| `v1/writers/<sessionId>.jsonl` | backend | backend | The column writer's own conversation; private |
+| `v1/writers/<sessionId>.jsonl` | backend | backend | The column writer's own conversation; a frontend deletes it only with an exited session it deletes |
 
 `sessionId` matches `^[A-Za-z0-9._-]+$` and does not start with `.`. For omp it is the session id that
-`omp --resume <id>` accepts.
+`omp --resume <id>` accepts. A frontend skips session files with any other `schema` value (a backend of an older
+version still running writes `session@1`; it moves to `session@2` when that process restarts).
 
 ### Atomicity
 
-Backends write a session file to a hidden temporary file in the same directory (`.<name>.<pid>.<uuid>.tmp`),
-flush it, then `rename` it over the target. A reader therefore sees the old file or the complete new one.
-Readers must ignore names starting with `.` and any file that fails to parse.
+Every writer writes a file to a hidden temporary file in the same directory, then renames it over the target, so
+a reader sees the old file or the complete new one. Readers ignore names starting with `.` and any file that fails
+to parse (the backend keeps the last config it could parse).
 
 ## Session state
 
-Validated by [`schema/session.v1.schema.json`](../schema/session.v1.schema.json) (JSON Schema 2020-12). Times
-are ISO 8601 UTC strings.
+Validated by [`schema/session.v2.schema.json`](../schema/session.v2.schema.json) (JSON Schema 2020-12). Times are
+ISO 8601 UTC strings.
+
+Every omp main session publishes a file while it runs, tracked or not:
 
 | Field | Meaning |
 | --- | --- |
-| `schema` | Always `omp-session-board/session@1`. A frontend skips files with any other value. |
-| `sessionId`, `title`, `cwd`, `sessionFile` | Identity of the session. `title` is the session name, else the folder name. |
-| `backend` | `{kind, pid}` of the process that wrote the file (`kind` is `omp`). |
-| `tern.pane` | Tern pane id the backend runs in (`TERN_PANE`), or `null`. |
-| `tracking` | `false` after the user turned tracking off; the file then stops changing. |
-| `live`, `endedAt` | `live` is `false` once the backend exited cleanly; `endedAt` says when. |
-| `heartbeatAt` | Refreshed at least every 30 s while the backend runs. A live file whose heartbeat is older than 120 s belongs to a process that died without exiting cleanly. |
+| `sessionId`, `title`, `cwd`, `sessionFile` | Identity. `title` is the session name, else the folder name. |
+| `backend` | `{kind, pid}` of the process that writes the file. |
+| `tern.pane` | Tern pane id the backend runs in (`TERN_PANE`), or `null` outside Tern. |
+| `live`, `endedAt` | `live` is `false` once the backend exited cleanly. |
+| `heartbeatAt` | Refreshed at least every 30 s while the backend runs. A live file whose heartbeat is older than 120 s belongs to a process that died without exiting. |
+| `activity` | `{state, since, message, question}` from omp's own events: `working` (a run is going), `waiting` (an `ask` form, a tool approval or a plan review is open; `question` says what), `done` (the last run ended; `message` is the first line of its last reply), `idle` (nothing ran since the process started). |
+| `resume` | `{argv, cwd}`: the command that reopens the session. |
+| `tracking` | Whether the session is summarised. Untracked files carry no columns, messages or writer state. |
+
+An untracked session's file is removed when its omp exits. A tracked one stays, with `live: false`, when the board
+config's `keepExited` is on, and is removed otherwise.
+
+A tracked session adds:
+
+| Field | Meaning |
+| --- | --- |
 | `turn` | Agent runs completed since tracking started. |
-| `resume` | `{argv, cwd}`: the command that reopens the session, e.g. `["omp","--resume","<id>"]`. |
-| `decided` | The user's own messages, verbatim (outer whitespace trimmed), recorded when submitted. Slash commands and `!`/`$` lines are not recorded. The newest 200 are kept; `dropped` counts the rest. |
-| `done` | From git, not a model: `commits` made since tracking started (`baseline` → `head`), and `files` changed since then: compared with the tree as it was when tracking started, uncommitted edits included, so edits the user had already made are not counted (`status` is git's name-status letter, or `??` for files that became untracked since). `repo` is `null` and `error` is set outside a repository. |
-| `columns` | `goal`, `inProgress`, `waitingOnMe`, `next`, written by the column writer model. |
+| `preset` | `{id, name}` of the board preset its columns follow. |
+| `messages` | The user's own messages, verbatim (outer whitespace trimmed), recorded when submitted. Slash commands and `!`/`$` lines are not recorded. The newest 200 are kept; `dropped` counts the rest. |
+| `columns` | The preset's columns, in order (below). |
 | `writer` | The column writer: configured `model`, `resolved` model, `state`, `coveredTurn`, last run time and error, and `lastDelta` (the transcript range of the last successful update). |
 
 ### Columns
 
-Each column is `{text, updatedAt, coversTurn, status}`:
+Each column is `{id, label, icon, method, source, height, attention, text, items, updatedAt, coversTurn, status,
+error}`. `method` and `source` come from the preset (see [Configuration](#configuration)); `items` holds list
+sources shown raw (`{text, detail, icon, at}`, newest first), `text` everything else.
 
 | `status` | When |
 | --- | --- |
 | `pending` | Never written yet. |
-| `fresh` | `coversTurn` equals `turn`: written or confirmed for the latest run. |
-| `stale` | The session ran since; the writer has not caught up yet (it runs asynchronously). |
-| `failed` | Behind, and the writer's last attempt failed (`writer.lastError`). It retries on the next run. |
+| `fresh` | Written or confirmed for the latest run (`coversTurn` equals `turn`); for raw and command columns, read at the end of the latest run. |
+| `stale` | A prompt column the writer has not caught up with yet (it runs asynchronously). |
+| `failed` | A prompt column behind while the writer's last attempt failed (`writer.lastError`), or a command that failed, or a git source outside a repository (`error`). |
 
-`updatedAt` is when the writer last wrote or confirmed the column. Decided and Done are written before the run
-settles; the columns follow when the writer finishes, so they can lag behind by one or more runs.
+Raw columns are read when tracking starts and at the end of every run, before the run settles; raw columns on
+`user_messages` also update as the user types. Command columns run at the same moments, in the background. Prompt
+columns follow when the writer finishes. `updatedAt` is when a column was last written or confirmed.
 
 ### Writer deltas
 
-Each update sends the writer only the transcript entries after `writer.lastDelta.toEntry`. When that entry is
-no longer on the session's branch (compaction, `/branch`, `/tree`, `/clear`), the next update starts again from
-the latest compaction summary and sets `lastDelta.reset`.
+Each update sends the writer only the transcript entries after `writer.lastDelta.toEntry`. When that entry is no
+longer on the session's branch (compaction, `/branch`, `/tree`, `/clear`), the next update starts again from the
+latest compaction summary and sets `lastDelta.reset`.
+
+## Configuration
+
+`v1/config.json`, `{"schema": "omp-session-board/config@1", …}`. The backend writes the defaults when the file
+is missing and re-reads it when it changes; a field it cannot read takes its default.
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `autoTrack` | `false` | Track every new main session without `/board on`; a session's own `/board off` still wins. |
+| `keepExited` | `true` | Keep tracked sessions on the board after their omp exits. |
+| `idleAfterMinutes` | `30` | A finished run the user has not looked at shows as "done" this long, then "idle". |
+| `writerModel` | `@smol` | Writer model or role selector (with an optional `:level`) for sessions without their own (`/board model`). A role without a level uses its configured one. |
+| `activePreset` | `status` | The preset tracked sessions follow. They switch at their next heartbeat or run. |
+| `presets` | Status card, Compact, Review | `[{id, name, columns}]` |
+| `templates` | | `{prompts: [{id, label, prompt}], commands: [{id, label, command}]}` offered by settings editors. |
+
+A column definition is `{id, label, icon, method, source, command, prompt, height, limit, attention}`:
+
+| Field | Meaning |
+| --- | --- |
+| `id` | `^[A-Za-z][A-Za-z0-9_-]{0,39}$`, unique in its preset; a column keeps its value across preset edits while `id`, `method` and `source` stay. |
+| `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then), `none`. |
+| `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
+| `height` | Lines a frontend shows before the column scrolls. |
+| `limit` | Most recent items (or transcript lines) a raw or command source keeps. |
+| `attention` | A value other than "none" means the session needs the user. |
+
+## models.json
+
+`{"schema": "omp-session-board/models@1", "updatedAt", "roles": [{id: "@smol", model: "provider/id"}], "models":
+["provider/id", …]}`, written by each backend when it starts.
 
 ## Control requests
 
@@ -74,8 +121,9 @@ A frontend asks the backend to do something by writing `v1/control/<sessionId>.j
 
 | `action` | Backend behavior |
 | --- | --- |
-| `untrack` | Turns tracking off for the session and deletes its session file and writer history. |
+| `track` | Starts tracking the session (as `/board on`). |
+| `untrack` | Stops tracking: clears the columns, messages and writer history; the session stays listed by its presence. |
 
-The backend reads and deletes the request at its next heartbeat (within 30 s). A frontend that removes a
-session whose backend is not running deletes the session file itself; a backend that resumes the session
-later reads the request and stays off.
+The backend watches the control folder and applies a request at once (at the latest at its next 30 s heartbeat),
+then deletes it. A request for a session whose backend is not running stays until that session starts, which
+applies it: an exited session the board deleted resumes untracked.

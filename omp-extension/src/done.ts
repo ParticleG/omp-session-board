@@ -1,7 +1,25 @@
-// The Done column: commits and changed files since tracking started, read
-// from git. Deterministic; no model involved.
+// The `git` column source: commits and changed files since tracking started,
+// read from git. Deterministic; no model involved.
 
-import type { Done, DoneCommit, DoneFile } from "./contract";
+export interface DoneCommit {
+	sha: string;
+	subject: string;
+}
+
+export interface DoneFile {
+	path: string;
+	status: string;
+}
+
+export interface Done {
+	updatedAt: string | null;
+	repo: string | null;
+	baseline: string | null;
+	head: string | null;
+	commits: DoneCommit[];
+	files: DoneFile[];
+	error: string | null;
+}
 
 /** Git's empty tree: the baseline of a repository that had no commit when tracking started. */
 export const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";

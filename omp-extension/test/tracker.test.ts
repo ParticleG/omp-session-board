@@ -1,65 +1,93 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import type { SessionState } from "../src/contract";
+import type { CommandRunner } from "../src/command";
+import { type BoardConfig, defaultConfig } from "../src/config";
+import type { ColumnState, SessionState } from "../src/contract";
 import type { Entry } from "../src/delta";
-import { type BoardPaths, boardPaths, controlFile, readState, sessionFile, writeJsonAtomic } from "../src/store";
+import {
+	type BoardPaths,
+	boardPaths,
+	controlFile,
+	readState,
+	sessionFile,
+	writeJsonAtomic,
+	writerFile,
+} from "../src/store";
 import { type ModelRunner, type Persisted, Tracker } from "../src/tracker";
 import { assistant, git, schemaErrors, tempDir, user } from "./helpers";
+
+/** A writer reply: text, a failure, or a promise of text (to hold an update open). */
+type Reply = string | Error | Promise<string>;
 
 interface Harness {
 	tracker: Tracker;
 	branch: Entry[];
 	prompts: string[];
+	models: string[];
 	replies: Reply[];
 	persisted: Persisted[];
+	commands: { command: string; stdin: string }[];
+	config: BoardConfig;
 	paths: BoardPaths;
 	read(): Promise<SessionState>;
 }
 
-/** A writer reply: text, a failure, or a promise of text (to hold an update open). */
-type Reply = string | Error | Promise<string>;
+const ID = "019a-test-session";
 let clock = Date.parse("2026-11-17T00:00:00.000Z");
+const EMPTY = '{"goal":null,"inProgress":null,"waitingOnMe":null,"next":null}';
 
 function harness(cwd: string, restored: Persisted | null = null): Harness {
 	const paths = boardPaths(tempDir("sb-board"));
-	const branch: Entry[] = [];
-	const prompts: string[] = [];
-	const replies: Reply[] = [];
-	const persisted: Persisted[] = [];
-	const runner: ModelRunner = {
-		resolved: "fake/writer",
-		async run(prompt) {
-			prompts.push(prompt);
-			const reply = (await replies.shift()) ?? '{"goal":null,"inProgress":null,"waitingOnMe":null,"next":null}';
-			if (reply instanceof Error) throw reply;
-			return reply;
-		},
-		async dispose() {},
+	const config = defaultConfig();
+	const h: Omit<Harness, "tracker" | "read"> = {
+		branch: [],
+		prompts: [],
+		models: [],
+		replies: [],
+		persisted: [],
+		commands: [],
+		config,
+		paths,
+	};
+	const command: CommandRunner = async (cmd, _cwd, stdin) => {
+		h.commands.push({ command: cmd, stdin });
+		return { ok: true, text: `ran ${cmd}`, error: null };
 	};
 	const tracker = new Tracker(
 		{
 			paths,
 			now: () => new Date((clock += 1000)).toISOString(),
-			branch: () => branch,
-			createRunner: async () => runner,
-			persist: p => persisted.push(p),
+			branch: () => h.branch,
+			config: () => h.config,
+			createRunner: async model => {
+				h.models.push(model);
+				const runner: ModelRunner = {
+					resolved: `fake/${model}`,
+					async run(prompt) {
+						h.prompts.push(prompt);
+						const reply = (await h.replies.shift()) ?? EMPTY;
+						if (reply instanceof Error) throw reply;
+						return reply;
+					},
+					async dispose() {},
+				};
+				return runner;
+			},
+			persist: p => h.persisted.push(p),
 			log: () => {},
+			command,
 			sleep: async () => {},
 			retryDelaysMs: [0, 0],
 		},
-		{ sessionId: "019a-test-session", title: "demo", cwd, sessionFile: null, pid: 1, pane: 7 },
+		{ sessionId: ID, title: "demo", cwd, sessionFile: null, pid: 1, pane: 7 },
 		restored,
 	);
 	return {
+		...h,
 		tracker,
-		branch,
-		prompts,
-		replies,
-		persisted,
-		paths,
 		async read() {
 			await tracker.idle();
-			const state = await readState(paths, "019a-test-session");
+			const state = await readState(paths, ID);
 			if (!state) throw new Error("no state file");
 			return state;
 		},
@@ -73,54 +101,125 @@ function repo(): string {
 	return dir;
 }
 
-describe("Tracker", () => {
-	test("a session that never turned tracking on writes nothing", async () => {
-		const h = harness(repo());
-		await h.tracker.onInput("please do X");
-		await h.tracker.onRunEnd();
-		await h.tracker.heartbeat();
-		await h.tracker.idle();
-		expect(fs.existsSync(sessionFile(h.paths, "019a-test-session"))).toBe(false);
-		expect(h.prompts).toEqual([]);
-	});
+function col(state: SessionState, id: string): ColumnState {
+	const c = state.columns.find(x => x.id === id);
+	if (!c) throw new Error(`no column ${id}`);
+	return c;
+}
 
-	test("Decided keeps the user's words; Done and the columns follow each run", async () => {
-		const dir = repo();
-		const h = harness(dir);
-		h.replies.push('{"goal":"Build the board","inProgress":"idle","waitingOnMe":"none","next":"wait for request"}');
-		await h.tracker.enable("@smol");
+async function request(paths: BoardPaths, action: "track" | "untrack"): Promise<void> {
+	await writeJsonAtomic(controlFile(paths, ID), { schema: "omp-session-board/control@1", action, at: "2026-11-17T00:00:00.000Z" });
+}
+
+describe("presence", () => {
+	test("an untracked session is listed with its activity but records nothing", async () => {
+		const h = harness(repo());
+		await h.tracker.start();
 		let state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
-		expect(state.columns.goal).toMatchObject({ text: "Build the board", status: "fresh", coversTurn: 0 });
-		expect(h.persisted.at(-1)).toMatchObject({ enabled: true, model: "@smol" });
+		expect(state).toMatchObject({ tracking: false, live: true, columns: [], activity: { state: "idle" }, tern: { pane: 7 } });
+
+		await h.tracker.onInput("please do X");
+		await h.tracker.onActivity("waiting", "Pick A or B?");
+		state = await h.read();
+		expect(state.activity).toMatchObject({ state: "waiting", question: "Pick A or B?" });
+		h.branch.push(user("please do X"), assistant("Did X.\nMore detail."));
+		await h.tracker.onRunEnd();
+		state = await h.read();
+		expect(state.activity).toMatchObject({ state: "done", message: "Did X.", question: null });
+		expect(state.messages.items).toEqual([]);
+		expect(state.turn).toBe(0);
+		expect(h.prompts).toEqual([]);
+
+		await h.tracker.shutdown();
+		expect(fs.existsSync(sessionFile(h.paths, ID))).toBe(false);
+	});
+
+	test("autoTrack tracks a session that never chose; an explicit off wins over it", async () => {
+		const auto = harness(repo());
+		auto.config.autoTrack = true;
+		await auto.tracker.start();
+		expect((await auto.read()).tracking).toBe(true);
+
+		const optedOut = harness(repo(), { enabled: false, modelOverride: null, baseline: { repo: null, head: null, snapshot: null, untracked: [] } });
+		optedOut.config.autoTrack = true;
+		await optedOut.tracker.start();
+		expect((await optedOut.read()).tracking).toBe(false);
+	});
+
+	test("a restarted process does not inherit the last one's working or waiting state", async () => {
+		const dir = repo();
+		const first = harness(dir);
+		await first.tracker.start();
+		await first.tracker.onActivity("waiting", "A or B?");
+		await first.read();
+		const again = new Tracker(
+			{
+				paths: first.paths,
+				now: () => new Date((clock += 1000)).toISOString(),
+				branch: () => [],
+				config: () => first.config,
+				createRunner: async () => {
+					throw new Error("unused");
+				},
+				persist: () => {},
+				log: () => {},
+			},
+			{ sessionId: ID, title: "demo", cwd: dir, sessionFile: null, pid: 2, pane: 7 },
+			null,
+		);
+		await again.start();
+		await again.idle();
+		expect((await readState(first.paths, ID))?.activity).toMatchObject({ state: "idle", question: null });
+	});
+});
+
+describe("tracking", () => {
+	test("raw columns hold the user's words and git work; prompt columns follow each run", async () => {
+		const dir = repo();
+		const h = harness(dir);
+		await h.tracker.start();
+		h.replies.push('{"goal":"Build the board","inProgress":"idle","waitingOnMe":"none","next":"wait"}');
+		await h.tracker.enable(null);
+		let state = await h.read();
+		expect(schemaErrors(state)).toEqual([]);
+		expect(state.preset).toEqual({ id: "status", name: "Status card" });
+		expect(state.columns.map(c => c.id)).toEqual(["goal", "decided", "done", "inProgress", "waitingOnMe", "next"]);
+		expect(col(state, "goal")).toMatchObject({ text: "Build the board", status: "fresh", coversTurn: 0 });
+		expect(h.persisted.at(-1)).toMatchObject({ enabled: true, modelOverride: null });
 
 		const words = "  选 A 不选 B，因为 B 要改协议。\n第二行  ";
 		await h.tracker.onInput(words);
 		await h.tracker.onInput("/board status");
-		state = (await readState(h.paths, "019a-test-session")) as SessionState;
-		expect(state.decided.items.map(i => i.text)).toEqual([words.trim()]);
-
+		state = await h.read();
+		expect(col(state, "decided").items?.map(i => i.text)).toEqual([words.trim()]);
+		expect(state.activity.state).toBe("idle");
 		h.branch.push(user(words), assistant("Done: wrote b.txt and committed."));
 		fs.writeFileSync(`${dir}/b.txt`, "b\n");
 		git(dir, "add", "b.txt");
 		git(dir, "commit", "-q", "-m", "add b");
-		h.replies.push('{"goal":null,"inProgress":"committing b.txt","waitingOnMe":"none","next":"open PR"}');
+		h.replies.push('{"goal":null,"inProgress":"committing","waitingOnMe":"none","next":"open PR"}');
 		await h.tracker.onRunEnd();
 		state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
 		expect(state.turn).toBe(1);
-		expect(state.done.commits.map(c => c.subject)).toEqual(["add b"]);
-		expect(state.done.files).toEqual([{ path: "b.txt", status: "A" }]);
-		expect(state.columns.goal).toMatchObject({ text: "Build the board", status: "fresh", coversTurn: 1 });
-		expect(state.columns.next).toMatchObject({ text: "open PR", status: "fresh" });
-		expect(state.writer).toMatchObject({ state: "idle", coveredTurn: 1, resolved: "fake/writer" });
-		expect(h.prompts[1]).toContain(words.trim().split("\n")[0]);
+		expect(col(state, "decided").items?.map(i => i.text)).toEqual([words.trim()]);
+		const sha = git(dir, "rev-parse", "HEAD").trim();
+		expect(col(state, "done").items).toEqual([
+			{ text: "add b", detail: sha.slice(0, 8), icon: "commit", at: null },
+			{ text: "b.txt", detail: "A", icon: "file", at: null },
+		]);
+		expect(col(state, "goal")).toMatchObject({ text: "Build the board", status: "fresh", coversTurn: 1 });
+		expect(col(state, "next")).toMatchObject({ text: "open PR", status: "fresh" });
+		expect(state.writer).toMatchObject({ state: "idle", coveredTurn: 1, resolved: "fake/@smol" });
+		expect(h.prompts[1]).toContain(`- ${words.trim().split("\n")[0]}`);
 	});
 
 	test("each writer update only carries the transcript added since the previous one", async () => {
 		const h = harness(repo());
 		h.branch.push(user("old request alpha"), assistant("old answer alpha"));
-		await h.tracker.enable("@smol");
+		await h.tracker.start();
+		await h.tracker.enable(null);
 		await h.read();
 		h.branch.push(user("new request beta"), assistant("new answer beta"));
 		await h.tracker.onRunEnd();
@@ -134,14 +233,15 @@ describe("Tracker", () => {
 
 	test("a message typed while the writer runs reaches the next update", async () => {
 		const h = harness(repo());
-		await h.tracker.enable("@smol");
+		await h.tracker.start();
+		await h.tracker.enable(null);
 		await h.read();
 		const hold = Promise.withResolvers<string>();
 		h.replies.push(hold.promise);
 		await h.tracker.onInput("first message");
-		await h.tracker.onRunEnd(); // update 2 starts and waits on `hold`
+		await h.tracker.onRunEnd();
 		await h.tracker.onInput("typed during the update");
-		hold.resolve('{"goal":null,"inProgress":null,"waitingOnMe":null,"next":null}');
+		hold.resolve(EMPTY);
 		await h.read();
 		await h.tracker.onRunEnd();
 		await h.read();
@@ -151,10 +251,11 @@ describe("Tracker", () => {
 		expect(h.prompts[2]).not.toContain("- first message");
 	});
 
-	test("a failing writer marks the behind columns failed, then recovers", async () => {
+	test("a failing writer marks the behind prompt columns failed, then recovers", async () => {
 		const h = harness(repo());
+		await h.tracker.start();
 		h.replies.push('{"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}');
-		await h.tracker.enable("@smol");
+		await h.tracker.enable(null);
 		await h.read();
 		h.replies.push(new Error("rate limited"), "not json", new Error("rate limited again"));
 		h.branch.push(user("next step"));
@@ -162,73 +263,132 @@ describe("Tracker", () => {
 		let state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
 		expect(state.writer).toMatchObject({ state: "failed", lastError: "rate limited again", coveredTurn: 0 });
-		for (const col of Object.values(state.columns)) expect(col).toMatchObject({ status: "failed", coversTurn: 0 });
-		expect(state.columns.goal.text).toBe("G");
+		for (const c of state.columns.filter(c => c.method === "prompt")) expect(c).toMatchObject({ status: "failed", coversTurn: 0 });
+		expect(col(state, "decided").status).toBe("fresh");
+		expect(col(state, "goal").text).toBe("G");
 
 		h.replies.push('{"goal":null,"inProgress":"back","waitingOnMe":null,"next":null}');
 		await h.tracker.onRunEnd();
 		state = await h.read();
 		expect(state.writer.state).toBe("idle");
-		expect(state.columns.inProgress).toMatchObject({ text: "back", status: "fresh", coversTurn: 2 });
+		expect(col(state, "inProgress")).toMatchObject({ text: "back", status: "fresh", coversTurn: 2 });
 	});
 
-	test("turning tracking off stops updates; an untrack request removes the state file", async () => {
+	test("switching the active preset relays the columns and runs command columns on the source", async () => {
 		const h = harness(repo());
-		await h.tracker.enable("@smol");
+		await h.tracker.start();
+		await h.tracker.enable(null);
 		await h.read();
-		await h.tracker.disable();
-		await h.tracker.onInput("ignored");
+		await h.tracker.onInput("ship the review");
+		h.config.presets.push({
+			id: "mine",
+			name: "Mine",
+			columns: [
+				{ ...h.config.presets[0]!.columns[0]! },
+				{
+					id: "echo",
+					label: "Echo",
+					icon: "terminal",
+					method: "command",
+					source: "user_messages",
+					command: "cat",
+					prompt: "",
+					height: 4,
+					limit: 10,
+					attention: false,
+				},
+				{
+					id: "risks",
+					label: "Risks",
+					icon: "warn",
+					method: "prompt",
+					source: "transcript",
+					command: "",
+					prompt: "Risks so far.",
+					height: 3,
+					limit: 20,
+					attention: false,
+				},
+			],
+		});
+		h.config.activePreset = "mine";
+		h.replies.push('{"goal":null,"risks":"none yet"}');
+		await h.tracker.heartbeat();
+		const state = await h.read();
+		expect(schemaErrors(state)).toEqual([]);
+		expect(state.preset).toEqual({ id: "mine", name: "Mine" });
+		expect(state.columns.map(c => c.id)).toEqual(["goal", "echo", "risks"]);
+		expect(h.commands).toEqual([{ command: "cat", stdin: "ship the review" }]);
+		expect(col(state, "echo")).toMatchObject({ text: "ran cat", status: "fresh" });
+		expect(col(state, "risks")).toMatchObject({ text: "none yet", status: "fresh" });
+		expect(h.prompts.at(-1)).toContain("### risks (Risks)\nContains: Risks so far.");
+	});
+
+	test("a writer model change in the config takes effect at the next update", async () => {
+		const h = harness(repo());
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		await h.read();
+		h.config.writerModel = "@slow";
 		await h.tracker.onRunEnd();
 		const state = await h.read();
-		expect(state.tracking).toBe(false);
-		expect(state.decided.items).toEqual([]);
-		expect(h.prompts).toHaveLength(1);
+		expect(h.models).toEqual(["@smol", "@slow"]);
+		expect(state.writer).toMatchObject({ model: "@slow", resolved: "fake/@slow" });
+	});
+});
 
-		await h.tracker.enable("@smol");
+describe("board requests and exit", () => {
+	test("untrack from the board clears tracking data but keeps the session listed; track turns it back on", async () => {
+		const h = harness(repo());
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		await h.tracker.onInput("remember this");
 		await h.read();
-		await writeJsonAtomic(controlFile(h.paths, "019a-test-session"), {
-			schema: "omp-session-board/control@1",
-			action: "untrack",
-			at: "2026-11-17T00:00:00.000Z",
-		});
+		fs.mkdirSync(h.paths.writers, { recursive: true });
+		fs.writeFileSync(writerFile(h.paths, ID), "{}\n");
+		await request(h.paths, "untrack");
+		expect(await h.tracker.applyControl()).toBe(true);
+		let state = await h.read();
+		expect(schemaErrors(state)).toEqual([]);
+		expect(state).toMatchObject({ tracking: false, columns: [], messages: { items: [] }, preset: null });
+		expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
+		expect(h.persisted.at(-1)?.enabled).toBe(false);
+
+		await request(h.paths, "track");
 		await h.tracker.heartbeat();
-		expect(fs.existsSync(sessionFile(h.paths, "019a-test-session"))).toBe(false);
-		expect(fs.existsSync(controlFile(h.paths, "019a-test-session"))).toBe(false);
-		expect(h.tracker.enabled).toBe(false);
+		state = await h.read();
+		expect(state.tracking).toBe(true);
+		expect(state.columns.length).toBeGreaterThan(0);
 	});
 
-	test("shutdown keeps the session on the board as exited", async () => {
-		const h = harness(repo());
-		await h.tracker.enable("@smol");
-		await h.read();
-		await h.tracker.shutdown();
-		const state = (await readState(h.paths, "019a-test-session")) as SessionState;
-		expect(state).toMatchObject({ live: false, tracking: true, resume: { argv: ["omp", "--resume", "019a-test-session"] } });
+	test("a request left while the session was closed applies when it starts", async () => {
+		const dir = repo();
+		const restored: Persisted = { enabled: true, modelOverride: null, baseline: { repo: dir, head: null, snapshot: null, untracked: [] } };
+		const h = harness(dir, restored);
+		await request(h.paths, "untrack");
+		await h.tracker.start();
+		expect((await h.read()).tracking).toBe(false);
+		expect(h.persisted.at(-1)?.enabled).toBe(false);
+	});
+
+	test("on exit a tracked session stays as exited only when the board keeps exited sessions", async () => {
+		const kept = harness(repo());
+		await kept.tracker.start();
+		await kept.tracker.enable(null);
+		await kept.read();
+		await kept.tracker.shutdown();
+		const state = (await readState(kept.paths, ID)) as SessionState;
+		expect(state).toMatchObject({ live: false, tracking: true, resume: { argv: ["omp", "--resume", ID] } });
 		expect(state.endedAt).not.toBeNull();
 		expect(schemaErrors(state)).toEqual([]);
-	});
 
-	test("resuming a tracked session continues it, unless the board removed it meanwhile", async () => {
-		const dir = repo();
-		const restored: Persisted = {
-			enabled: true,
-			model: "@smol",
-			baseline: { repo: dir, head: null, snapshot: null, untracked: [] },
-		};
-		const resumed = harness(dir, restored);
-		await resumed.tracker.resume();
-		expect(await resumed.read()).toMatchObject({ tracking: true, live: true, endedAt: null });
-
-		const removed = harness(dir, restored);
-		await writeJsonAtomic(controlFile(removed.paths, "019a-test-session"), {
-			schema: "omp-session-board/control@1",
-			action: "untrack",
-			at: "2026-11-17T00:00:00.000Z",
-		});
-		await removed.tracker.resume();
-		expect(removed.tracker.enabled).toBe(false);
-		expect(removed.persisted.at(-1)?.enabled).toBe(false);
-		expect(fs.existsSync(sessionFile(removed.paths, "019a-test-session"))).toBe(false);
+		const dropped = harness(repo());
+		dropped.config.keepExited = false;
+		await dropped.tracker.start();
+		await dropped.tracker.enable(null);
+		await dropped.read();
+		await dropped.tracker.shutdown();
+		expect(fs.existsSync(sessionFile(dropped.paths, ID))).toBe(false);
 	});
 });
 

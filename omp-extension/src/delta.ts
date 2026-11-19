@@ -3,6 +3,8 @@
 // cursor is no longer on the branch (compaction, /branch, /tree, /clear), the
 // delta restarts from the latest compaction summary and the recent tail.
 
+import { isRecord } from "./guards";
+
 /** The subset of omp session entries the delta reads; other fields are ignored. */
 export interface Entry {
 	type: string;
@@ -33,9 +35,7 @@ export interface Delta {
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
-	return typeof value === "object" && value !== null && !Array.isArray(value)
-		? (value as Record<string, unknown>) // plain object narrowed by the checks above
-		: undefined;
+	return isRecord(value) ? value : undefined;
 }
 
 function str(value: unknown): string | undefined {

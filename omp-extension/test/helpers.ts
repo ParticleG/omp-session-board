@@ -5,7 +5,7 @@ import Ajv2020 from "ajv/dist/2020";
 import addFormats from "ajv-formats";
 import type { Entry } from "../src/delta";
 
-const schemaPath = path.join(import.meta.dir, "..", "..", "schema", "session.v1.schema.json");
+const schemaPath = path.join(import.meta.dir, "..", "..", "schema", "session.v2.schema.json");
 const ajv = new Ajv2020({ allErrors: true, strict: true });
 addFormats(ajv);
 export const validateSession = ajv.compile(JSON.parse(fs.readFileSync(schemaPath, "utf8")));

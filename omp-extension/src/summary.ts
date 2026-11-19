@@ -1,47 +1,65 @@
-// Prompt and reply format of the column writer model.
+// Prompt and reply format of the column writer model. The columns it writes
+// come from the active preset, so every update lists them with their
+// instructions; the system prompt only fixes the reply format.
 
-import { COLUMN_KEYS, type ColumnValues, type SessionState } from "./contract";
+import type { ColumnValues } from "./contract";
 import type { Delta } from "./delta";
 
-export const COLUMN_MAX_CHARS = 600;
+export const COLUMN_MAX_CHARS = 1200;
 
 export const WRITER_SYSTEM_PROMPT = `You maintain a status card for one coding-agent session so the human who runs many sessions in parallel can see at a glance where this one stands.
 
-Each update gives you the card as it is, recent facts recorded without a model (the human's own messages, git commits and changed files), and the transcript lines added since your last update. Earlier updates are in your conversation history; rely on them for anything older.
+Each update lists the card's columns with what each must contain and its current value, facts recorded without a model (the human's own messages, git work, and other sources a column names), and the transcript lines added since your last update. Earlier updates are in your conversation history; rely on them for anything older.
 
-Reply with exactly one JSON object and nothing else:
-{"goal": string|null, "inProgress": string|null, "waitingOnMe": string|null, "next": string|null}
-
-- goal: the session's objective in one sentence, plus its acceptance criteria when stated.
-- inProgress: what the agent is doing right now, or "idle" when it has stopped.
-- waitingOnMe: decisions or inputs the agent needs from the human, quoting its open question when it asked one; "none" when nothing is pending.
-- next: what the agent intends to do next.
+Reply with exactly one JSON object and nothing else. Its keys are the column ids of the update; each value is a string, or null when that column is unchanged since your previous update.
 
 Rules:
-- Use null for a field that is unchanged since your previous update.
 - State only what the transcript or the recorded facts support; never invent progress.
-- Write in the language the human writes in. Plain text, no Markdown headings. At most ${COLUMN_MAX_CHARS} characters per field.`;
+- Write in the language the human writes in. Plain text, no Markdown headings. At most ${COLUMN_MAX_CHARS} characters per column.`;
+
+export interface PromptColumn {
+	id: string;
+	label: string;
+	prompt: string;
+	current: string | null;
+	/** The column's own source when it is not the transcript: its name and text. */
+	source: { name: string; text: string } | null;
+}
+
+export interface UpdateInput {
+	title: string;
+	cwd: string;
+	turn: number;
+	coveredTurn: number;
+	columns: readonly PromptColumn[];
+	newMessages: readonly string[];
+	git: string;
+	delta: Delta;
+}
 
 function section(title: string, body: string): string {
 	return `## ${title}\n${body.trim() === "" ? "(none)" : body}`;
 }
 
 /** The user-turn text for one writer update. */
-export function buildUpdatePrompt(state: SessionState, delta: Delta, newDecided: readonly string[]): string {
-	const card = COLUMN_KEYS.map(key => `${key}: ${state.columns[key].text ?? "(empty)"}`).join("\n");
-	const commits = state.done.commits.slice(0, 20).map(c => `${c.sha.slice(0, 10)} ${c.subject}`);
-	const files = state.done.files.slice(0, 40).map(f => `${f.status} ${f.path}`);
-	const done = state.done.repo === null ? state.done.error ?? "not a git repository" : [...commits, ...files].join("\n");
-	const header = delta.reset
+export function buildUpdatePrompt(input: UpdateInput): string {
+	const columns = input.columns
+		.map(c => {
+			const lines = [`### ${c.id} (${c.label})`, `Contains: ${c.prompt || c.label}`, `Now: ${c.current ?? "(empty)"}`];
+			if (c.source) lines.push(`Source "${c.source.name}":\n${c.source.text.trim() || "(empty)"}`);
+			return lines.join("\n");
+		})
+		.join("\n\n");
+	const header = input.delta.reset
 		? "The transcript was rewritten (compaction, branch or clear); this is its current tail, not a continuation."
-		: `Transcript lines since your previous update (turn ${state.writer.coveredTurn} → ${state.turn}).`;
+		: `Transcript lines since your previous update (turn ${input.coveredTurn} → ${input.turn}).`;
 	return [
-		`Session: ${state.title} (${state.cwd})`,
-		section("Card now", card),
-		section("Human messages since last update (verbatim)", newDecided.map(t => `- ${t}`).join("\n")),
-		section("Git work since tracking started", done),
-		section("Transcript", `${header}\n${delta.text}`),
-		"Reply with the JSON object only.",
+		`Session: ${input.title} (${input.cwd})`,
+		section("Columns", columns),
+		section("Human messages since last update (verbatim)", input.newMessages.map(t => `- ${t}`).join("\n")),
+		section("Git work since tracking started", input.git),
+		section("Transcript", `${header}\n${input.delta.text}`),
+		`Reply with the JSON object only, keys: ${input.columns.map(c => c.id).join(", ")}.`,
 	].join("\n\n");
 }
 
@@ -53,7 +71,7 @@ function clipColumn(text: string): string {
 }
 
 /** Extracts and validates the JSON object from a writer reply (code fences and surrounding prose tolerated). */
-export function parseWriterReply(reply: string): ParseResult {
+export function parseWriterReply(reply: string, ids: readonly string[]): ParseResult {
 	const start = reply.indexOf("{");
 	const end = reply.lastIndexOf("}");
 	if (start < 0 || end <= start) return { ok: false, error: "reply has no JSON object" };
@@ -66,12 +84,13 @@ export function parseWriterReply(reply: string): ParseResult {
 	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
 		return { ok: false, error: "reply JSON is not an object" };
 	}
-	const values: ColumnValues = { goal: null, inProgress: null, waitingOnMe: null, next: null };
-	for (const key of COLUMN_KEYS) {
-		const value: unknown = key in parsed ? Reflect.get(parsed, key) : null;
+	const values: ColumnValues = {};
+	for (const id of ids) {
+		const value: unknown = id in parsed ? Reflect.get(parsed, id) : null;
+		values[id] = null;
 		if (value === null || value === undefined) continue;
-		if (typeof value !== "string") return { ok: false, error: `field ${key} is not a string or null` };
-		if (value.trim() !== "") values[key] = clipColumn(value);
+		if (typeof value !== "string") return { ok: false, error: `field ${id} is not a string or null` };
+		if (value.trim() !== "") values[id] = clipColumn(value);
 	}
 	return { ok: true, values };
 }

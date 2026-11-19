@@ -1,7 +1,7 @@
 {
 	"$schema": "https://json-schema.org/draft/2020-12/schema",
-	"$id": "https://github.com/ParticleG/omp-session-board/schema/session.v1.schema.json",
-	"title": "omp-session-board session state, version 1",
+	"$id": "https://github.com/ParticleG/omp-session-board/schema/session.v2.schema.json",
+	"title": "omp-session-board session state, version 2",
 	"type": "object",
 	"additionalProperties": false,
 	"required": [
@@ -17,16 +17,17 @@
 		"startedAt",
 		"heartbeatAt",
 		"endedAt",
+		"activity",
 		"turn",
 		"resume",
-		"decided",
-		"done",
+		"preset",
+		"messages",
 		"columns",
 		"writer"
 	],
 	"properties": {
-		"schema": { "const": "omp-session-board/session@1" },
-		"sessionId": { "type": "string", "minLength": 1 },
+		"schema": { "const": "omp-session-board/session@2" },
+		"sessionId": { "type": "string", "pattern": "^[A-Za-z0-9._-]+$" },
 		"title": { "type": "string" },
 		"cwd": { "type": "string" },
 		"sessionFile": { "type": ["string", "null"] },
@@ -34,10 +35,7 @@
 			"type": "object",
 			"additionalProperties": false,
 			"required": ["kind", "pid"],
-			"properties": {
-				"kind": { "type": "string", "minLength": 1 },
-				"pid": { "type": "integer" }
-			}
+			"properties": { "kind": { "type": "string", "minLength": 1 }, "pid": { "type": "integer" } }
 		},
 		"tern": {
 			"type": "object",
@@ -50,6 +48,17 @@
 		"startedAt": { "$ref": "#/$defs/time" },
 		"heartbeatAt": { "$ref": "#/$defs/time" },
 		"endedAt": { "$ref": "#/$defs/timeOrNull" },
+		"activity": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["state", "since", "message", "question"],
+			"properties": {
+				"state": { "enum": ["idle", "working", "waiting", "done"] },
+				"since": { "$ref": "#/$defs/time" },
+				"message": { "type": ["string", "null"] },
+				"question": { "type": ["string", "null"] }
+			}
+		},
 		"turn": { "type": "integer", "minimum": 0 },
 		"resume": {
 			"type": "object",
@@ -60,74 +69,35 @@
 				"cwd": { "type": "string" }
 			}
 		},
-		"decided": {
+		"preset": {
+			"oneOf": [
+				{ "type": "null" },
+				{
+					"type": "object",
+					"additionalProperties": false,
+					"required": ["id", "name"],
+					"properties": { "id": { "type": "string" }, "name": { "type": "string" } }
+				}
+			]
+		},
+		"messages": {
 			"type": "object",
 			"additionalProperties": false,
-			"required": ["updatedAt", "items", "dropped"],
+			"required": ["items", "dropped"],
 			"properties": {
-				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
 				"items": {
 					"type": "array",
 					"items": {
 						"type": "object",
 						"additionalProperties": false,
 						"required": ["at", "text"],
-						"properties": {
-							"at": { "$ref": "#/$defs/time" },
-							"text": { "type": "string", "minLength": 1 }
-						}
+						"properties": { "at": { "$ref": "#/$defs/time" }, "text": { "type": "string", "minLength": 1 } }
 					}
 				},
 				"dropped": { "type": "integer", "minimum": 0 }
 			}
 		},
-		"done": {
-			"type": "object",
-			"additionalProperties": false,
-			"required": ["updatedAt", "repo", "baseline", "head", "commits", "files", "error"],
-			"properties": {
-				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
-				"repo": { "type": ["string", "null"] },
-				"baseline": { "type": ["string", "null"] },
-				"head": { "type": ["string", "null"] },
-				"commits": {
-					"type": "array",
-					"items": {
-						"type": "object",
-						"additionalProperties": false,
-						"required": ["sha", "subject"],
-						"properties": {
-							"sha": { "type": "string", "pattern": "^[0-9a-f]{40,64}$" },
-							"subject": { "type": "string" }
-						}
-					}
-				},
-				"files": {
-					"type": "array",
-					"items": {
-						"type": "object",
-						"additionalProperties": false,
-						"required": ["path", "status"],
-						"properties": {
-							"path": { "type": "string", "minLength": 1 },
-							"status": { "type": "string", "minLength": 1 }
-						}
-					}
-				},
-				"error": { "type": ["string", "null"] }
-			}
-		},
-		"columns": {
-			"type": "object",
-			"additionalProperties": false,
-			"required": ["goal", "inProgress", "waitingOnMe", "next"],
-			"properties": {
-				"goal": { "$ref": "#/$defs/column" },
-				"inProgress": { "$ref": "#/$defs/column" },
-				"waitingOnMe": { "$ref": "#/$defs/column" },
-				"next": { "$ref": "#/$defs/column" }
-			}
-		},
+		"columns": { "type": "array", "items": { "$ref": "#/$defs/column" } },
 		"writer": {
 			"type": "object",
 			"additionalProperties": false,
@@ -165,12 +135,55 @@
 		"column": {
 			"type": "object",
 			"additionalProperties": false,
-			"required": ["text", "updatedAt", "coversTurn", "status"],
+			"required": [
+				"id",
+				"label",
+				"icon",
+				"method",
+				"source",
+				"height",
+				"attention",
+				"text",
+				"items",
+				"updatedAt",
+				"coversTurn",
+				"status",
+				"error"
+			],
 			"properties": {
+				"id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9_-]{0,39}$" },
+				"label": { "type": "string" },
+				"icon": { "type": "string" },
+				"method": { "enum": ["raw", "command", "prompt"] },
+				"source": {
+					"enum": ["transcript", "user_messages", "assistant_messages", "last_assistant", "tool_calls", "git", "none"]
+				},
+				"height": { "type": "integer", "minimum": 1 },
+				"attention": { "type": "boolean" },
 				"text": { "type": ["string", "null"] },
+				"items": {
+					"oneOf": [
+						{ "type": "null" },
+						{
+							"type": "array",
+							"items": {
+								"type": "object",
+								"additionalProperties": false,
+								"required": ["text", "detail", "icon", "at"],
+								"properties": {
+									"text": { "type": "string" },
+									"detail": { "type": ["string", "null"] },
+									"icon": { "type": ["string", "null"] },
+									"at": { "$ref": "#/$defs/timeOrNull" }
+								}
+							}
+						}
+					]
+				},
 				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
 				"coversTurn": { "type": "integer", "minimum": 0 },
-				"status": { "enum": ["pending", "fresh", "stale", "failed"] }
+				"status": { "enum": ["pending", "fresh", "stale", "failed"] },
+				"error": { "type": ["string", "null"] }
 			}
 		}
 	}

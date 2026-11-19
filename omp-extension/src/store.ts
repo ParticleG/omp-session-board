@@ -20,6 +20,10 @@ export interface BoardPaths {
 	sessions: string;
 	control: string;
 	writers: string;
+	/** Shared board configuration (frontends edit it, backends read it). */
+	config: string;
+	/** Model selectors the backend can resolve, for frontends' model pickers. */
+	models: string;
 }
 
 export function boardPaths(root: string): BoardPaths {
@@ -28,6 +32,8 @@ export function boardPaths(root: string): BoardPaths {
 		sessions: path.join(v1, "sessions"),
 		control: path.join(v1, "control"),
 		writers: path.join(v1, "writers"),
+		config: path.join(v1, "config.json"),
+		models: path.join(v1, "models.json"),
 	};
 }
 
@@ -96,12 +102,13 @@ export function writeState(paths: BoardPaths, state: SessionState): Promise<void
 	return writeJsonAtomic(sessionFile(paths, state.sessionId), state);
 }
 
-/** Forgets a session: its state file and the writer's conversation. */
 export async function removeState(paths: BoardPaths, id: string): Promise<void> {
-	await Promise.all([
-		fs.rm(sessionFile(paths, id), { force: true }),
-		fs.rm(writerFile(paths, id), { force: true }),
-	]);
+	await fs.rm(sessionFile(paths, id), { force: true });
+}
+
+/** Forgets the writer's conversation: tracking that starts again starts fresh. */
+export async function removeWriter(paths: BoardPaths, id: string): Promise<void> {
+	await fs.rm(writerFile(paths, id), { force: true });
 }
 
 /** Reads and consumes a pending control request for `id`, if any. */

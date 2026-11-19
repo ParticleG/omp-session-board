@@ -1,0 +1,635 @@
+--!strict
+-- Session Board, host half: the board is a block, so it runs where the panes
+-- run and hears clicks from every window attached to them, a remote client's
+-- included (a canvas only reaches the plugin's window half, which a client
+-- without the plugin installed does not have). It reads the backend's files
+-- (docs/contract.md), keeps every open board current, and acts through the
+-- board folder and the `tern` command line.
+
+local board = require("./board")
+local config = require("./config")
+local settings = require("./settings")
+local view = require("./view")
+
+local TICK_MS = 2000
+local MAX_STATE_BYTES = 4 * 1024 * 1024
+local MAX_CONFIG_BYTES = 1024 * 1024
+local NARROW_COLS = 64
+
+local function root(): string
+	local explicit = tern.getenv("OMP_SESSION_BOARD_DIR")
+	if explicit and explicit ~= "" then
+		return explicit
+	end
+	local xdg = tern.getenv("XDG_STATE_HOME")
+	local state = if xdg and xdg ~= "" then xdg else (tern.getenv("HOME") or "") .. "/.local/state"
+	return state .. "/omp-session-board"
+end
+
+local DIR = root() .. "/v1"
+local SESSIONS = DIR .. "/sessions"
+local CONTROL = DIR .. "/control"
+local CONFIG_FILE = DIR .. "/config.json"
+local MODELS_FILE = DIR .. "/models.json"
+local EXPORT = tern.plugin.data .. "/rendered.json"
+local HOME = tern.getenv("HOME")
+
+type BlockState = {
+	mode: string,
+	collapsed: { [string]: boolean },
+	open: { [string]: boolean },
+	model_menu: boolean,
+	confirm: view.Confirm?,
+	set: settings.State,
+}
+
+-- ---- shared data, refreshed by the tick ----
+
+local sessions: { board.Session } = {}
+local cfg: config.Config? = nil
+local models: settings.Models = { roles = {}, models = {} }
+local model: board.Model = board.build({}, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, 0)
+local exported = ""
+
+local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
+local ticking = false
+
+local function read_json(path: string, max: number): any
+	local ok, value = pcall(function()
+		return tern.json.decode(tern.fs.read(path, max))
+	end)
+	return if ok then value else nil
+end
+
+local function prefs(): board.Prefs
+	local ok, raw = pcall(tern.kv.get, "prefs")
+	local p: { [string]: any } = if ok and type(raw) == "table" then raw else {}
+	local archived: { [string]: boolean } = {}
+	local seen: { [string]: string } = {}
+	for k, v in (if type(p.archived) == "table" then p.archived else {}) do
+		if v == true then
+			archived[tostring(k)] = true
+		end
+	end
+	for k, v in (if type(p.seen) == "table" then p.seen else {}) do
+		if type(v) == "string" then
+			seen[tostring(k)] = v
+		end
+	end
+	return { archived = archived, seen = seen }
+end
+
+local function save_prefs(p: board.Prefs)
+	local function obj(t: { [string]: any }): any
+		return if next(t) == nil then tern.json.null else t
+	end
+	tern.kv.set("prefs", { archived = obj(p.archived), seen = obj(p.seen) })
+end
+
+local function board_settings(): board.Settings
+	local c = cfg
+	return {
+		keep_exited = if c then c.keepExited else true,
+		idle_after_s = (if c then c.idleAfterMinutes else 30) * 60,
+	}
+end
+
+local function load()
+	local list: { board.Session } = {}
+	if tern.fs.exists(SESSIONS) then
+		for _, name in tern.fs.list(SESSIONS) do
+			if string.sub(name, 1, 1) ~= "." and string.sub(name, -5) == ".json" then
+				local s = board.parse(read_json(SESSIONS .. "/" .. name, MAX_STATE_BYTES))
+				if s then
+					table.insert(list, s)
+				end
+			end
+		end
+	end
+	sessions = list
+	cfg = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
+	local m = read_json(MODELS_FILE, MAX_CONFIG_BYTES)
+	local roles, names = {}, {}
+	if type(m) == "table" then
+		for _, r in (if type(m.roles) == "table" then m.roles else {}) do
+			if type(r) == "table" and type(r.id) == "string" and type(r.model) == "string" then
+				table.insert(roles, { id = r.id, model = r.model })
+			end
+		end
+		for _, n in (if type(m.models) == "table" then m.models else {}) do
+			if type(n) == "string" then
+				table.insert(names, n)
+			end
+		end
+	end
+	models = { roles = roles, models = names }
+	local p = prefs()
+	local present: { [string]: boolean } = {}
+	for _, s in list do
+		present[s.id] = true
+	end
+	local pruned = false
+	for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
+		for id in map do
+			if not present[id] then
+				map[id] = nil
+				pruned = true
+			end
+		end
+	end
+	if pruned then
+		save_prefs(p)
+	end
+	model = board.build(sessions, p, board_settings(), os.time())
+	-- A session whose omp died without exiting and never tracked: nothing to keep.
+	for _, id in model.stale_untracked do
+		pcall(tern.fs.remove, SESSIONS .. "/" .. id .. ".json")
+	end
+end
+
+-- What the board shows, as plain data, for scripts that compare it with the state files.
+local function export()
+	local groups = {}
+	for _, g in model.groups do
+		local cards = tern.json.array()
+		for _, c in g.cards do
+			local s = c.session
+			local cols = tern.json.array()
+			for _, col in s.columns do
+				local items = tern.json.array()
+				local src: { board.Item } = col.items or {}
+				for _, it in src do
+					table.insert(items, it.text)
+				end
+				table.insert(cols, { id = col.id, text = col.text or tern.json.null, items = items, status = col.status })
+			end
+			table.insert(cards, {
+				id = s.id,
+				title = s.title,
+				tracking = s.tracking,
+				activity = s.activity,
+				attention = c.attention or tern.json.null,
+				turn = s.turn,
+				columns = cols,
+			})
+		end
+		groups[g.id] = cards
+	end
+	local text = tern.json.encode({ total = model.total, groups = groups }, true)
+	if text ~= exported then
+		pcall(tern.fs.write, EXPORT, text)
+		exported = text
+	end
+end
+
+local function live_panes(): { [number]: boolean }
+	local live: { [number]: boolean } = {}
+	for _, p in tern.pane.list() do
+		live[p.pane] = true
+	end
+	return live
+end
+
+local function render_all()
+	local live = live_panes()
+	for pane, b in blocks do
+		if live[pane] then
+			b.cx:render()
+		else
+			blocks[pane] = nil
+		end
+	end
+end
+
+local function refresh()
+	local ok, err = pcall(function()
+		load()
+	end)
+	if not ok then
+		tern.log.error("session-board refresh failed:", err)
+	end
+	pcall(export)
+	render_all()
+end
+
+local function loop()
+	if next(blocks) == nil then
+		ticking = false
+		return
+	end
+	tern.timer(TICK_MS, loop)
+	refresh()
+end
+
+local function ensure_loop()
+	if not ticking then
+		ticking = true
+		tern.timer(TICK_MS, loop)
+	end
+end
+
+-- ---- writing to the board folder ----
+
+-- Writes `value` as JSON to `path` atomically: a dot-named sibling renamed into place.
+local function write_json(path: string, value: any, after: ((boolean) -> ())?)
+	local dir = string.match(path, "^(.*)/[^/]+$") or "."
+	local name = string.match(path, "([^/]+)$") or path
+	local tmp = dir .. "/." .. name .. "." .. math.floor(tern.now()) .. ".tmp"
+	tern.fs.mkdir(dir)
+	tern.fs.write(tmp, tern.json.encode(value, true) .. "\n")
+	tern.process.run({ "mv", "-f", tmp, path }, { timeout_ms = 5000 }, function(r: ProcessResult)
+		if r.status ~= 0 then
+			tern.log.error("session-board: writing", path, "failed:", r.stderr)
+		end
+		if after then
+			after(r.status == 0)
+		end
+	end)
+end
+
+local function request(id: string, action: string)
+	write_json(CONTROL .. "/" .. id .. ".json", {
+		schema = "omp-session-board/control@1",
+		action = action,
+		at = os.date("!%Y-%m-%dT%H:%M:%S.000Z"),
+	})
+end
+
+local function save_config()
+	local c = cfg
+	if c then
+		write_json(CONFIG_FILE, config.encode(c, tern.json.array), function()
+			refresh()
+		end)
+	end
+end
+
+-- ---- actions ----
+
+local function find(id: string): board.Session?
+	for _, s in sessions do
+		if s.id == id then
+			return s
+		end
+	end
+	return nil
+end
+
+local function toast(cx: BlockCx, level: string, text: string, sub: string?)
+	cx:toast(level :: any, text, sub)
+end
+
+local function mark_seen(s: board.Session)
+	local p = prefs()
+	if p.seen[s.id] ~= s.since then
+		p.seen[s.id] = s.since
+		save_prefs(p)
+	end
+end
+
+-- Runs `tern` with `args`; `done` gets the result. The host process is not in a pane,
+-- so window-wide verbs (`focus`) go to the first window key: the one every client of
+-- this machine's sessions shares.
+local function tern_cli(args: { string }, done: (ProcessResult) -> ())
+	local argv = { "tern" }
+	for _, a in args do
+		table.insert(argv, a)
+	end
+	local ok, err = pcall(function()
+		tern.process.run(argv, { timeout_ms = 10000 }, done)
+	end)
+	if not ok then
+		done({ status = -1, stdout = "", stderr = tostring(err), timed_out = false })
+	end
+end
+
+local function go(cx: BlockCx, s: board.Session)
+	local pane = s.pane
+	if not pane then
+		toast(cx, "error", "This session has no Tern pane")
+		return
+	end
+	mark_seen(s)
+	tern_cli({ "focus", tostring(math.floor(pane)) }, function(r)
+		if r.status ~= 0 then
+			toast(cx, "error", "Could not go to " .. s.title, (string.gsub(r.stderr, "%s+$", "")))
+		end
+	end)
+end
+
+-- Opens a tab in the board's own Tern session running the session's resume command.
+local function resume(cx: BlockCx, s: board.Session)
+	if #s.resume_argv == 0 then
+		toast(cx, "error", "No resume command for " .. s.title)
+		return
+	end
+	local p = prefs()
+	p.archived[s.id] = nil
+	save_prefs(p)
+	tern_cli({ "ls", "--json" }, function(r)
+		local target: string? = nil
+		local ok, tree = pcall(tern.json.decode, r.stdout)
+		if ok and type(tree) == "table" then
+			for _, sess in (if type(tree.sessions) == "table" then tree.sessions else {}) do
+				for _, tab in (if type(sess.tabs) == "table" then sess.tabs else {}) do
+					for _, blk in (if type(tab.blocks) == "table" then tab.blocks else {}) do
+						if blk.id == cx.pane then
+							target = sess.name
+						end
+					end
+				end
+			end
+		end
+		local args = { "new", "tab" }
+		if target then
+			table.insert(args, target)
+		end
+		for _, a in { "--cwd", s.resume_cwd, "--" } do
+			table.insert(args, a)
+		end
+		for _, a in s.resume_argv do
+			table.insert(args, a)
+		end
+		tern_cli(args, function(r2)
+			if r2.status ~= 0 then
+				toast(cx, "error", "Could not resume " .. s.title, (string.gsub(r2.stderr, "%s+$", "")))
+			else
+				toast(cx, "success", "Resuming " .. s.title, if target then "In a new tab of " .. target else nil)
+			end
+		end)
+	end)
+end
+
+-- Stops tracking; an exited session also loses its card (its next run starts untracked).
+local function untrack(s: board.Session)
+	request(s.id, "untrack")
+	if board.exited(s, os.time()) then
+		pcall(tern.fs.remove, SESSIONS .. "/" .. s.id .. ".json")
+		-- No backend runs for it to forget the writer's conversation; the board does.
+		pcall(tern.fs.remove, DIR .. "/writers/" .. s.id .. ".jsonl")
+		local p = prefs()
+		p.archived[s.id] = nil
+		save_prefs(p)
+	end
+end
+
+local function exited_tracked(): { board.Session }
+	local out = {}
+	local now = os.time()
+	for _, s in sessions do
+		if s.tracking and board.exited(s, now) then
+			table.insert(out, s)
+		end
+	end
+	return out
+end
+
+local function run_confirm(state: BlockState)
+	local c = state.confirm
+	state.confirm = nil
+	if not c then
+		return
+	end
+	if c.act == "untrack" then
+		local s = find(c.value)
+		if s then
+			untrack(s)
+		end
+	elseif c.act == "keep_off" and cfg then
+		for _, s in exited_tracked() do
+			untrack(s)
+		end
+		config.apply(cfg :: config.Config, "keepExited", false)
+		save_config()
+	end
+	refresh()
+end
+
+local function apply_setting(state: BlockState, row: string, value: any)
+	local c = cfg
+	if not c then
+		return
+	end
+	if row == "keepExited" and value == false and c.keepExited then
+		local n = #exited_tracked()
+		state.confirm = {
+			act = "keep_off",
+			value = "",
+			title = "Turn off Keep exited sessions?",
+			sub = if n > 0
+				then if n == 1
+					then "This deletes the exited tracked session's card and tracking data. Running sessions are not affected."
+					else string.format("This deletes %d exited tracked sessions' cards and tracking data. Running sessions are not affected.", n)
+				else "Exited sessions will leave the board when their omp exits.",
+			action = if n > 0 then "Delete " .. n else "Turn off",
+		}
+		return
+	end
+	if value == nil then
+		-- Reset to the default.
+		local defaults: { [string]: any } = { autoTrack = false, keepExited = true, idle = 30, model = "@smol" }
+		value = defaults[row]
+		if value == nil then
+			return
+		end
+	end
+	if config.apply(c, row, value) then
+		save_config()
+	end
+end
+
+local function board_action(state: BlockState, act: string, value: string?, cx: BlockCx)
+	if act == "settings" then
+		state.mode = "settings"
+		state.model_menu = false
+		return
+	elseif act == "jump" and value then
+		state.collapsed[value] = false
+		tern.timer(80, function()
+			cx:frame({ { "reveal", "main.body." .. value, "start" } })
+		end)
+		return
+	elseif string.sub(act, 1, 6) == "model:" then
+		state.model_menu = false
+		apply_setting(state, "model", string.sub(act, 7))
+		return
+	elseif act == "cancel" then
+		state.confirm = nil
+		return
+	elseif act == "confirm" then
+		run_confirm(state)
+		return
+	end
+	local s = if value then find(value) else nil
+	if not s then
+		return
+	end
+	if act == "go" then
+		go(cx, s)
+	elseif act == "resume" then
+		resume(cx, s)
+	elseif act == "hide" or act == "show" then
+		local p = prefs()
+		if act == "hide" then
+			p.archived[s.id] = true
+		else
+			p.archived[s.id] = nil
+		end
+		save_prefs(p)
+	elseif act == "track" then
+		request(s.id, "track")
+		toast(cx, "info", "Tracking " .. s.title, "Its card fills in as the writer catches up.")
+	elseif act == "stop" or act == "delete" then
+		state.confirm = {
+			act = "untrack",
+			value = s.id,
+			title = (if act == "delete" then "Delete " else "Stop tracking ") .. s.title .. "?",
+			sub = if act == "delete"
+				then "Its card and tracking data are removed. The omp session itself stays; resuming it starts untracked."
+				else "Its columns and the writer's history are removed; the session stays on the board, untracked.",
+			action = if act == "delete" then "Delete" else "Stop tracking",
+		}
+	end
+	refresh()
+end
+
+local function on_event(state: BlockState, ev: UiEvent, cx: BlockCx)
+	if state.mode == "settings" then
+		if ev.ev == "action" and (ev.act == "confirm" or ev.act == "cancel") then
+			board_action(state, ev.act, nil, cx)
+			return
+		end
+		local out = settings.event(state.set, cfg, ev)
+		if out.kind == "close" then
+			state.mode = "board"
+		elseif out.kind == "apply" then
+			apply_setting(state, out.row, out.value)
+		end
+		return
+	end
+	if ev.ev == "toggle" then
+		local key = ev.key
+		if type(key) == "string" then
+			local id = string.match(key, "^s%-(.+)$")
+			if id then
+				state.open[id] = not ev.collapsed
+				local s = find(id)
+				if s and not ev.collapsed then
+					mark_seen(s)
+				end
+			elseif key == "model" then
+				state.model_menu = ev.open == true
+			else
+				state.collapsed[key] = ev.collapsed == true
+			end
+		end
+		return
+	end
+	if ev.ev == "action" and type(ev.act) == "string" then
+		board_action(state, ev.act, if type(ev.value) == "string" then ev.value else nil, cx)
+	end
+end
+
+local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
+	local current = if cfg then cfg.writerModel else "@smol"
+	local resolved: string? = nil
+	local options = {}
+	for _, r in models.roles do
+		table.insert(options, { id = r.id, label = r.id, detail = r.model })
+		if r.id == current then
+			resolved = r.model
+		end
+	end
+	local found = false
+	for _, o in options do
+		found = found or o.id == current
+	end
+	if not found then
+		table.insert(options, 1, { id = current, label = current, detail = "current" })
+	end
+	local short = if resolved then string.match(resolved, "([^/]+)$") else nil
+	return {
+		model = current,
+		model_label = if short and cx.cols >= NARROW_COLS then current .. " · " .. short else current,
+		model_options = options,
+		wide = cx.cols >= NARROW_COLS,
+		home = HOME,
+		now = os.time(),
+	}
+end
+
+tern.block.define("board", {
+	font = "sans",
+	init = function(cx: BlockCx, _args: { string }, saved: any): BlockState
+		local s: { [string]: any } = if type(saved) == "table" then saved else {}
+		local collapsed: { [string]: boolean } = {}
+		for _, g in board.GROUPS do
+			collapsed[g.id] = not g.open
+		end
+		for k, v in (if type(s.collapsed) == "table" then s.collapsed else {}) do
+			collapsed[tostring(k)] = v == true
+		end
+		local open: { [string]: boolean } = {}
+		for k, v in (if type(s.open) == "table" then s.open else {}) do
+			open[tostring(k)] = v == true
+		end
+		local state: BlockState = {
+			mode = "board",
+			collapsed = collapsed,
+			open = open,
+			model_menu = false,
+			confirm = nil,
+			set = settings.new(),
+		}
+		blocks[cx.pane] = { state = state, cx = cx }
+		pcall(load)
+		ensure_loop()
+		return state
+	end,
+	title = function(state: BlockState): string?
+		return if state.mode == "settings" then "Session Board · Settings" else view.title(model)
+	end,
+	view = function(state: BlockState, cx: BlockCx): BlockView
+		local dock: Node? = if state.confirm then view.confirm(state.confirm) else nil
+		if state.mode == "settings" then
+			return {
+				main = tern.ui.col({ settings.view(cfg, models, state.set, DIR) }),
+				dock = dock,
+			}
+		end
+		return {
+			main = view.main(model, head_info(cx, state), state, board_settings()),
+			dock = dock,
+		}
+	end,
+	event = on_event,
+	key = function(state: BlockState, key: Key, cx: BlockCx): boolean?
+		if state.confirm then
+			if key.name == "escape" then
+				state.confirm = nil
+			elseif key.name == "enter" then
+				run_confirm(state)
+			end
+			return nil
+		end
+		if state.mode == "settings" then
+			local out = settings.key(state.set, key)
+			if out.kind == "close" then
+				state.mode = "board"
+			elseif out.kind == "apply" then
+				apply_setting(state, out.row, out.value)
+			end
+			return nil
+		end
+		return false
+	end,
+	save = function(state: BlockState): any
+		local open: { [string]: boolean } = {}
+		for k, v in state.open do
+			if v then
+				open[k] = true
+			end
+		end
+		return { collapsed = state.collapsed, open = if next(open) == nil then tern.json.null else open }
+	end,
+})

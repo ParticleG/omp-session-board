@@ -1,6 +1,6 @@
 {
 	"name": "omp-session-board",
-	"version": "0.1.0",
+	"version": "0.2.0",
 	"description": "omp backend of the session board: per-session Goal/Decided/Done/In progress/Waiting on me/Next state files",
 	"private": true,
 	"type": "module",

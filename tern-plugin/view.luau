@@ -1,5 +1,7 @@
 --!strict
--- The board canvas: the model from `board.luau` as tern.ui nodes.
+-- The board page: a head that stays put (agent count, a proportion bar, a
+-- legend that jumps to its group, the writer model, settings) over the
+-- groups of session cards, which scroll. Built from Tern's own kinds.
 
 local board = require("./board")
 
@@ -7,166 +9,371 @@ local ui = tern.ui
 
 local view = {}
 
-local STATUS_TONE: { [string]: string } = {
-	fresh = "success",
-	stale = "warning",
-	failed = "error",
-	pending = "muted",
+export type ViewState = {
+	collapsed: { [string]: boolean },
+	open: { [string]: boolean },
+	model_menu: boolean,
 }
 
-local CARD_STATE: { [string]: { text: string, tone: string } } = {
-	live = { text = "live", tone = "success" },
-	exited = { text = "exited", tone = "muted" },
-	off = { text = "tracking off", tone = "muted" },
+export type HeadInfo = {
+	model: string,
+	model_label: string,
+	model_options: { { id: string, label: string, detail: string? } },
+	wide: boolean,
+	home: string?,
+	now: number,
 }
 
-local function with(node: Node, props: { [string]: any }): Node
-	local p: { [string]: any } = node.p or {}
+export type Confirm = { act: string, value: string, title: string, sub: string, action: string }
+
+local function node(kind: string, props: { [string]: any }, children: { Node }?): Node
+	return ui.node(kind, props, children)
+end
+
+local function with(n: Node, props: { [string]: any }): Node
+	local p: { [string]: any } = n.p or {}
 	for k, v in props do
 		p[k] = v
 	end
-	node.p = p
-	return node
+	n.p = p
+	return n
 end
 
-local function first_line(text: string, max: number): string
-	local line = string.match(text, "^[^\n]*") or text
+local function text(spans: any, props: { [string]: any }?): Node
+	local p: { [string]: any } = props or {}
+	p.spans = if type(spans) == "string" then { ui.span(spans) } else spans
+	return node("text", p)
+end
+
+local function first_line(s: string, max: number): string
+	local line = string.match(s, "^%s*([^\n]*)") or s
 	if #line > max then
-		return string.sub(line, 1, max) .. "…"
+		line = string.sub(line, 1, max) .. "…"
 	end
-	return if line ~= text then line .. " …" else line
+	return line
 end
 
-local function buttons(c: board.Card): { Node }
-	local out: { Node } = {}
-	if c.can_focus then
-		table.insert(out, ui.button("Go", { icon = "arrow-right", size = "sm", variant = "quiet", key = "go", actions = { click = "focus=" .. c.id } }))
-	end
-	if c.can_resume then
-		table.insert(out, ui.button("Resume", { icon = "play", size = "sm", variant = "primary", key = "resume", actions = { click = "resume=" .. c.id } }))
-	end
-	if c.archived then
-		table.insert(out, ui.button("Show", { icon = "eye", size = "sm", key = "show", actions = { click = "show=" .. c.id } }))
-		table.insert(out, ui.button("Delete", { icon = "trash", size = "sm", variant = "danger", key = "delete", actions = { click = "delete=" .. c.id } }))
-	else
-		table.insert(out, ui.button("Hide", { icon = "eye-off", size = "sm", variant = "quiet", key = "hide", actions = { click = "hide=" .. c.id } }))
-	end
-	return out
-end
+-- ---- head ----
 
-local function columns(c: board.Card): Node
-	local items = {}
-	for _, col in c.columns do
-		local meta = col.status
-		if col.age then
-			meta ..= " · " .. col.age
+local function legend(model: board.Model, info: HeadInfo): Node
+	local entries: { Node } = {}
+	for _, g in model.groups do
+		local n = model.counts[g.id]
+		if n > 0 or g.id == "need" or g.id == "working" or g.id == "done" or g.id == "idle" then
+			local spans = { ui.span("● ", g.token), ui.span(tostring(n), "strong") }
+			if info.wide then
+				table.insert(spans, ui.span(" " .. g.label, "muted"))
+			end
+			table.insert(entries, text(spans, {
+				key = "lg-" .. g.id,
+				wrap = "none",
+				title = string.format("%d %s: show the group", n, g.label),
+				actions = { click = "jump=" .. g.id },
+			}))
 		end
-		table.insert(items, {
-			{ ui.span(col.label, "strong") },
-			{ ui.span(col.text), ui.span("  " .. meta, if col.status == "fresh" then "muted" else (STATUS_TONE[col.status] or "muted")) },
-		})
 	end
-	return with(ui.kv(items), { key = "cols" })
+	return node("row", { key = "legend", gap = "md", wrap = true }, entries)
 end
 
-local function decided(c: board.Card): Node?
-	if #c.decided == 0 then
-		return nil
+local function bar(model: board.Model): Node
+	local parts = {}
+	local shown = 0
+	for _, g in model.groups do
+		if g.id ~= "archived" then
+			shown += model.counts[g.id]
+		end
 	end
-	local items = {}
-	for i = #c.decided, 1, -1 do
-		local d = c.decided[i]
-		table.insert(items, { label = first_line(d.text, 160), detail = string.sub(d.at, 1, 16), icon = "chat" })
+	for _, g in model.groups do
+		if g.id ~= "archived" and model.counts[g.id] > 0 then
+			table.insert(parts, { value = model.counts[g.id] / shown, token = g.token, label = g.label })
+		end
 	end
-	local head = "Decided (your words)"
-	if c.decided_more > 0 then
-		head ..= " · +" .. c.decided_more .. " earlier"
+	if #parts == 0 then
+		return node("meter", { key = "bar", size = "md", value = 0, title = "No agents" })
 	end
-	return with(ui.section(head, { ui.list(items) }), { key = "decided", collapsible = true })
+	return node("meter", { key = "bar", size = "md", parts = parts })
 end
 
-local function done(c: board.Card): Node?
-	local items: { any } = {}
-	for _, cm in c.commits do
-		table.insert(items, { label = cm.subject, detail = string.sub(cm.sha, 1, 8), icon = "git-commit" })
+local function model_menu(info: HeadInfo, open: boolean): Node
+	local items: { any } = { { header = "Writer model" } }
+	for _, o in info.model_options do
+		table.insert(items, { id = "model:" .. o.id, label = o.label, detail = o.detail, radio = "model", checked = o.id == info.model })
 	end
-	for _, f in c.files do
-		table.insert(items, { label = f.path, value = f.status, icon = "file" })
-	end
-	if #items == 0 and c.done_error == nil then
-		return nil
-	end
-	local head = "Done"
-	if c.done_error then
-		head ..= " · " .. c.done_error
-	elseif c.done_more > 0 then
-		head ..= " · +" .. c.done_more .. " more"
-	end
-	return with(ui.section(head, if #items > 0 then { ui.list(items) } else {}), { key = "done", collapsible = true })
-end
-
-local function session_card(c: board.Card): Node
-	local state = CARD_STATE[c.status]
-	local children: { Node } = {
-		with(ui.row(buttons(c)), { key = "actions" }),
-		columns(c),
-	}
-	local d = decided(c)
-	if d then
-		table.insert(children, d)
-	end
-	local dn = done(c)
-	if dn then
-		table.insert(children, dn)
-	end
-	if c.writer_error and c.writer == "failed" then
-		table.insert(children, with(ui.text({ ui.span("Writer failed: " .. first_line(c.writer_error, 200), "error") }), { key = "werr" }))
-	end
-	local head = { ui.span(c.title, "strong") }
-	local meta = state.text .. " · turn " .. c.turn
-	if c.needs_you then
-		meta = "needs you · " .. meta
-	end
-	return with(ui.card(head, children, { meta = meta, icon = if c.needs_you then "bell" else "terminal" }), {
-		key = "s-" .. c.id,
-		tone = if c.needs_you then "warning" else state.tone,
-		collapsible = true,
+	table.insert(items, "-")
+	table.insert(items, { id = "settings", label = "Settings…", icon = "sliders" })
+	return node("menu", {
+		key = "model",
+		text = info.model_label,
+		icon = "sparkle",
+		trigger = "quiet",
+		size = "sm",
+		caret = true,
+		align = "end",
+		variant = "dense",
+		open = open,
+		title = "Model that writes the columns of tracked sessions",
+		items = items,
 	})
 end
 
-function view.main(model: board.Model): Node
-	local children: { Node } = {}
-	if #model.active == 0 then
-		table.insert(children, with(ui.text({
-			ui.span("No tracked sessions. ", "muted"),
-			ui.span("Run /board in an omp session to track it.", "muted"),
-		}), { key = "empty" }))
+function view.head(model: board.Model, info: HeadInfo, vs: ViewState): Node
+	local shown = model.total - model.counts.archived
+	local tools: { Node } = { model_menu(info, vs.model_menu) }
+	if info.wide then
+		table.insert(tools, text({ ui.span("v" .. board.VERSION, "dim mono") }, { key = "ver", wrap = "none" }))
 	end
-	for _, c in model.active do
-		table.insert(children, session_card(c))
+	table.insert(tools, ui.button(nil, {
+		key = "gear",
+		icon = "gear",
+		variant = "quiet",
+		size = "sm",
+		title = "Session Board settings",
+		actions = { click = "settings" },
+	}))
+	return node("col", { key = "head", gap = "sm" }, {
+		node("row", { key = "top", justify = "between", align = "center", gap = "sm" }, {
+			text({ ui.span("Agents", "title"), ui.span("  " .. shown, "muted num") }, { key = "name", wrap = "none" }),
+			node("row", { key = "tools", gap = "sm" }, tools),
+		}),
+		bar(model),
+		legend(model, info),
+	})
+end
+
+-- ---- cards ----
+
+local STATUS: { [string]: { text: string, tone: string } } = {
+	need = { text = "Question", tone = "error" },
+	working = { text = "Working", tone = "accent" },
+	done = { text = "Finished", tone = "success" },
+	idle = { text = "Idle", tone = "muted" },
+	exited = { text = "Exited", tone = "muted" },
+}
+
+local function status_of(c: board.Card): { text: string, tone: string }
+	local s = c.session
+	if c.exited then
+		return STATUS.exited
+	elseif s.activity == "waiting" then
+		return STATUS.need
+	elseif s.activity == "working" then
+		return STATUS.working
+	elseif c.attention then
+		return { text = "Needs you", tone = "warning" }
+	elseif s.activity == "done" then
+		return STATUS.done
 	end
-	if model.hidden_exited > 0 then
-		table.insert(children, with(ui.text({ ui.span(model.hidden_exited .. " exited sessions hidden (Session Board: keep exited sessions)", "muted") }), { key = "hidden" }))
-	end
-	if #model.archived > 0 then
-		local archived: { Node } = {}
-		for _, c in model.archived do
-			table.insert(archived, session_card(c))
-		end
-		table.insert(children, with(ui.section("Archived · " .. #model.archived, archived), {
-			key = "archive",
-			collapsible = true,
-			collapsed = true,
+	return STATUS.idle
+end
+
+type Variant = "default" | "primary" | "quiet" | "danger"
+
+local function icon_button(act: string, id: string, icon: string, title: string, variant: Variant?): Node
+	return ui.button(nil, {
+		key = act,
+		icon = icon,
+		size = "sm",
+		variant = variant or "quiet",
+		title = title,
+		actions = { click = act .. "=" .. id },
+	})
+end
+
+local function actions(c: board.Card): Node
+	local s = c.session
+	local buttons: { Node } = {}
+	if not s.tracking and not c.exited then
+		table.insert(buttons, ui.button("Track", {
+			key = "track",
+			icon = "plus",
+			size = "sm",
+			title = "Track this session: summarise it on the board",
+			actions = { click = "track=" .. s.id },
 		}))
 	end
-	return with(ui.col(children), { role = "session-board" })
+	if c.exited then
+		table.insert(buttons, icon_button("resume", s.id, "play", "Resume in a new tab"))
+	elseif s.pane then
+		table.insert(buttons, icon_button("go", s.id, "arrow-right", "Go to the session"))
+	end
+	if c.group == "archived" then
+		table.insert(buttons, icon_button("show", s.id, "eye", "Show it again"))
+	else
+		table.insert(buttons, icon_button("hide", s.id, "eye-off", "Hide it in Archived"))
+	end
+	if s.tracking then
+		if c.exited then
+			table.insert(buttons, icon_button("delete", s.id, "trash", "Delete: stop tracking and remove the card"))
+		else
+			table.insert(buttons, icon_button("stop", s.id, "stop", "Stop tracking (keeps the session listed)"))
+		end
+	end
+	return node("row", { key = "end", gap = "xs" }, buttons)
+end
+
+local function head(c: board.Card, info: HeadInfo): Node
+	local s = c.session
+	local st = status_of(c)
+	local when = s.since_s or s.heartbeat
+	local line2 = c.attention or s.message or (if s.tracking then "" else "Not tracked")
+	local where = board.short_path(s.cwd, info.home)
+	local avatar_tone = if st.tone == "muted" then nil else st.tone
+	return node("col", { key = "head", gap = "none", grow = 1 }, {
+		node("row", { key = "l1", gap = "sm", align = "center" }, {
+			node("avatar", { key = "av", variant = "square", size = "xs", icon = "app-omp", status = avatar_tone, title = s.title }),
+			text({ ui.span(s.title, "strong") }, { key = "t", truncate = "end", grow = 1 }),
+			text({ ui.span(if when then board.age(math.max(0, info.now - when)) .. " ago" else "", "muted") }, {
+				key = "age",
+				wrap = "none",
+			}),
+		}),
+		node("row", { key = "l2", gap = "sm", align = "center" }, {
+			ui.badge(st.text, st.tone),
+			text({ ui.span(first_line(line2, 160), "muted") }, { key = "msg", truncate = "end", grow = 1, title = line2 }),
+			text({ ui.span(where, "path dim") }, { key = "at", truncate = "middle", max = { w = 0.4 }, title = s.cwd }),
+		}),
+	})
+end
+
+local COL_STATUS: { [string]: string } = { fresh = "success", stale = "warning", failed = "error", pending = "muted" }
+
+local function column_body(col: board.Column, info: HeadInfo): Node
+	local content: Node
+	if col.items and #col.items > 0 then
+		local items = {}
+		for _, it in col.items do
+			local when = board.epoch(it.at)
+			table.insert(items, {
+				label = first_line(it.text, 240),
+				detail = it.detail or (if when then board.age(math.max(0, info.now - when)) .. " ago" else nil),
+				icon = it.icon or "dot",
+			})
+		end
+		content = with(ui.list(items), { key = "v" })
+	elseif col.text and col.text ~= "" then
+		if col.method == "command" then
+			content = node("code", { key = "v", text = col.text, lang = "text", wrap = true })
+		else
+			content = node("md", { key = "v", text = col.text })
+		end
+	elseif col.status == "pending" then
+		content = text({ ui.span(if col.method == "prompt" then "Waiting for the writer…" else "Not read yet", "dim") }, { key = "v" })
+	else
+		content = text({ ui.span("—", "dim") }, { key = "v" })
+	end
+	local children = { content }
+	if col.error then
+		table.insert(children, 1, text({ ui.span(first_line(col.error, 300), "error") }, { key = "err" }))
+	end
+	return node("scroll", { key = "box", variant = "fade", max = { h = col.height .. "lines" } }, children)
+end
+
+local function column(c: board.Card, col: board.Column, info: HeadInfo, card_id: string): Node
+	local updated = board.epoch(col.updatedAt)
+	local meta = col.status
+	if updated then
+		meta ..= " · " .. board.age(math.max(0, info.now - updated))
+	end
+	local key = "c-" .. col.id
+	return node("section", { key = key, head = card_id .. "." .. key .. ".h", collapsible = true }, {
+		node("row", { key = "h", gap = "sm", align = "center" }, {
+			node("icon", { key = "i", name = col.icon }),
+			text({ ui.span(col.label, "strong") }, { key = "l", wrap = "none" }),
+			text({ ui.span(meta, COL_STATUS[col.status] or "muted") }, {
+				key = "m",
+				wrap = "none",
+				title = col.method .. " · " .. col.source,
+			}),
+		}),
+		column_body(col, info),
+	})
+end
+
+local function writer_line(s: board.Session): Node
+	local tone = if s.writer_state == "failed" then "error" elseif s.writer_state == "running" then "info" else "muted"
+	local spans = {
+		ui.span(s.preset or "preset", "muted"),
+		ui.span("  ·  turn ", "dim"),
+		ui.span(tostring(s.turn), "mono"),
+		ui.span("  ·  writer ", "dim"),
+		ui.span(s.writer_resolved or s.writer_model, "mono"),
+		ui.span("  " .. s.writer_state, tone),
+	}
+	return text(spans, { key = "meta", truncate = "end", title = s.writer_error or "" })
+end
+
+function view.card(c: board.Card, info: HeadInfo, vs: ViewState, parent_id: string): Node
+	local s = c.session
+	local key = "s-" .. s.id
+	local id = parent_id .. "." .. key
+	local children: { Node } = { head(c, info), actions(c) }
+	local props: { [string]: any } = {
+		key = key,
+		head = id .. ".head",
+		["end"] = id .. ".end",
+		tone = if c.group == "need" then "warning" else nil,
+	}
+	if s.tracking then
+		table.insert(children, writer_line(s))
+		for _, col in s.columns do
+			table.insert(children, column(c, col, info, id))
+		end
+		props.collapsible = true
+		props.collapsed = not vs.open[s.id]
+	end
+	return node("card", props, children)
+end
+
+-- ---- page ----
+
+function view.main(model: board.Model, info: HeadInfo, vs: ViewState, settings: board.Settings): Node
+	local groups: { Node } = {}
+	for _, g in model.groups do
+		local gid = "main.body." .. g.id
+		local cards: { Node } = {}
+		for _, c in g.cards do
+			table.insert(cards, view.card(c, info, vs, gid))
+		end
+		local hidden = #g.cards == 0 or (g.id == "exited" and not settings.keep_exited)
+		table.insert(groups, node("section", {
+			key = g.id,
+			head = { ui.span(g.title, "strong"), ui.span("  " .. #g.cards, "muted num") },
+			collapsible = true,
+			collapsed = vs.collapsed[g.id] == true,
+			hidden = hidden,
+		}, cards))
+	end
+	if model.total == 0 then
+		table.insert(groups, 1, node("empty", {
+			key = "empty",
+			icon = "app-omp",
+			title = "No omp sessions yet",
+			text = "Sessions show up here once omp runs with the session-board extension. Run /board in one to track it.",
+		}))
+	end
+	return node("col", { role = "session-board", gap = "md" }, {
+		view.head(model, info, vs),
+		node("scroll", { key = "body", grow = 1, gap = "sm", variant = "bar" }, groups),
+	})
+end
+
+function view.confirm(c: Confirm): Node
+	return node("col", { role = "session-board-dock" }, {
+		node("card", { key = "confirm", tone = "error", icon = "warn", head = c.title, ["end"] = "dock.confirm.end" }, {
+			node("row", { key = "end", gap = "sm" }, {
+				ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel" } }),
+				ui.button(c.action, { key = "ok", variant = "danger", keys = { "enter" }, actions = { click = "confirm" } }),
+			}),
+			text({ ui.span(c.sub, "muted") }, { key = "sub" }),
+		}),
+	})
 end
 
 function view.title(model: board.Model): string
-	if model.counts.needs_you > 0 then
-		return string.format("Session Board · %d need you", model.counts.needs_you)
+	if model.counts.need > 0 then
+		return string.format("Session Board · %d need you", model.counts.need)
 	end
-	return string.format("Session Board · %d live", model.counts.live)
+	return string.format("Session Board · %d working", model.counts.working)
 end
 
 return view

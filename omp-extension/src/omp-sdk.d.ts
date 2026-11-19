@@ -20,3 +20,8 @@ declare module "@oh-my-pi/pi-coding-agent" {
 	export const Settings: { isolated(overrides?: Record<string, unknown>): unknown };
 	export class AgentRegistry {}
 }
+
+// Setting handles (docs: omp://extensions.md, "Runtime setting overrides").
+declare module "@oh-my-pi/pi-coding-agent/config/registry" {
+	export function lookup(id: string): { get(scope: unknown): unknown } | undefined;
+}
