@@ -194,10 +194,9 @@ local function load()
 	models = { roles = roles, models = names }
 	local p = prefs()
 	-- Forget prefs of cards that are gone: a session whose file is gone, an agent
-	-- the feed no longer lists. Skip while a source is missing or an agent's card
-	-- id is not settled (`tern inspect` has not answered for its pane yet).
+	-- the window feed no longer lists (see board.can_prune).
 	local pruned = false
-	if present and rows and board.resolved(rows, omp_of) then
+	if present and board.can_prune(if feed_fresh then rows else nil, omp_of) then
 		local known = present :: { [string]: boolean }
 		for _, s in list do
 			known[s.id] = true

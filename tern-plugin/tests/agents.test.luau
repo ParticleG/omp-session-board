@@ -128,6 +128,19 @@ do
 	check("another agent keeps its pane id", model.groups[2].cards[1].session.id == "pane:7")
 end
 
+do
+	-- Hide a non-omp agent, let the window feed expire (daemon fallback: omp panes only), then restore it.
+	local m: agents.Memory = {}
+	agents.observe(m, { raw(8, "idle"), raw(9, "idle") }, T)
+	local window_rows = agents.rows(m)
+	local omp_of: board.OmpOf = { [8] = "omp-g", [9] = false }
+	check("a settled window feed may prune", board.can_prune(window_rows, omp_of))
+	check("the daemon fallback never prunes", not board.can_prune(nil, omp_of))
+	local p: board.Prefs = { archived = { ["pane:9"] = true }, seen = {} }
+	local model = board.build(board.with_agents({}, window_rows, omp_of, T), p, { keep_exited = true, idle_after_s = 1800 }, T)
+	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[6].cards[1].session.id == "pane:9")
+end
+
 if failures > 0 then
 	error(failures .. " failed")
 end

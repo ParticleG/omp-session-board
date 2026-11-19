@@ -333,6 +333,14 @@ function board.resolved(rows: { agents.Row }, omp_of: OmpOf): boolean
 	return true
 end
 
+-- Whether the board may forget prefs of cards it no longer shows. Only a
+-- window's feed lists every agent: the daemon fallback lists omp panes only,
+-- so a hidden agent of another kind would lose its Hide. `window_rows` is the
+-- fresh window feed, nil when the board shows the fallback or nothing.
+function board.can_prune(window_rows: { agents.Row }?, omp_of: OmpOf): boolean
+	return window_rows ~= nil and board.resolved(window_rows, omp_of)
+end
+
 -- `sessions` plus a card for every live agent the window feed lists that has
 -- no state file: matched by omp session id (`omp_of`, by pane) or by pane. A
 -- pane not in `omp_of` yet waits: its card's id would change once it is known.
