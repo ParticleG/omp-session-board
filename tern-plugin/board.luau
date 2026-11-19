@@ -355,35 +355,38 @@ function board.can_prune(window_rows: { agents.Row }?, omp_of: OmpOf): boolean
 	return window_rows ~= nil and board.resolved(window_rows, omp_of)
 end
 
--- `sessions` plus a card for every live agent the window feed lists that has
--- no state file: matched by omp session id (`omp_of`, by pane) or by pane. A
--- pane not in `omp_of` yet waits: its card's id would change once it is known.
--- With `from_tern` (the rows are a window's, not the daemon fallback's), a
--- state file's live session takes its activity from Tern too, so every card
--- counts as Tern's Agents panel does; the backend's question still shows.
+-- `sessions` plus a card for every live agent the rows list that has no
+-- state file. A state file's session is matched to a row by its omp session id
+-- (`omp_of`, from `tern inspect`), never by the pane it saved alone: after a
+-- restart that pane id may belong to another program. A matched session takes
+-- the row's pane (Go's target) and, with `from_tern` (the rows are a window's,
+-- not the daemon fallback's), its activity from Tern too, so every card counts
+-- as Tern's Agents panel does; the backend's question still shows. A pane not
+-- in `omp_of` yet waits: its card's id would change once it is known.
 function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number, from_tern: boolean): { Session }
-	local by_pane: { [number]: agents.Row } = {}
+	local row_of: { [string]: agents.Row } = {}
 	for _, r in rows do
-		by_pane[r.pane] = r
+		local id = omp_of[r.pane]
+		if type(id) == "string" then
+			row_of[id] = r
+		end
 	end
 	local ids: { [string]: boolean } = {}
-	local panes: { [number]: boolean } = {}
 	local out: { Session } = {}
 	for _, s in sessions do
 		ids[s.id] = true
-		local live = s.pane and not board.exited(s, now)
-		if live then
-			panes[s.pane :: number] = true
-		end
-		local r = if live and from_tern then by_pane[s.pane :: number] else nil
-		local activity = if r then agents.activity(r) else nil
-		if r and activity and activity ~= s.activity then
+		local r = if board.exited(s, now) then nil else row_of[s.id]
+		local activity = if r and from_tern then agents.activity(r) else nil
+		if r and (r.pane ~= s.pane or (activity and activity ~= s.activity)) then
 			local t = table.clone(s)
-			t.activity = activity
-			t.since = tostring(r.since)
-			t.since_s = r.since
-			if activity ~= "waiting" then
-				t.question = nil
+			t.pane = r.pane
+			if activity and activity ~= s.activity then
+				t.activity = activity
+				t.since = tostring(r.since)
+				t.since_s = r.since
+				if activity ~= "waiting" then
+					t.question = nil
+				end
 			end
 			table.insert(out, t)
 		else
@@ -394,7 +397,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 		local activity = agents.activity(r)
 		local known = omp_of[r.pane]
 		local omp: string? = if type(known) == "string" then known else nil
-		if activity and known ~= nil and not panes[r.pane] and not (omp and ids[omp]) then
+		if activity and known ~= nil and not (omp and ids[omp]) then
 			local base = if r.cwd then string.match(r.cwd, "([^/]+)/*$") else nil
 			local message = r.error or r.message
 			table.insert(out, {

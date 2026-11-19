@@ -95,20 +95,25 @@ do
 	}
 	local s = board.parse(file) :: board.Session
 	local m: agents.Memory = {}
-	agents.observe(m, { raw(1, "working"), raw(2, "waiting_input", { message = "Pick A or B?", title = "B" }), raw(3, "idle"), raw(4, "idle") }, T)
+	-- omp-a's state file saved pane 1, but after a restart it runs in pane 4 and
+	-- pane 1 is another agent (inspect: false).
+	agents.observe(m, { raw(1, "working"), raw(2, "waiting_input", { message = "Pick A or B?", title = "B" }), raw(3, "idle"), raw(4, "idle", { alert = true }) }, T)
 	local list = board.with_agents({ s }, agents.rows(m), { [1] = false, [2] = "omp-b", [3] = false, [4] = "omp-a" }, T, true)
 	local by: { [string]: board.Session } = {}
 	for _, x in list do
 		by[x.id] = x
 	end
-	check("a pane with a state file is not listed twice", #list == 3, tostring(#list))
+	check("a session with a state file is not listed twice", #list == 4, tostring(#list))
 	check("an omp agent is keyed by its session id", by["omp-b"] ~= nil and by["omp-b"].kind == "agent")
 	check("a waiting agent carries its question", by["omp-b"].question == "Pick A or B?")
 	check("another agent is keyed by pane and has no omp id", by["pane:3"] ~= nil and by["pane:3"].omp_id == nil)
 	check("a state file wins over an agent with its session id", by["omp-a"].kind == "board")
+	check("a stale saved pane: the state file follows its session id", by["omp-a"].pane == 4 and by["omp-a"].activity == "done")
+	check("a stale saved pane: the agent now there keeps its own card", by["pane:1"] ~= nil and by["pane:1"].pane == 1 and by["pane:1"].activity == "working")
+	check("the daemon fallback still fixes the pane, not the state", board.with_agents({ s }, agents.rows(m), { [4] = "omp-a" }, T, false)[1].pane == 4
+		and board.with_agents({ s }, agents.rows(m), { [4] = "omp-a" }, T, false)[1].activity == "idle")
 	local model = board.build(list, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, T)
-	-- omp-a's state file says idle, but Tern reports its pane 1 working.
-	check("agents group by their state", model.counts.need == 1 and model.counts.working == 1 and model.counts.idle == 1, tostring(model.counts.idle))
+	check("agents group by their state", model.counts.need == 1 and model.counts.working == 1 and model.counts.done == 1 and model.counts.idle == 1)
 end
 
 do
