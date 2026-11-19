@@ -8,7 +8,7 @@
 -- Agent state exists only in windows (`cx.agents:list()`), so each window on
 -- this machine writes the local agents to `<data>/agents.json` for the board
 -- to list every agent, tracked or not. With no window open here, the board
--- shows the sessions the omp extension reports and says the rest is missing.
+-- asks the daemon (`tern inspect`) and shows omp panes as working or idle.
 
 local agents = require("./agents")
 
@@ -98,15 +98,15 @@ local function local_agents(cx: WindowCx): { agents.Raw }
 	local here = host_id(cx)
 	local out: { agents.Raw } = {}
 	for _, raw in cx.agents:list() do
-		-- Fields beyond tern.d.luau's (`host`, `alive`, `title`) come at runtime.
+		-- Fields beyond tern.d.luau's (`host`, `alive`, `title`, `alert`) come at runtime.
 		local a: { [string]: any } = raw :: any
 		if type(a.pane) == "number" and (type(a.host) ~= "number" or here == nil or a.host == here) then
 			table.insert(out, {
 				pane = a.pane,
 				state = if a.alive == false then "exited" else str(a.state) or "idle",
+				alert = a.alert == true,
 				cwd = str(a.cwd),
 				title = str(a.title),
-				command = str(a.command),
 				last_message = str(a.last_message),
 				delivery_error = str(a.delivery_error),
 			})
@@ -118,7 +118,7 @@ end
 local function tick(cx: WindowCx)
 	load_memory()
 	local now = os.time()
-	agents.observe(memory, local_agents(cx), cx.session:focused(), now)
+	agents.observe(memory, local_agents(cx), now)
 	save_memory(now)
 end
 
@@ -133,20 +133,6 @@ end
 
 tern.on("agent_state", function(_ev: AgentStateEvent, cx: WindowCx)
 	safe_tick(cx)
-end)
-
-tern.on("agent_finished", function(ev: AgentFinishedEvent, cx: WindowCx)
-	load_memory()
-	agents.finished(memory, ev.pane, ev.result, cx.session:focused(), os.time())
-	save_memory(os.time())
-	safe_tick(cx)
-end)
-
-tern.on("focus", function(ev: FocusEvent, _cx: WindowCx)
-	load_memory()
-	if agents.see(memory, ev.pane) then
-		save_memory(os.time())
-	end
 end)
 
 -- Arms the next timer before ticking: a tick cut off by the window budget

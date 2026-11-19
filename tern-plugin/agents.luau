@@ -1,15 +1,18 @@
 --!strict
--- Every coding agent Tern runs on this machine, as the window reports it
--- (`cx.agents:list()`: working, waiting_input, idle, exited), plus the memory
--- Tern's own agent panel keeps on top: a turn that ended counts as done until
--- the agent works again or its pane gets the focus. Agent state exists only in
--- windows, so window.luau keeps this memory and writes it to a file in the
--- plugin's data folder, where the board block (host.luau) reads it. Pure Luau
--- with no `tern` access, so tests run under the plain `luau` CLI.
+-- Every coding agent Tern runs on this machine, as Tern reports it. A window
+-- lists agents with `cx.agents:list()`: the state (working, waiting_input,
+-- idle, exited) and `alert`, the unseen mark of Tern's inbox, which makes an
+-- idle agent with an unseen finished turn "done" here as in the inbox. Tern
+-- keeps both; the board adds only when each state started, which Tern does not
+-- report. Agent state exists only in windows, so window.luau writes this to a
+-- file in the plugin's data folder, where the board block (host.luau) reads
+-- it. With no window open here, the board falls back to the daemon's
+-- `tern inspect`: omp panes, working or idle. Pure Luau with no `tern` access,
+-- so tests run under the plain `luau` CLI.
 
 local agents = {}
 
-agents.SCHEMA = "omp-session-board/agents@1"
+agents.SCHEMA = "omp-session-board/agents@2"
 agents.FILE = "agents.json"
 -- A window rewrites the file at least this often; the board trusts it this long.
 agents.HEARTBEAT_S = 5
@@ -18,13 +21,15 @@ agents.STALE_S = 15
 -- untracked sessions' message bodies stay out of files (docs/contract.md).
 agents.HEADLINE_CHARS = 160
 
--- One row of `cx.agents:list()`, as plain data.
+-- One agent as Tern reports it, as plain data.
 export type Raw = {
 	pane: number,
+	-- working, waiting_input, idle or exited.
 	state: string,
+	-- Tern's unseen mark (an inbox entry the user has not looked at).
+	alert: boolean,
 	cwd: string?,
 	title: string?,
-	command: string?,
 	last_message: string?,
 	delivery_error: string?,
 }
@@ -32,19 +37,12 @@ export type Raw = {
 -- What the board knows about one agent pane. Times are os.time().
 export type Row = {
 	pane: number,
-	-- Tern's state seen last: working, waiting_input, idle or exited.
 	state: string,
-	-- When that state started.
+	alert: boolean,
+	-- When the state started, as far as the board saw it.
 	since: number,
-	-- How the last turn ended ("done" or "failed"), until it is seen.
-	turn: string?,
-	-- agent_finished's result, held until the turn's end shows as idle.
-	result: string?,
-	-- Whether the pane had the focus since its turn ended.
-	seen: boolean,
 	title: string?,
 	cwd: string?,
-	command: string?,
 	message: string?,
 	error: string?,
 }
@@ -73,33 +71,23 @@ function agents.headline(text: string?): string?
 	return nil
 end
 
--- Updates `memory` from the agents listed now; panes no longer listed are forgotten.
-function agents.observe(memory: Memory, list: { Raw }, focused: number?, now: number)
+-- Updates `memory` from the agents listed now; panes no longer listed are
+-- forgotten. A state seen first, or changed, starts at `now` unless `started`
+-- says when it began.
+function agents.observe(memory: Memory, list: { Raw }, now: number, started: { [number]: number }?)
 	local present: { [string]: boolean } = {}
 	for _, a in list do
 		local key = tostring(a.pane)
 		present[key] = true
 		local m = memory[key]
-		if m == nil then
-			-- First sight: no turn to report.
-			m = { pane = a.pane, state = a.state, since = now, seen = true }
+		if m == nil or m.state ~= a.state then
+			local at = if started then started[a.pane] else nil
+			m = { pane = a.pane, state = a.state, alert = a.alert, since = at or now }
 			memory[key] = m
-		elseif m.state ~= a.state then
-			local busy = m.state == "working" or m.state == "waiting_input"
-			if a.state == "working" then
-				m.turn = nil
-				m.result = nil
-			elseif a.state == "idle" and busy then
-				m.turn = m.result or "done"
-				m.result = nil
-				m.seen = a.pane == focused
-			end
-			m.state = a.state
-			m.since = now
 		end
+		m.alert = a.alert
 		m.title = str(a.title)
 		m.cwd = str(a.cwd)
-		m.command = str(a.command)
 		m.message = agents.headline(a.last_message)
 		m.error = agents.headline(a.delivery_error)
 	end
@@ -108,35 +96,6 @@ function agents.observe(memory: Memory, list: { Raw }, focused: number?, now: nu
 			memory[key] = nil
 		end
 	end
-end
-
--- Records `agent_finished`: a failed turn shows as failed; a result that
--- arrives after the idle state was seen updates the ended turn.
-function agents.finished(memory: Memory, pane: number, result: string, focused: number?, now: number)
-	if result ~= "done" and result ~= "failed" then
-		return
-	end
-	local m = memory[tostring(pane)]
-	if m == nil then
-		memory[tostring(pane)] = { pane = pane, state = "idle", since = now, turn = result, seen = pane == focused }
-	elseif m.state == "idle" then
-		if m.turn ~= nil or result == "failed" then
-			m.turn = result
-			m.seen = m.seen and pane == focused
-		end
-	else
-		m.result = result
-	end
-end
-
--- Marks `pane` seen (it got the focus). Returns true when that changed.
-function agents.see(memory: Memory, pane: number): boolean
-	local m = memory[tostring(pane)]
-	if m and not m.seen then
-		m.seen = true
-		return true
-	end
-	return false
 end
 
 -- The rows in pane order, for the file.
@@ -162,13 +121,10 @@ function agents.decode(raw: any): Memory
 			memory[tostring(r.pane)] = {
 				pane = r.pane,
 				state = r.state,
+				alert = r.alert == true,
 				since = r.since,
-				turn = str(r.turn),
-				result = str(r.result),
-				seen = r.seen == true,
 				title = str(r.title),
 				cwd = str(r.cwd),
-				command = str(r.command),
 				message = agents.headline(str(r.message)),
 				error = agents.headline(str(r.error)),
 			}
@@ -178,7 +134,7 @@ function agents.decode(raw: any): Memory
 end
 
 -- The activity a row stands for, in the backend's words (docs/contract.md):
--- waiting, working, done (an ended turn not seen yet) or idle; nil when exited.
+-- waiting, working, done (idle with an unseen finished turn) or idle; nil when exited.
 function agents.activity(r: Row): string?
 	if r.state == "exited" then
 		return nil
@@ -186,20 +142,43 @@ function agents.activity(r: Row): string?
 		return "waiting"
 	elseif r.state == "working" then
 		return "working"
-	elseif r.turn and not r.seen then
+	elseif r.alert then
 		return "done"
 	end
 	return "idle"
 end
 
--- Whether the row's agent is omp, the only kind the board can track.
-function agents.is_omp(r: Row): boolean
-	local c = r.command
-	if not c then
-		return false
+-- The omp panes of a `tern inspect --json` answer, for when no window reports
+-- agents: working or idle (the daemon tells no more), and when the pane last
+-- printed. Also the omp session id of every pane, false for other panes.
+function agents.from_inspect(tree: any, now: number): ({ Raw }, { [number]: number }, { [number]: string | false })
+	local list: { Raw } = {}
+	local quiet_since: { [number]: number } = {}
+	local omp_of: { [number]: string | false } = {}
+	if type(tree) ~= "table" or type(tree.panes) ~= "table" then
+		return list, quiet_since, omp_of
 	end
-	local prog = string.match(c, "^%s*(%S+)") or ""
-	return (string.match(prog, "([^/]+)$") or prog) == "omp"
+	for _, p in tree.panes do
+		if type(p) == "table" and type(p.pane) == "number" then
+			local file = if type(p.omp_session_file) == "string" then p.omp_session_file else ""
+			local id = string.match(file, "_([%x%-]+)%.jsonl$")
+			omp_of[p.pane] = id or false
+			-- `exited` is the exit status, or JSON null (not nil) while the program runs.
+			if id and type(p.exited) ~= "number" then
+				table.insert(list, {
+					pane = p.pane,
+					state = if p.working == true then "working" else "idle",
+					alert = false,
+					cwd = str(p.cwd),
+					title = str(p.title),
+				})
+				if type(p.quiet_ms) == "number" then
+					quiet_since[p.pane] = now - p.quiet_ms // 1000
+				end
+			end
+		end
+	end
+	return list, quiet_since, omp_of
 end
 
 return agents

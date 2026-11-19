@@ -59,6 +59,10 @@ local exported = ""
 local feed_fresh = false
 -- What each agent pane runs, from `tern inspect`: its omp session id, or false.
 local omp_of: board.OmpOf = {}
+-- The daemon's last `tern inspect` answer: its omp panes, and when each last printed.
+local inventory: { list: { agents.Raw }, quiet: { [number]: number }, at: number }? = nil
+-- The fallback's own record of when each pane's state started.
+local daemon_memory: agents.Memory = {}
 local inspected_at = 0
 local inspecting = false
 local refresh: () -> ()
@@ -104,11 +108,12 @@ local function board_settings(): board.Settings
 		idle_after_s = (if c then c.idleAfterMinutes else 30) * 60,
 	}
 end
--- Asks `tern inspect` which omp session each agent pane runs, when a pane is
--- new to it (at most every few seconds) or the last answer is old; the
--- callback refreshes the board.
-local function inspect_panes(rows: { agents.Row }, now: number)
-	local wait = if board.resolved(rows, omp_of) then INSPECT_EVERY_S else 5
+-- Asks the daemon (`tern inspect`) what each pane runs: the omp session ids,
+-- and the omp panes for when no window reports agents. Often while a pane is
+-- unknown or no window reports, else every INSPECT_EVERY_S; the callback
+-- refreshes the board.
+local function inspect_panes(rows: { agents.Row }?, now: number)
+	local wait = if rows and board.resolved(rows, omp_of) then INSPECT_EVERY_S else 5
 	if inspecting or now - inspected_at < wait then
 		return
 	end
@@ -120,14 +125,10 @@ local function inspect_panes(rows: { agents.Row }, now: number)
 		if r.status ~= 0 or not decoded or type(tree) ~= "table" or type(tree.panes) ~= "table" then
 			return
 		end
-		local ids: board.OmpOf = {}
-		for _, p in tree.panes do
-			if type(p) == "table" and type(p.pane) == "number" then
-				local file = if type(p.omp_session_file) == "string" then p.omp_session_file else ""
-				ids[p.pane] = string.match(file, "_([%x%-]+)%.jsonl$") or false
-			end
-		end
+		local at = os.time()
+		local list, quiet, ids = agents.from_inspect(tree, at)
 		omp_of = ids
+		inventory = { list = list, quiet = quiet, at = at }
 		refresh()
 	end)
 	if not ok then
@@ -164,8 +165,14 @@ local function load()
 	end
 	local rows = feed(now)
 	feed_fresh = rows ~= nil
+	inspect_panes(rows, now)
+	local inv = inventory
+	if not rows and inv and now - inv.at <= 30 then
+		-- No window reports agents: the daemon's omp panes, working or idle.
+		agents.observe(daemon_memory, inv.list, now, inv.quiet)
+		rows = agents.rows(daemon_memory)
+	end
 	if rows then
-		inspect_panes(rows, now)
 		list = board.with_agents(list, rows, omp_of, now)
 	end
 	sessions = list
@@ -632,7 +639,9 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		wide = cx.cols >= NARROW_COLS,
 		notice = if feed_fresh
 			then nil
-			else "Only sessions with the omp board extension show: agent states come from a Tern window on this machine, and none reports them.",
+			elseif inventory
+			then "No Tern window on this machine reports agent states: sessions without the board extension show as working or idle only."
+			else "Only sessions with the omp board extension show: no Tern window on this machine reports agent states.",
 		home = HOME,
 		now = os.time(),
 	}

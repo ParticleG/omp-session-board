@@ -47,10 +47,13 @@ session's attention column says something), **Working**, **Done** (a finished ru
 **Idle**, **Exited**, **Archived**. The first three start open. Cards move between groups as their agents change
 state; going to a session or opening its card marks its finished run seen.
 
-Agent states exist only in Tern windows, so the plugin's window half on this machine writes them, with the
-agent panel's done-until-focused memory, to `agents.json` in the plugin's data folder (each agent's last reply
-kept as one line). With no Tern window open on this machine, for example while only a remote client is
-attached, the board shows the sessions the omp extension reports and says so under the legend.
+Agent states exist only in Tern windows (`cx.agents:list()`), so the plugin's window half on this machine writes
+them to `agents.json` in the plugin's data folder (each agent's last reply kept as one line). An idle agent with
+Tern's unseen mark, the one its inbox shows, counts as done; Tern clears it when you look at the pane. Tern does
+not report when a state began, so ages count from when the board first saw it. With no Tern window open on this
+machine, for example while only a remote client is attached, the board asks the daemon (`tern inspect`): omp
+panes show as working or idle only, without need you or done, except sessions running the board extension, which
+report their own state. The legend says which applies.
 
 **Cards** show, folded, the session name and age, its state with the agent's question or last reply, and its
 folder. Buttons at the right:

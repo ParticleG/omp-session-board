@@ -19,7 +19,7 @@ local T = 1_000_000
 
 local function raw(pane: number, state: string, extra: { [string]: any }?): agents.Raw
 	local e: { [string]: any } = extra or {}
-	return { pane = pane, state = state, cwd = e.cwd or "/w/p" .. pane, title = e.title, last_message = e.message }
+	return { pane = pane, state = state, alert = e.alert == true, cwd = e.cwd or "/w/p" .. pane, title = e.title, last_message = e.message }
 end
 
 local function activity(m: agents.Memory, pane: number): string?
@@ -28,43 +28,56 @@ end
 
 do
 	local m: agents.Memory = {}
-	agents.observe(m, { raw(1, "idle"), raw(2, "working"), raw(3, "waiting_input") }, nil, T)
-	check("first sight reports no turn", activity(m, 1) == "idle")
+	agents.observe(m, { raw(1, "idle"), raw(2, "working"), raw(3, "waiting_input"), raw(4, "idle", { alert = true }) }, T)
+	check("idle without Tern's unseen mark is idle", activity(m, 1) == "idle")
 	check("working", activity(m, 2) == "working")
 	check("waiting_input needs you", activity(m, 3) == "waiting")
+	check("idle with Tern's unseen mark is done", activity(m, 4) == "done")
 
-	agents.observe(m, { raw(1, "idle"), raw(2, "idle"), raw(3, "waiting_input") }, nil, T + 5)
-	check("a turn that ended unfocused is done", activity(m, 2) == "done")
+	agents.observe(m, { raw(2, "idle", { alert = true }), raw(4, "idle") }, T + 5)
+	check("a finished turn Tern marks unseen is done", activity(m, 2) == "done")
 	check("since moves with the state", m["2"].since == T + 5)
-
-	agents.see(m, 2)
-	check("focusing it makes it idle", activity(m, 2) == "idle")
-
-	agents.observe(m, { raw(2, "working") }, nil, T + 6)
-	agents.observe(m, { raw(2, "idle") }, 2, T + 7)
-	check("a turn that ends while focused is seen", activity(m, 2) == "idle")
+	check("once Tern clears the mark it is idle, since kept", activity(m, 4) == "idle" and m["4"].since == T)
 	check("panes no longer listed are forgotten", m["1"] == nil and m["3"] == nil)
 
-	agents.observe(m, { raw(2, "exited") }, nil, T + 8)
+	agents.observe(m, { raw(2, "exited") }, T + 8)
 	check("exited has no activity", activity(m, 2) == nil)
 end
 
 do
 	local m: agents.Memory = {}
-	agents.observe(m, { raw(5, "working") }, nil, T)
-	agents.finished(m, 5, "failed", nil, T + 1)
-	agents.observe(m, { raw(5, "idle") }, nil, T + 2)
-	check("a failed turn is held until idle", m["5"].turn == "failed" and activity(m, 5) == "done")
+	agents.observe(m, { raw(5, "idle"), raw(6, "working") }, T, { [5] = T - 600 })
+	check("a known start time is used on first sight", m["5"].since == T - 600 and m["6"].since == T)
+end
+
+do
+	local tree: { panes: { { [string]: any } } } = {
+		panes = {
+			{ pane = 1, working = true, quiet_ms = 0, exited = false, title = "A", cwd = "/w/a", omp_session_file = "/s/2026-11-18T08-38-28-366Z_01a1edce-b10e.jsonl" },
+			{ pane = 2, working = false, quiet_ms = 120000, title = "B", omp_session_file = "/s/x_01a1aaaa-0000.jsonl" },
+			{ pane = 3, working = true, title = "shell" },
+			{ pane = 4, working = false, exited = 0, omp_session_file = "/s/x_01a1bbbb-0000.jsonl" },
+		},
+	}
+	-- JSON null decodes to a sentinel, not nil: `exited = false` stands in for it here.
+	local list, quiet, omp_of = agents.from_inspect(tree, T)
+	check("the daemon fallback lists live omp panes only", #list == 2 and list[1].pane == 1 and list[2].pane == 2, tostring(#list))
+	check("the daemon says working or idle", list[1].state == "working" and list[2].state == "idle")
+	check("an idle pane started when it went quiet", quiet[2] == T - 120)
+	check("omp ids come from the session file name", omp_of[1] == "01a1edce-b10e" and omp_of[3] == false and omp_of[4] == "01a1bbbb-0000")
+	local m: agents.Memory = {}
+	agents.observe(m, list, T, quiet)
+	check("the fallback has no need-you or done", activity(m, 1) == "working" and activity(m, 2) == "idle")
 end
 
 do
 	local long = string.rep("é", 200)
 	local m: agents.Memory = {}
-	agents.observe(m, { raw(7, "idle", { message = "\n  first line  \nsecond line" }), raw(8, "idle", { message = long }) }, nil, T)
+	agents.observe(m, { raw(7, "idle", { message = "\n  first line  \nsecond line" }), raw(8, "idle", { message = long }) }, T)
 	check("only the first line of a reply is kept", m["7"].message == "first line")
 	check("a long line is cut by characters", utf8.len(m["8"].message :: string) == agents.HEADLINE_CHARS)
-	local decoded = agents.decode({ schema = agents.SCHEMA, at = T, agents = { { pane = 9, state = "idle", since = T, message = "a\nb" } } })
-	check("decode keeps only the headline too", decoded["9"].message == "a")
+	local decoded = agents.decode({ schema = agents.SCHEMA, at = T, agents = { { pane = 9, state = "idle", since = T, message = "a\nb", alert = true } } })
+	check("decode keeps only the headline too", decoded["9"].message == "a" and decoded["9"].alert == true)
 	check("decode refuses other schemas", next(agents.decode({ schema = "x", agents = {} })) == nil)
 end
 
@@ -82,7 +95,7 @@ do
 	}
 	local s = board.parse(file) :: board.Session
 	local m: agents.Memory = {}
-	agents.observe(m, { raw(1, "working"), raw(2, "waiting_input", { message = "Pick A or B?", title = "B" }), raw(3, "idle"), raw(4, "idle") }, nil, T)
+	agents.observe(m, { raw(1, "working"), raw(2, "waiting_input", { message = "Pick A or B?", title = "B" }), raw(3, "idle"), raw(4, "idle") }, T)
 	local list = board.with_agents({ s }, agents.rows(m), { [1] = false, [2] = "omp-b", [3] = false, [4] = "omp-a" }, T)
 	local by: { [string]: board.Session } = {}
 	for _, x in list do
@@ -100,7 +113,7 @@ end
 do
 	-- Hide an omp agent, reload the plugin (nothing inspected yet), then inspect answers.
 	local m: agents.Memory = {}
-	agents.observe(m, { raw(6, "idle"), raw(7, "working") }, nil, T)
+	agents.observe(m, { raw(6, "idle"), raw(7, "working") }, T)
 	local rows = agents.rows(m)
 	local p: board.Prefs = { archived = { ["omp-f"] = true }, seen = {} }
 	local settings: board.Settings = { keep_exited = true, idle_after_s = 1800 }
