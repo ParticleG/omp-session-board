@@ -43,7 +43,7 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 			then ({
 				{ id = "goal", label = "Goal", method = "prompt", status = "fresh", text = "Ship " .. id, height = 3 },
 				{ id = "decided", label = "Decided", method = "raw", status = "fresh", items = opts.decided or {}, height = 4 },
-				{ id = "waitingOnMe", label = "Waiting on me", method = "prompt", attention = true, status = "fresh", text = opts.waiting or "none" },
+				{ id = "waitingOnMe", label = "Waiting on me", method = "prompt", attention = true, status = opts.waiting_status or "fresh", text = opts.waiting or "none" },
 			} :: { any })
 			else {},
 		writer = { state = "idle", model = "@smol" },
@@ -94,6 +94,12 @@ check("so is an idle one you have seen", group_of(parse(raw("a", { activity = "d
 check("a working agent stays working whatever the column says", group_of(parse(raw("a", { activity = "working", waiting = "Pick A?" }))) == "working")
 check("a blocking question is need you, not your turn", group_of(parse(raw("a", { activity = "waiting", question = "Approve?", waiting = "Pick A?" }))) == "need")
 check("an untracked session has no your turn", group_of(parse(raw("u", { tracking = false, activity = "done" }))) == "done")
+check("an earlier run's question, not yet rewritten (stale), is not your turn",
+	group_of(parse(raw("a", { activity = "done", waiting = "Pick A?", waiting_status = "stale" }))) == "done")
+check("an earlier run's question after a writer failure is not your turn",
+	group_of(parse(raw("a", { activity = "idle", waiting = "Pick A?", waiting_status = "failed" }))) == "idle")
+check("the writer's updated answer for this run is your turn again",
+	group_of(parse(raw("a", { activity = "done", waiting = "Now pick B?", waiting_status = "fresh" }))) == "turn")
 for _, none in { "None.", "none", "无", "无。", "none，无待答问题。启用需你操作：推送", "none（无待决问题）", "None — the agent asked nothing", "无待决问题；实际验证需由你在测试环境操作", "Nothing." } do
 	check("“" .. none .. "” says none", attention_of(none) == nil)
 end

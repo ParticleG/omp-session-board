@@ -104,7 +104,7 @@ A column definition is `{id, label, icon, method, source, command, prompt, heigh
 | `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
 | `height` | Lines a frontend shows before the column scrolls. |
 | `limit` | Most recent items (or transcript lines) a raw or command source keeps. |
-| `attention` | A value other than "none" is what waits on the user; when the agent's turn has ended with nothing blocking, the board shows the session in Your turn with that text. |
+| `attention` | A value other than "none" is what waits on the user; when the agent's turn has ended with nothing blocking and the column is `fresh`, the board shows the session in Your turn with that text. A `stale` or `failed` column still holds an earlier run's text and counts for nothing. |
 
 ## models.json
 

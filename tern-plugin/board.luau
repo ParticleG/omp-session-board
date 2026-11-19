@@ -262,10 +262,12 @@ local function says_none(text: string): boolean
 	return false
 end
 
--- The value of the first attention column when it says something other than "none".
+-- The value of the first attention column when it says something other than
+-- "none" for the latest run. A stale or failed column still holds an earlier
+-- run's text, maybe a question the user has answered since, so it says nothing.
 function board.attention(s: Session): string?
 	for _, c in s.columns do
-		if c.attention and c.text and not says_none(c.text) then
+		if c.attention and c.status == "fresh" and c.text and not says_none(c.text) then
 			return c.text
 		end
 	end
