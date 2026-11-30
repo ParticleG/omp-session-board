@@ -172,6 +172,11 @@ local function load()
 				names[string.sub(name, 1, -6)] = true
 				local s = board.parse(read_json(SESSIONS .. "/" .. name, MAX_STATE_BYTES))
 				if s then
+					-- Resume needs the omp session file: an exited session without one has no card.
+					if s.tracking and board.exited(s, now) then
+						local file = s.session_file
+						s.missing = file == nil or not tern.fs.exists(file)
+					end
 					table.insert(list, s)
 				end
 			end

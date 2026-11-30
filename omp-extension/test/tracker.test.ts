@@ -36,7 +36,14 @@ const ID = "019a-test-session";
 let clock = Date.parse("2026-11-17T00:00:00.000Z");
 const EMPTY = '{"goal":null,"inProgress":null,"waitingOnMe":null,"next":null}';
 
-function harness(cwd: string, restored: Persisted | null = null): Harness {
+/** An omp session file on disk, as omp leaves one for a session with a reply. */
+function ompSessionFile(): string {
+	const file = `${tempDir("sb-omp")}/session.jsonl`;
+	fs.writeFileSync(file, "{}\n");
+	return file;
+}
+
+function harness(cwd: string, restored: Persisted | null = null, ompFile: string | null = ompSessionFile()): Harness {
 	const paths = boardPaths(tempDir("sb-board"));
 	const config = defaultConfig();
 	const h: Omit<Harness, "tracker" | "read"> = {
@@ -79,7 +86,7 @@ function harness(cwd: string, restored: Persisted | null = null): Harness {
 			sleep: async () => {},
 			retryDelaysMs: [0, 0],
 		},
-		{ sessionId: ID, title: "demo", cwd, sessionFile: null, pid: 1, pane: 7 },
+		{ sessionId: ID, title: "demo", cwd, sessionFile: ompFile, pid: 1, pane: 7 },
 		restored,
 	);
 	return {
@@ -389,6 +396,28 @@ describe("board requests and exit", () => {
 		await dropped.read();
 		await dropped.tracker.shutdown();
 		expect(fs.existsSync(sessionFile(dropped.paths, ID))).toBe(false);
+	});
+
+	test("on exit a session omp cannot reopen leaves nothing behind", async () => {
+		const cases: [string, string | null][] = [
+			// `/delete` removed the file before the switch; a session without a reply was never written.
+			["deleted or never written", `${tempDir("sb-omp")}/gone.jsonl`],
+			["in memory", null],
+		];
+		for (const [, file] of cases) {
+			const h = harness(repo(), null, file);
+			await h.tracker.start();
+			h.replies.push('{"goal":"g","inProgress":"idle","waitingOnMe":"none","next":"n"}');
+			await h.tracker.enable(null);
+			await h.tracker.onRunEnd();
+			await h.read();
+			// The writer's conversation, as the real runner leaves it.
+			fs.mkdirSync(h.paths.writers, { recursive: true });
+			fs.writeFileSync(writerFile(h.paths, ID), "{}\n");
+			await h.tracker.shutdown();
+			expect(fs.existsSync(sessionFile(h.paths, ID))).toBe(false);
+			expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
+		}
 	});
 });
 

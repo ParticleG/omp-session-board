@@ -35,7 +35,7 @@ Every omp main session publishes a file while it runs, tracked or not:
 
 | Field | Meaning |
 | --- | --- |
-| `sessionId`, `title`, `cwd`, `sessionFile` | Identity. `title` is the session name, else the folder name. |
+| `sessionId`, `title`, `cwd`, `sessionFile` | Identity. `title` is the session name, else the folder name. `sessionFile` is the omp session file `omp --resume` reopens, `null` for an in-memory session; omp writes it only once the session holds a reply. |
 | `backend` | `{kind, pid}` of the process that writes the file. |
 | `tern.pane` | Tern pane id the backend runs in (`TERN_PANE`), or `null` outside Tern. |
 | `live`, `endedAt` | `live` is `false` once the backend exited cleanly. |
@@ -45,10 +45,13 @@ Every omp main session publishes a file while it runs, tracked or not:
 | `tracking` | Whether the session is summarised. Untracked files carry no columns, messages or writer state. |
 
 An untracked session's file is removed when its omp exits. A tracked one stays, with `live: false`, when the board
-config's `keepExited` is on, and is removed otherwise. A frontend deletes the state and writer files of a tracked
-session that exited (`endedAt`, or the last `heartbeatAt` of a crashed process) more than `exitedRetentionDays` ago.
-It deletes only after watching the file qualify for two minutes without a pause (after a sleep every heartbeat is
-old until the backends write again), and never a session Tern shows running in a pane.
+config's `keepExited` is on and its omp session file exists, and is removed otherwise; a session whose omp file is
+gone at exit (`/delete` removes it before omp switches to a new session, a session without a reply was never
+written, an in-memory one has none) also loses its writer file. A frontend deletes the state and writer files of a
+tracked exited session (`endedAt`, or the last `heartbeatAt` of a crashed process) once its `sessionFile` is gone,
+or it exited more than `exitedRetentionDays` ago. It deletes only after watching the file qualify for two minutes
+without a pause (after a sleep every heartbeat is old until the backends write again), and never a session Tern
+shows running in a pane.
 
 A tracked session adds:
 

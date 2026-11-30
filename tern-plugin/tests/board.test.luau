@@ -169,6 +169,21 @@ check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
 check("with Keep exited off a crash still goes after the retention",
 	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
 
+-- an exited session omp cannot reopen
+do
+	local deleted = parse(raw("deleted", { live = false, ended_ago = 60 }))
+	deleted.missing = true
+	local kept_one = parse(raw("kept", { live = false, ended_ago = 60 }))
+	local m2 = board.build({ deleted, kept_one }, prefs(), SETTINGS, NOW)
+	check("an exited session whose omp file is gone gets no card and is removed, retention or not",
+		m2.counts.exited == 1 and m2.groups[6].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
+	local hidden = parse(raw("hidden-gone", { live = false, ended_ago = 60 }))
+	hidden.missing = true
+	check("archived ones too", board.build({ hidden }, prefs({ ["hidden-gone"] = true }), SETTINGS, NOW).remove[1] == "hidden-gone")
+	check("parse keeps the omp session file", parse(raw("f", {})).session_file == nil
+		and (board.parse({ schema = board.SCHEMA, sessionId = "g", sessionFile = "/s/g.jsonl" }) :: board.Session).session_file == "/s/g.jsonl")
+end
+
 -- deleting only what stayed a candidate: after sleep every heartbeat is old
 do
 	-- The machine slept 8 days; at wake the board checks before the backend's next heartbeat.

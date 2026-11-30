@@ -76,6 +76,11 @@ export type Session = {
 	writer_error: string?,
 	resume_argv: { string },
 	resume_cwd: string,
+	-- The omp session file `omp --resume` reopens; nil for an in-memory session.
+	session_file: string?,
+	-- Set by the host for an exited session whose omp session file is gone:
+	-- deleted (`/delete`, or by hand), never written (no reply yet), or none.
+	missing: boolean,
 }
 
 export type Prefs = {
@@ -233,6 +238,8 @@ function board.parse(raw: any): Session?
 		writer_error = str(writer.lastError),
 		resume_argv = argv,
 		resume_cwd = str(tbl(raw.resume).cwd) or str(raw.cwd) or "",
+		session_file = str(raw.sessionFile),
+		missing = false,
 	}
 end
 
@@ -333,7 +340,9 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		-- When it exited: the clean exit's time, else the last heartbeat of a crashed process.
 		local gone = s.ended or s.heartbeat
 		local keep = settings.exited_keep_s
-		if s.tracking and exited and keep and gone and now - gone > keep then
+		-- Exited past the retention, or nothing left to resume.
+		local expired = keep ~= nil and gone ~= nil and now - gone > keep
+		if s.tracking and exited and (s.missing or expired) then
 			table.insert(remove, s.id)
 		elseif id then
 			local card: Card = { session = s, group = id :: GroupId, exited = exited, attention = attention }
@@ -483,6 +492,8 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				writer_error = nil,
 				resume_argv = {},
 				resume_cwd = r.cwd or "",
+				session_file = nil,
+				missing = false,
 			})
 		end
 	end

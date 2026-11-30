@@ -5,6 +5,7 @@
 // reach it through src/index.ts; everything it touches outside memory is
 // injected so tests can drive it without omp or a model.
 
+import * as fs from "node:fs";
 import { runCommand, type CommandRunner } from "./command";
 import { activePreset, type BoardConfig, type ColumnDef } from "./config";
 import {
@@ -65,6 +66,8 @@ export interface TrackerDeps {
 	git?: GitRunner;
 	command?: CommandRunner;
 	sleep?: (ms: number) => Promise<void>;
+	/** Whether a file exists (the omp session file, at exit). */
+	exists?: (file: string) => boolean;
 	/** Waits before the 2nd, 3rd, … attempt of one writer update. */
 	retryDelaysMs?: readonly number[];
 	delta?: DeltaOptions;
@@ -257,13 +260,22 @@ export class Tracker {
 		return false;
 	}
 
-	/** omp is exiting: a tracked session stays on the board as exited when the board keeps those. */
+	/**
+	 * omp is exiting, or switching to another session: a tracked session stays
+	 * on the board as exited when the board keeps those and `omp --resume` can
+	 * reopen it. omp writes a session file only once it holds a reply,
+	 * `/delete` removes it before the switch, and an in-memory session has
+	 * none; such a session leaves nothing behind, its writer's conversation
+	 * included.
+	 */
 	async shutdown(): Promise<void> {
 		this.#disposed = true;
 		await this.#closeRunner();
 		const state = this.#state;
 		if (!state) return;
-		if (state.tracking && this.#deps.config().keepExited) {
+		const file = this.#meta.sessionFile;
+		const resumable = file !== null && (this.#deps.exists ?? fs.existsSync)(file);
+		if (state.tracking && resumable && this.#deps.config().keepExited) {
 			state.live = false;
 			state.endedAt = this.#deps.now();
 			if (state.writer.state === "running") state.writer.state = "idle";
@@ -272,6 +284,7 @@ export class Tracker {
 		} else {
 			await this.#writes;
 			await removeState(this.#deps.paths, this.#meta.sessionId);
+			if (!resumable) await removeWriter(this.#deps.paths, this.#meta.sessionId);
 		}
 		await this.#writes;
 	}

@@ -64,7 +64,7 @@ folder. Buttons at the right:
 | --- | --- |
 | Running, tracked | Go, Hide, Stop tracking (its card stays, untracked) |
 | Running, untracked | Track (omp only), Go, Hide; it has no columns to open. An omp that runs an older extension build starts tracking when it restarts |
-| Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete |
+| Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete. Only sessions omp can reopen: one deleted with `/delete` (or by hand), never written (no reply yet) or in memory leaves the board |
 | Archived | Show instead of Hide; Show returns an exited card to Exited, Resume moves it back to the active groups |
 
 Go and Resume act through the `tern` command line from the host, so they reach remote windows too. Destructive
