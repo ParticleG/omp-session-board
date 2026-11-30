@@ -224,6 +224,9 @@ export default function sessionBoard(pi: Pi): void {
 					),
 				persist: p => pi.appendEntry(STATE_ENTRY, p),
 				log,
+				// While this session is still omp's current one; after a switch the last path seen stands.
+				sessionFile: () =>
+					ctx.sessionManager.getSessionId() === meta.sessionId ? (ctx.sessionManager.getSessionFile() ?? null) : undefined,
 			},
 			meta,
 			restorePersisted(ctx.sessionManager.getBranch()),

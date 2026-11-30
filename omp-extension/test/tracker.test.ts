@@ -29,6 +29,8 @@ interface Harness {
 	commands: { command: string; stdin: string }[];
 	config: BoardConfig;
 	paths: BoardPaths;
+	/** What omp reports as the session file now; undefined keeps the one at start. */
+	ompFile: string | null | undefined;
 	read(): Promise<SessionState>;
 }
 
@@ -55,6 +57,7 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 		commands: [],
 		config,
 		paths,
+		ompFile: undefined,
 	};
 	const command: CommandRunner = async (cmd, _cwd, stdin) => {
 		h.commands.push({ command: cmd, stdin });
@@ -85,11 +88,12 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 			command,
 			sleep: async () => {},
 			retryDelaysMs: [0, 0],
+			sessionFile: () => self.ompFile,
 		},
 		{ sessionId: ID, title: "demo", cwd, sessionFile: ompFile, pid: 1, pane: 7 },
 		restored,
 	);
-	return {
+	const self: Harness = {
 		...h,
 		tracker,
 		async read() {
@@ -99,6 +103,7 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 			return state;
 		},
 	};
+	return self;
 }
 
 function repo(): string {
@@ -418,6 +423,30 @@ describe("board requests and exit", () => {
 			expect(fs.existsSync(sessionFile(h.paths, ID))).toBe(false);
 			expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
 		}
+	});
+
+	test("a session file omp moved is followed, and kept on exit", async () => {
+		// The file at start is gone because omp moved it; the new one exists.
+		const h = harness(repo(), null, `${tempDir("sb-omp")}/before-move.jsonl`);
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		h.ompFile = ompSessionFile();
+		await h.tracker.heartbeat();
+		expect((await h.read()).sessionFile).toBe(h.ompFile);
+		await h.tracker.shutdown();
+		expect((await readState(h.paths, ID))?.live).toBe(false);
+	});
+
+	test("after omp switched to another session the last path seen decides", async () => {
+		const h = harness(repo());
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		const seen = (await h.read()).sessionFile;
+		// `/delete`: omp removed the file, then switched; the getter no longer speaks for this session.
+		if (seen) fs.rmSync(seen);
+		h.ompFile = undefined;
+		await h.tracker.shutdown();
+		expect(fs.existsSync(sessionFile(h.paths, ID))).toBe(false);
 	});
 });
 

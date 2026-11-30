@@ -68,6 +68,11 @@ export interface TrackerDeps {
 	sleep?: (ms: number) => Promise<void>;
 	/** Whether a file exists (the omp session file, at exit). */
 	exists?: (file: string) => boolean;
+	/**
+	 * The omp session file now (omp may move it to another folder), or
+	 * undefined once omp has switched to another session.
+	 */
+	sessionFile?: () => string | null | undefined;
 	/** Waits before the 2nd, 3rd, … attempt of one writer update. */
 	retryDelaysMs?: readonly number[];
 	delta?: DeltaOptions;
@@ -273,6 +278,7 @@ export class Tracker {
 		await this.#closeRunner();
 		const state = this.#state;
 		if (!state) return;
+		this.#syncSessionFile();
 		const file = this.#meta.sessionFile;
 		const resumable = file !== null && (this.#deps.exists ?? fs.existsSync)(file);
 		if (state.tracking && resumable && this.#deps.config().keepExited) {
@@ -547,7 +553,15 @@ export class Tracker {
 	}
 
 	#touch(): void {
+		this.#syncSessionFile();
 		if (this.#state) this.#state.heartbeatAt = this.#deps.now();
+	}
+
+	#syncSessionFile(): void {
+		const file = this.#deps.sessionFile?.();
+		if (file === undefined) return;
+		this.#meta.sessionFile = file;
+		if (this.#state) this.#state.sessionFile = file;
 	}
 
 	#save(): Promise<void> {
