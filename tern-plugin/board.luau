@@ -106,8 +106,8 @@ export type Model = {
 	groups: { Group },
 	counts: { [string]: number },
 	total: number,
-	-- Sessions whose files to delete: untracked ones whose backend died long ago
-	-- (a crash), and tracked ones exited longer than `exited_keep_s`.
+	-- Sessions whose files may be deleted (see board.due): untracked ones whose
+	-- backend died long ago (a crash), and tracked ones exited longer than `exited_keep_s`.
 	remove: { string },
 }
 
@@ -352,6 +352,42 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		table.insert(groups, group)
 	end
 	return { groups = groups, counts = counts, total = total, remove = remove }
+end
+
+-- How long the board watches a session qualify for deletion before it deletes
+-- it, and the longest pause between two checks it still counts as watching.
+-- A machine waking from sleep shows every heartbeat as old until the backends
+-- write again (every 30 s), and a backend outside Tern shows in no pane.
+board.DELETE_AFTER_S = 120
+board.WATCH_GAP_S = 30
+
+-- Which of `candidates` (Model.remove) to delete now. `watching` maps each
+-- candidate to when the board first saw it qualify, and is updated; `last` is
+-- the previous check's time, nil at the first. A pause longer than WATCH_GAP_S
+-- (sleep, or no board open) starts the watch over. A session Tern shows
+-- running in a pane (`running`, by omp session id) is never deleted.
+function board.due(watching: { [string]: number }, candidates: { string }, running: { [string]: boolean }, now: number, last: number?): { string }
+	if last == nil or now - last > board.WATCH_GAP_S then
+		table.clear(watching)
+	end
+	local still: { [string]: boolean } = {}
+	local out: { string } = {}
+	for _, id in candidates do
+		if not running[id] then
+			still[id] = true
+			local since = watching[id] or now
+			watching[id] = since
+			if now - since >= board.DELETE_AFTER_S then
+				table.insert(out, id)
+			end
+		end
+	end
+	for id in watching do
+		if not still[id] then
+			watching[id] = nil
+		end
+	end
+	return out
 end
 
 -- What `tern inspect` says a pane runs: its omp session id, or false when it

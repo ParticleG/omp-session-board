@@ -169,6 +169,32 @@ check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
 check("with Keep exited off a crash still goes after the retention",
 	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
 
+-- deleting only what stayed a candidate: after sleep every heartbeat is old
+do
+	-- The machine slept 8 days; at wake the board checks before the backend's next heartbeat.
+	local asleep = parse(raw("asleep", { heartbeat_ago = 8 * DAY }))
+	local candidates = board.build({ asleep }, prefs(), KEEP7, NOW).remove
+	check("a session whose heartbeat is 8 days old qualifies", #candidates == 1)
+	local watching: { [string]: number } = {}
+	local slept_from = NOW - 8 * DAY
+	check("the first check after a sleep deletes nothing", #board.due(watching, candidates, {}, NOW, slept_from) == 0)
+	check("nor does one a minute later", #board.due(watching, candidates, {}, NOW + 60, NOW + 58) == 0)
+	-- The backend wrote its heartbeat: the session no longer qualifies.
+	check("a heartbeat back stops the watch", #board.due(watching, {}, {}, NOW + 62, NOW + 60) == 0 and next(watching) == nil)
+	check("a session Tern shows in a pane is never deleted",
+		#board.due(watching, candidates, { asleep = true }, NOW + 500, NOW + 498) == 0 and next(watching) == nil)
+	-- A real crash: still a candidate after two minutes of checks every 2 s.
+	local t = NOW + 1000
+	board.due(watching, candidates, {}, t, t - 2)
+	local due: { string } = {}
+	for step = 1, 61 do
+		due = board.due(watching, candidates, {}, t + step * 2, t + step * 2 - 2)
+	end
+	check("a crash is deleted after two minutes of checks", #due == 1 and due[1] == "asleep")
+	board.due(watching, candidates, {}, t + 200, t + 198)
+	check("a pause between checks starts the watch over", #board.due(watching, candidates, {}, t + 4000, t + 200) == 0)
+end
+
 -- helpers
 check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")

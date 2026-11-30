@@ -47,6 +47,8 @@ Every omp main session publishes a file while it runs, tracked or not:
 An untracked session's file is removed when its omp exits. A tracked one stays, with `live: false`, when the board
 config's `keepExited` is on, and is removed otherwise. A frontend deletes the state and writer files of a tracked
 session that exited (`endedAt`, or the last `heartbeatAt` of a crashed process) more than `exitedRetentionDays` ago.
+It deletes only after watching the file qualify for two minutes without a pause (after a sleep every heartbeat is
+old until the backends write again), and never a session Tern shows running in a pane.
 
 A tracked session adds:
 

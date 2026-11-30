@@ -65,6 +65,10 @@ local inventory: { list: { agents.Raw }, quiet: { [number]: number }, at: number
 local daemon_memory: agents.Memory = {}
 local inspected_at = 0
 local inspecting = false
+-- Deletion candidates and when the board first saw each qualify (board.due),
+-- and the time of the previous check.
+local watching: { [string]: number } = {}
+local last_check: number? = nil
 local refresh: () -> ()
 local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
 local ticking = false
@@ -224,10 +228,18 @@ local function load()
 		save_prefs(p)
 	end
 	model = board.build(sessions, p, board_settings(), now)
-	-- Crashed untracked sessions, and tracked ones exited past the retention.
-	for _, id in model.remove do
+	-- Crashed untracked sessions, and tracked ones exited past the retention,
+	-- once they have qualified for a while; never one Tern shows in a pane.
+	local running: { [string]: boolean } = {}
+	for _, id in omp_of do
+		if type(id) == "string" then
+			running[id] = true
+		end
+	end
+	for _, id in board.due(watching, model.remove, running, now, last_check) do
 		remove_files(id)
 	end
+	last_check = now
 end
 
 -- What the board shows, as plain data, for scripts that compare it with the state files.
