@@ -521,4 +521,107 @@ function board.shell_join(argv: { string }): string
 	return table.concat(parts, " ")
 end
 
+-- ---- Markdown ----
+
+-- Line ends and these count as whitespace for CommonMark's emphasis rules.
+local function is_space(cp: number?): boolean
+	return cp == nil or cp == 32 or cp == 9 or cp == 0xA0 or cp == 0x3000
+end
+
+-- ASCII punctuation, and the Latin-1, general, CJK and fullwidth punctuation blocks.
+local function is_punct(cp: number?): boolean
+	if cp == nil then
+		return false
+	elseif cp < 128 then
+		return string.match(string.char(cp), "%p") ~= nil
+	end
+	return (cp >= 0xA1 and cp <= 0xBF)
+		or (cp >= 0x2010 and cp <= 0x205E)
+		or (cp >= 0x3001 and cp <= 0x303F)
+		or (cp >= 0xFE10 and cp <= 0xFE4F)
+		or (cp >= 0xFF01 and cp <= 0xFF0F)
+		or (cp >= 0xFF1A and cp <= 0xFF20)
+		or (cp >= 0xFF3B and cp <= 0xFF40)
+		or (cp >= 0xFF5B and cp <= 0xFF65)
+end
+
+local function bold_line(line: string): string
+	local ok, decoded = pcall(function(): { number }
+		local t = {}
+		for _, cp in utf8.codes(line) do
+			table.insert(t, cp)
+		end
+		return t
+	end)
+	if not ok then
+		return line
+	end
+	local cps: { number } = decoded
+	local n = #cps
+	-- Where each `**` outside code spans starts.
+	local marks: { number } = {}
+	local code = 0 -- length of the backtick run that opened a code span; 0 outside one
+	local i = 1
+	while i <= n do
+		local cp = cps[i]
+		local j = i
+		while (cp == 96 or cp == 42) and j < n and cps[j + 1] == cp do
+			j += 1
+		end
+		if cp == 96 then
+			local run = j - i + 1
+			code = if code == 0 then run elseif code == run then 0 else code
+		elseif cp == 42 and code == 0 and j - i == 1 then
+			table.insert(marks, i)
+		end
+		i = j + 1
+	end
+	local moved = false
+	for k = 1, #marks - 1, 2 do
+		local o, c = marks[k], marks[k + 1]
+		local inner = c - o - 2
+		-- An opening `**` between a letter and punctuation cannot open: the punctuation goes before it.
+		if inner >= 2 and is_punct(cps[o + 2]) and not is_space(cps[o - 1]) and not is_punct(cps[o - 1]) then
+			cps[o], cps[o + 1], cps[o + 2] = cps[o + 2], 42, 42
+			inner -= 1
+			moved = true
+		end
+		-- A closing `**` between punctuation and a letter cannot close: the punctuation goes after it.
+		if inner >= 2 and is_punct(cps[c - 1]) and not is_space(cps[c + 2]) and not is_punct(cps[c + 2]) then
+			cps[c - 1], cps[c], cps[c + 1] = 42, 42, cps[c - 1]
+			moved = true
+		end
+	end
+	if not moved then
+		return line
+	end
+	local parts = table.create(n)
+	for _, cp in cps do
+		table.insert(parts, utf8.char(cp))
+	end
+	return table.concat(parts)
+end
+
+-- `text` as Markdown a CommonMark renderer reads as meant. Its emphasis rules
+-- do not close `**a。**例` or open `例**「a」**`: one punctuation mark moves
+-- outside the `**` (`**a**。例`), which lets the bold render. Code is untouched.
+function board.markdown(text: string): string
+	local out = {}
+	local fence = false
+	for line in string.gmatch(text .. "\n", "([^\n]*)\n") do
+		if string.match(line, "^%s*```") or string.match(line, "^%s*~~~") then
+			fence = not fence
+			table.insert(out, line)
+		else
+			table.insert(out, if fence then line else bold_line(line))
+		end
+	end
+	return table.concat(out, "\n")
+end
+
+-- `text` without Markdown's bold and code marks, for one-line previews.
+function board.plain(text: string): string
+	return (string.gsub(string.gsub(text, "%*%*", ""), "`", ""))
+end
+
 return board

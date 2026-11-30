@@ -222,7 +222,7 @@ local function head(c: board.Card, info: HeadInfo): Node
 	local s = c.session
 	local st = status_of(c)
 	local when = s.since_s or s.heartbeat
-	local line2 = c.attention or s.message or (if s.tracking then "" elseif s.omp_id then "Not tracked" else "Not an omp session: shown, not tracked")
+	local line2 = board.plain(c.attention or s.message or (if s.tracking then "" elseif s.omp_id then "Not tracked" else "Not an omp session: shown, not tracked"))
 	local where = board.short_path(s.cwd, info.home)
 	local avatar_tone = if st.tone == "muted" then nil else st.tone
 	return node("col", { key = "head", gap = "none", grow = 1 }, {
@@ -268,7 +268,7 @@ local function column_body(col: board.Column, info: HeadInfo): Node
 		if col.method == "command" then
 			content = node("code", { key = "v", text = col.text, lang = "text", wrap = true })
 		else
-			content = node("md", { key = "v", text = col.text })
+			content = node("md", { key = "v", text = board.markdown(col.text) })
 		end
 	elseif col.status == "pending" then
 		content = text({ ui.span(if col.method == "prompt" then "Waiting for the writer…" else "Not read yet", "dim") }, { key = "v" })

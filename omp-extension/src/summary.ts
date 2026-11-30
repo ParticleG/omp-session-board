@@ -15,7 +15,8 @@ Reply with exactly one JSON object and nothing else. Its keys are the column ids
 
 Rules:
 - State only what the transcript or the recorded facts support; never invent progress.
-- Write in the language the human writes in. Plain text, no Markdown headings. At most ${COLUMN_MAX_CHARS} characters per column.`;
+- Write in the language the human writes in. At most ${COLUMN_MAX_CHARS} characters per column.
+- Values are shown as Markdown: short paragraphs, \`-\` lists with one item per line, **bold** and \`code\`; no headings or tables. When you quote the agent, keep its line breaks and list items.`;
 
 export interface PromptColumn {
 	id: string;

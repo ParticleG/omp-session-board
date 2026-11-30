@@ -67,7 +67,8 @@ A tracked session adds:
 
 Each column is `{id, label, icon, method, source, height, attention, text, items, updatedAt, coversTurn, status,
 error}`. `method` and `source` come from the preset (see [Configuration](#configuration)); `items` holds list
-sources shown raw (`{text, detail, icon, at}`, newest first), `text` everything else.
+sources shown raw (`{text, detail, icon, at}`, newest first), `text` everything else. A prompt column's `text` is
+CommonMark (paragraphs, `-` lists, bold, code; no headings); a command column's is plain output.
 
 | `status` | When |
 | --- | --- |

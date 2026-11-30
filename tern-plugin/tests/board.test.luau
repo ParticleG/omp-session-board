@@ -184,6 +184,23 @@ do
 		and (board.parse({ schema = board.SCHEMA, sessionId = "g", sessionFile = "/s/g.jsonl" }) :: board.Session).session_file == "/s/g.jsonl")
 end
 
+-- Markdown that renders as meant
+local md_cases: { { string } } = {
+	{ "a closing ** after 。 before a letter", "- **a. 推荐（推荐）。**例如 `roster-task`", "- **a. 推荐（推荐）**。例如 `roster-task`" },
+	{ "an opening ** before 「 after a letter", "例**「重点」**说明", "例「**重点**」说明" },
+	{ "ASCII punctuation too", "**done.**Next", "**done**.Next" },
+	{ "bold that already renders is left alone", "看**这里**吧，**ok** and **end。** then", "看**这里**吧，**ok** and **end。** then" },
+	{ "code spans are left alone", "`**a。**b` and **c。**d", "`**a。**b` and **c**。d" },
+	{ "fenced code is left alone", "```\n**a。**b\n```\n**c。**d", "```\n**a。**b\n```\n**c**。d" },
+	{ "each line on its own", "- **a。**x\n- **b。**y", "- **a**。x\n- **b**。y" },
+	{ "a lone punctuation mark stays bold", "x**。**y", "x**。**y" },
+}
+for _, case in md_cases do
+	local got = board.markdown(case[2])
+	check("markdown: " .. case[1], got == case[3], got)
+end
+check("plain drops bold and code marks", board.plain("**a.** use `x`") == "a. use x")
+
 -- deleting only what stayed a candidate: after sleep every heartbeat is old
 do
 	-- The machine slept 8 days; at wake the board checks before the backend's next heartbeat.

@@ -47,8 +47,22 @@ function clip(text: string, max: number): string {
 	return flat.length <= max ? flat : `${flat.slice(0, max)}… [${flat.length - max} more chars]`;
 }
 
-function contentText(content: unknown, max: number): string {
-	if (typeof content === "string") return clip(content, max);
+/**
+ * Like `clip`, keeping the line breaks of prose (lists, quoted options) so the
+ * writer can quote them as written; blank lines and runs of spaces are
+ * squeezed, and lines after the first are indented under their entry.
+ */
+function clipLines(text: string, max: number): string {
+	const joined = text
+		.split("\n")
+		.map(line => line.replace(/\s+/g, " ").trim())
+		.filter(line => line !== "")
+		.join("\n  ");
+	return joined.length <= max ? joined : `${joined.slice(0, max)}… [${joined.length - max} more chars]`;
+}
+
+function contentText(content: unknown, max: number, cut: (text: string, max: number) => string = clip): string {
+	if (typeof content === "string") return cut(content, max);
 	if (!Array.isArray(content)) return "";
 	const parts: string[] = [];
 	for (const block of content) {
@@ -57,7 +71,7 @@ function contentText(content: unknown, max: number): string {
 		if (b.type === "text" && typeof b.text === "string") parts.push(b.text);
 		else if (b.type === "image") parts.push("[image]");
 	}
-	return clip(parts.join("\n"), max);
+	return cut(parts.join("\n"), max);
 }
 
 function argsText(args: unknown, max: number): string {
@@ -77,7 +91,7 @@ export function renderEntry(entry: Entry, opts: DeltaOptions): string[] {
 			if (!message) return [];
 			const role = str(message.role);
 			if (role === "user") {
-				const text = contentText(message.content, opts.maxBytes);
+				const text = contentText(message.content, opts.maxBytes, clipLines);
 				return text ? [`USER: ${text}`] : [];
 			}
 			if (role === "assistant") {
@@ -87,7 +101,7 @@ export function renderEntry(entry: Entry, opts: DeltaOptions): string[] {
 						const b = record(block);
 						if (!b) continue;
 						if (b.type === "text" && typeof b.text === "string" && b.text.trim()) {
-							lines.push(`ASSISTANT: ${clip(b.text, opts.maxBytes)}`);
+							lines.push(`ASSISTANT: ${clipLines(b.text, opts.maxBytes)}`);
 						} else if (b.type === "toolCall") {
 							lines.push(`TOOL CALL ${str(b.name) ?? "?"} ${argsText(b.arguments, opts.maxBlock)}`.trimEnd());
 						}
@@ -113,7 +127,7 @@ export function renderEntry(entry: Entry, opts: DeltaOptions): string[] {
 			return text ? [`NOTE (${str(entry.customType) ?? "custom"}): ${text}`] : [];
 		}
 		case "compaction":
-			return [`EARLIER CONVERSATION (compacted): ${clip(str(entry.summary) ?? "", opts.maxBytes)}`];
+			return [`EARLIER CONVERSATION (compacted): ${clipLines(str(entry.summary) ?? "", opts.maxBytes)}`];
 		case "branch_summary":
 			return [`ABANDONED BRANCH SUMMARY: ${clip(str(entry.summary) ?? "", opts.maxBlock * 4)}`];
 		default:

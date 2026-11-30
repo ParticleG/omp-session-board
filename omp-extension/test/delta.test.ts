@@ -46,6 +46,13 @@ test("tool calls and results are rendered with clipped arguments", () => {
 	expect(delta.text).toContain("TOOL RESULT bash (error): boom");
 });
 
+test("messages keep their line breaks so lists can be quoted as written", () => {
+	const branch: Entry[] = [user("Pick one:\n\n- a.  keep it\n- b. drop it"), assistant("请选择：\n- **a. 推荐。**例如 `x`\n- **b. 不推荐。**")];
+	const delta = computeDelta(branch, null, opts);
+	expect(delta.text).toBe("USER: Pick one:\n  - a. keep it\n  - b. drop it\nASSISTANT: 请选择：\n  - **a. 推荐。**例如 `x`\n  - **b. 不推荐。**");
+	expect(delta.entries).toBe(2);
+});
+
 test("the byte budget keeps the newest lines", () => {
 	const branch: Entry[] = Array.from({ length: 50 }, (_, i) => user(`message number ${i}`));
 	const delta = computeDelta(branch, null, { maxBytes: 200, maxBlock: 100 });
