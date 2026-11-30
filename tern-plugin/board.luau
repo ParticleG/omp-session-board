@@ -85,7 +85,12 @@ export type Prefs = {
 	seen: { [string]: string },
 }
 
-export type Settings = { keep_exited: boolean, idle_after_s: number }
+export type Settings = {
+	keep_exited: boolean,
+	idle_after_s: number,
+	-- How long an exited tracked session stays before its files are deleted; nil keeps it.
+	exited_keep_s: number?,
+}
 
 export type Card = {
 	session: Session,
@@ -101,8 +106,9 @@ export type Model = {
 	groups: { Group },
 	counts: { [string]: number },
 	total: number,
-	-- Untracked session files whose backend died long ago (a crash), for cleanup.
-	stale_untracked: { string },
+	-- Sessions whose files to delete: untracked ones whose backend died long ago
+	-- (a crash), and tracked ones exited longer than `exited_keep_s`.
+	remove: { string },
 }
 
 local function days_from_civil(y: number, m: number, d: number): number
@@ -319,17 +325,23 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		by[g.id] = {}
 		counts[g.id] = 0
 	end
-	local stale: { string } = {}
+	local remove: { string } = {}
 	local total = 0
 	for _, s in sessions do
 		local id, attention = board.group(s, prefs, settings, now)
-		if id then
-			local card: Card = { session = s, group = id :: GroupId, exited = board.exited(s, now), attention = attention }
+		local exited = board.exited(s, now)
+		-- When it exited: the clean exit's time, else the last heartbeat of a crashed process.
+		local gone = s.ended or s.heartbeat
+		local keep = settings.exited_keep_s
+		if s.tracking and exited and keep and gone and now - gone > keep then
+			table.insert(remove, s.id)
+		elseif id then
+			local card: Card = { session = s, group = id :: GroupId, exited = exited, attention = attention }
 			table.insert(by[id], card)
 			counts[id] += 1
 			total += 1
 		elseif not s.tracking and s.heartbeat and now - s.heartbeat > board.UNTRACKED_GONE_S then
-			table.insert(stale, s.id)
+			table.insert(remove, s.id)
 		end
 	end
 	local groups: { Group } = {}
@@ -339,7 +351,7 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		local group: Group = { id = g.id :: GroupId, title = g.title, label = g.label, tone = g.tone, token = g.token, cards = cards }
 		table.insert(groups, group)
 	end
-	return { groups = groups, counts = counts, total = total, stale_untracked = stale }
+	return { groups = groups, counts = counts, total = total, remove = remove }
 end
 
 -- What `tern inspect` says a pane runs: its omp session id, or false when it

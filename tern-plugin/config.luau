@@ -46,6 +46,8 @@ export type Preset = { id: string, name: string, columns: { Column } }
 export type Config = {
 	autoTrack: boolean,
 	keepExited: boolean,
+	-- Days an exited tracked session stays before the board deletes it; 0 keeps it.
+	exitedRetentionDays: number,
 	idleAfterMinutes: number,
 	writerModel: string,
 	activePreset: string,
@@ -83,7 +85,7 @@ local function column_of(raw: any): Column?
 end
 
 local KNOWN = {
-	schema = true, autoTrack = true, keepExited = true, idleAfterMinutes = true, writerModel = true,
+	schema = true, autoTrack = true, keepExited = true, exitedRetentionDays = true, idleAfterMinutes = true, writerModel = true,
 	activePreset = true, presets = true, templates = true,
 }
 
@@ -127,6 +129,7 @@ function config.read(raw: any): Config?
 	return {
 		autoTrack = raw.autoTrack == true,
 		keepExited = raw.keepExited ~= false,
+		exitedRetentionDays = math.clamp(math.floor(num(raw.exitedRetentionDays, 7)), 0, 365),
 		idleAfterMinutes = math.clamp(num(raw.idleAfterMinutes, 30), 1, 1440),
 		writerModel = str(raw.writerModel, "@smol"),
 		activePreset = str(raw.activePreset, if presets[1] then presets[1].id else "status"),
@@ -160,6 +163,7 @@ function config.encode(c: Config, array: (({ any }) -> { any })?): { [string]: a
 	out.schema = config.SCHEMA
 	out.autoTrack = c.autoTrack
 	out.keepExited = c.keepExited
+	out.exitedRetentionDays = c.exitedRetentionDays
 	out.idleAfterMinutes = c.idleAfterMinutes
 	out.writerModel = c.writerModel
 	out.activePreset = c.activePreset
@@ -194,7 +198,7 @@ local function unique_id(taken: { [string]: boolean }, base: string): string
 end
 
 -- Applies settings row `row` taking `value`. Returns false for an unknown row.
--- Rows: `autoTrack`, `keepExited`, `idle`, `model`, `preset`, `presetName`,
+-- Rows: `autoTrack`, `keepExited`, `exitedDays`, `idle`, `model`, `preset`, `presetName`,
 -- `presetNew`, `presetDelete`, `colAdd`, and `c:<index>:<field>` for a column
 -- of the active preset (`label`, `icon`, `method`, `source`, `command`,
 -- `commandTemplate`, `prompt`, `promptTemplate`, `height`, `limit`,
@@ -204,6 +208,8 @@ function config.apply(c: Config, row: string, value: any): boolean
 		c.autoTrack = value == true
 	elseif row == "keepExited" then
 		c.keepExited = value == true
+	elseif row == "exitedDays" and type(value) == "number" then
+		c.exitedRetentionDays = math.clamp(math.floor(value), 0, 365)
 	elseif row == "idle" and type(value) == "number" then
 		c.idleAfterMinutes = math.clamp(value, 1, 1440)
 	elseif row == "model" and type(value) == "string" and value ~= "" then

@@ -47,6 +47,9 @@ check("unknown keys survive a write", (config.encode(c) :: any).futureKey.kept =
 
 check("switch rows", config.apply(c, "autoTrack", true) and c.autoTrack == true)
 check("number rows clamp", config.apply(c, "idle", 99999) and c.idleAfterMinutes == 1440)
+check("retention defaults to 7 days", c.exitedRetentionDays == 7 and (config.encode(c) :: any).exitedRetentionDays == 7)
+check("retention takes whole days, 0 to 365", config.apply(c, "exitedDays", 2.6) and c.exitedRetentionDays == 2
+	and config.apply(c, "exitedDays", -1) and c.exitedRetentionDays == 0 and config.apply(c, "exitedDays", 999) and c.exitedRetentionDays == 365)
 check("model row", config.apply(c, "model", "@slow:high") and c.writerModel == "@slow:high")
 check("empty model is refused", not config.apply(c, "model", "") and c.writerModel == "@slow:high")
 

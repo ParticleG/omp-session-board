@@ -103,11 +103,21 @@ end
 
 local function board_settings(): board.Settings
 	local c = cfg
+	local days = if c then c.exitedRetentionDays else 7
 	return {
 		keep_exited = if c then c.keepExited else true,
 		idle_after_s = (if c then c.idleAfterMinutes else 30) * 60,
+		exited_keep_s = if days > 0 then days * 86400 else nil,
 	}
 end
+
+-- Deletes a session's state file and the writer's conversation. Only for a
+-- session no backend runs for: a live one would write them again.
+local function remove_files(id: string)
+	pcall(tern.fs.remove, SESSIONS .. "/" .. id .. ".json")
+	pcall(tern.fs.remove, DIR .. "/writers/" .. id .. ".jsonl")
+end
+
 -- Asks the daemon (`tern inspect`) what each pane runs: the omp session ids,
 -- and the omp panes for when no window reports agents. Often while a pane is
 -- unknown or no window reports, else every INSPECT_EVERY_S; the callback
@@ -214,9 +224,9 @@ local function load()
 		save_prefs(p)
 	end
 	model = board.build(sessions, p, board_settings(), now)
-	-- A session whose omp died without exiting and never tracked: nothing to keep.
-	for _, id in model.stale_untracked do
-		pcall(tern.fs.remove, SESSIONS .. "/" .. id .. ".json")
+	-- Crashed untracked sessions, and tracked ones exited past the retention.
+	for _, id in model.remove do
+		remove_files(id)
 	end
 end
 
@@ -437,9 +447,7 @@ end
 local function untrack(s: board.Session)
 	request(s.id, "untrack")
 	if board.exited(s, os.time()) then
-		pcall(tern.fs.remove, SESSIONS .. "/" .. s.id .. ".json")
-		-- No backend runs for it to forget the writer's conversation; the board does.
-		pcall(tern.fs.remove, DIR .. "/writers/" .. s.id .. ".jsonl")
+		remove_files(s.id)
 		local p = prefs()
 		p.archived[s.id] = nil
 		save_prefs(p)
@@ -500,7 +508,7 @@ local function apply_setting(state: BlockState, row: string, value: any)
 	end
 	if value == nil then
 		-- Reset to the default.
-		local defaults: { [string]: any } = { autoTrack = false, keepExited = true, idle = 30, model = "@smol" }
+		local defaults: { [string]: any } = { autoTrack = false, keepExited = true, exitedDays = 7, idle = 30, model = "@smol" }
 		value = defaults[row]
 		if value == nil then
 			return

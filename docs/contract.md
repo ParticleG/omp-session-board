@@ -45,7 +45,8 @@ Every omp main session publishes a file while it runs, tracked or not:
 | `tracking` | Whether the session is summarised. Untracked files carry no columns, messages or writer state. |
 
 An untracked session's file is removed when its omp exits. A tracked one stays, with `live: false`, when the board
-config's `keepExited` is on, and is removed otherwise.
+config's `keepExited` is on, and is removed otherwise. A frontend deletes the state and writer files of a tracked
+session that exited (`endedAt`, or the last `heartbeatAt` of a crashed process) more than `exitedRetentionDays` ago.
 
 A tracked session adds:
 
@@ -89,6 +90,7 @@ is missing and re-reads it when it changes; a field it cannot read takes its def
 | --- | --- | --- |
 | `autoTrack` | `false` | Track every new main session without `/board on`; a session's own `/board off` still wins. |
 | `keepExited` | `true` | Keep tracked sessions on the board after their omp exits. |
+| `exitedRetentionDays` | `7` | Days an exited tracked session is kept before its files are deleted; `0` keeps it. Resuming it later starts with a new state file. |
 | `idleAfterMinutes` | `30` | A finished run the user has not looked at shows as "done" this long, then "idle". |
 | `writerModel` | `@smol` | Writer model or role selector (with an optional `:level`) for sessions without their own (`/board model`). A role without a level uses its configured one. |
 | `activePreset` | `status` | The preset tracked sessions follow. They switch at their next heartbeat or run. |

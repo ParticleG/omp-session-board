@@ -96,8 +96,9 @@ continues it.
 The gear opens Tern-style preferences, with search:
 
 - **General**: track every session; keep exited sessions (turning it off asks, then deletes the exited tracked
-  cards); how long a finished run stays in Done; the writer model, from the roles and models omp resolves or any
-  selector you type.
+  cards); how many days an exited tracked session stays before its card and tracking data are deleted (7 by
+  default, archived ones included; 0 keeps them; the omp session itself stays resumable); how long a finished run
+  stays in Done; the writer model, from the roles and models omp resolves or any selector you type.
 - **Columns**: the active preset; rename, duplicate or delete presets; per column its label, icon, what it reads
   (transcript, your messages, agent replies, last reply, tool calls, git work, nothing), how it is extracted (raw,
   a command fed the source on stdin, or a prompt for the writer model, each with presets to start from), its height,

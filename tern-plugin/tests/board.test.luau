@@ -30,6 +30,7 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 		tracking = tracking,
 		live = opts.live ~= false,
 		heartbeatAt = iso(opts.heartbeat_ago or 10),
+		endedAt = if opts.ended_ago then iso(opts.ended_ago) else nil,
 		activity = {
 			state = opts.activity or "idle",
 			since = iso(opts.since_ago or 60),
@@ -137,7 +138,36 @@ check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done =
 	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
 check("done sorted newest first", m.groups[4].cards[1].session.id == "done-new")
 check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
-check("a crashed untracked file is marked for cleanup", #m.stale_untracked == 1 and m.stale_untracked[1] == "crashed")
+check("a crashed untracked file is marked for cleanup", #m.remove == 1 and m.remove[1] == "crashed")
+
+-- retention of exited sessions
+local DAY = 86400
+local KEEP7: board.Settings = { keep_exited = true, idle_after_s = 1800, exited_keep_s = 7 * DAY }
+local function removed(list: { board.Session }, p: board.Prefs?, st: board.Settings): { [string]: boolean }
+	local out = {}
+	for _, id in board.build(list, p or prefs(), st, NOW).remove do
+		out[id] = true
+	end
+	return out
+end
+local exits = {
+	parse(raw("old", { live = false, ended_ago = 8 * DAY, heartbeat_ago = 8 * DAY })),
+	parse(raw("recent", { live = false, ended_ago = 6 * DAY, heartbeat_ago = 6 * DAY })),
+	parse(raw("crashed-old", { heartbeat_ago = 8 * DAY })),
+	parse(raw("hidden-old", { live = false, ended_ago = 8 * DAY, heartbeat_ago = 8 * DAY })),
+	parse(raw("running", { activity = "idle", since_ago = 30 * DAY })),
+}
+local r = removed(exits, prefs({ ["hidden-old"] = true }), KEEP7)
+check("an exit older than the retention is deleted", r.old == true)
+check("a recent exit is kept", r.recent == nil)
+check("a crash counts from its last heartbeat", r["crashed-old"] == true)
+check("an archived exit is deleted too", r["hidden-old"] == true)
+check("a running session is never deleted, however old", r.running == nil)
+local kept = board.build(exits, prefs(), KEEP7, NOW)
+check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[6].cards[1].session.id == "recent")
+check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
+check("with Keep exited off a crash still goes after the retention",
+	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
 
 -- helpers
 check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")

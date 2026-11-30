@@ -95,6 +95,14 @@ local function general(cfg: config.Config, models: Models): { any }
 					control = { k = "switch", on = cfg.keepExited },
 				},
 				{
+					id = "exitedDays",
+					label = "Delete exited sessions after",
+					hint = "An exited tracked session older than this loses its card and tracking data; the omp session stays and can still be resumed. 0 keeps them.",
+					changed = cfg.exitedRetentionDays ~= 7,
+					defaultLabel = "7 days",
+					control = { k = "number", value = cfg.exitedRetentionDays, min = 0, max = 365, step = 1, unit = "days" },
+				},
+				{
 					id = "idle",
 					label = "Done turns idle after",
 					hint = "A finished run you have not looked at stays in Done this long. Go marks it seen at once.",

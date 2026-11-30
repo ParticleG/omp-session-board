@@ -65,6 +65,8 @@ export interface BoardConfig {
 	autoTrack: boolean;
 	/** Keep tracked sessions on the board after their omp process exits. */
 	keepExited: boolean;
+	/** Days an exited tracked session stays before a frontend deletes its files; 0 keeps it. */
+	exitedRetentionDays: number;
 	/** A finished session the user has not looked at counts as "done" this long, then "idle". */
 	idleAfterMinutes: number;
 	/** Writer model or role selector for sessions without their own (`/board model`). */
@@ -197,6 +199,7 @@ export function defaultConfig(): BoardConfig {
 		schema: CONFIG_SCHEMA,
 		autoTrack: false,
 		keepExited: true,
+		exitedRetentionDays: 7,
 		idleAfterMinutes: 30,
 		writerModel: "@smol",
 		activePreset: "status",
@@ -274,6 +277,7 @@ export function parseConfig(value: unknown): BoardConfig {
 		schema: CONFIG_SCHEMA,
 		autoTrack: typeof value.autoTrack === "boolean" ? value.autoTrack : d.autoTrack,
 		keepExited: typeof value.keepExited === "boolean" ? value.keepExited : d.keepExited,
+		exitedRetentionDays: int(value.exitedRetentionDays, d.exitedRetentionDays, 0, 365),
 		idleAfterMinutes: int(value.idleAfterMinutes, d.idleAfterMinutes, 1, 1440),
 		writerModel: str(value.writerModel, d.writerModel).trim() || d.writerModel,
 		activePreset: str(value.activePreset, d.activePreset),
