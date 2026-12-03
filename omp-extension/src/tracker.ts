@@ -129,8 +129,8 @@ export class Tracker {
 	 * Publishes the session (a resume, or omp starting). Tracking resumes when
 	 * the session had it on, starts when the board tracks every session and
 	 * this one never chose, and follows a request the board left meanwhile.
-	 * Tracking every session leaves out in-memory ones (no session file, as a
-	 * script's `omp -p` or `--no-session` runs): nothing can resume them, and
+	 * Tracking every session leaves out in-memory ones (no session file: omp
+	 * started with `--no-session`): nothing can resume them, and
 	 * each run would cost a writer update. `/board on` still tracks one.
 	 */
 	async start(): Promise<void> {

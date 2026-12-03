@@ -88,7 +88,7 @@ In an omp session:
 | `/board status` | Tracking, preset, writer state and last error |
 
 The board's **Track** and **Stop tracking** buttons do the same. With **Track every session** on, new sessions are
-tracked without asking, except in-memory ones (no session file, such as scripted `omp -p` runs), which nothing can
+tracked without asking, except in-memory ones (`omp --no-session`: no session file), which nothing can
 resume; `/board on` still tracks one. `/board off` still opts a session out. Tracking is stored in the session, so
 `omp --resume` continues it.
 
