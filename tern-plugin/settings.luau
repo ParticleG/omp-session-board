@@ -81,7 +81,7 @@ local function general(cfg: config.Config, models: Models): { any }
 				{
 					id = "autoTrack",
 					label = "Track every session",
-					hint = "New omp sessions are tracked without /board on. /board off still opts one out.",
+					hint = "New omp sessions are tracked without /board on, except in-memory ones (no session file to resume, such as scripted omp -p runs). /board off still opts one out.",
 					changed = cfg.autoTrack,
 					defaultLabel = "Off",
 					control = { k = "switch", on = cfg.autoTrack },

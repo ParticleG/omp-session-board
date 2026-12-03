@@ -129,6 +129,9 @@ export class Tracker {
 	 * Publishes the session (a resume, or omp starting). Tracking resumes when
 	 * the session had it on, starts when the board tracks every session and
 	 * this one never chose, and follows a request the board left meanwhile.
+	 * Tracking every session leaves out in-memory ones (no session file, as a
+	 * script's `omp -p` or `--no-session` runs): nothing can resume them, and
+	 * each run would cost a writer update. `/board on` still tracks one.
 	 */
 	async start(): Promise<void> {
 		this.#state = await this.#load();
@@ -143,8 +146,8 @@ export class Tracker {
 			await this.disable();
 			return;
 		}
-		const want =
-			request?.action === "track" || (this.#persisted === null ? this.#deps.config().autoTrack : this.#persisted.enabled);
+		const auto = this.#deps.config().autoTrack && this.#meta.sessionFile !== null;
+		const want = request?.action === "track" || (this.#persisted === null ? auto : this.#persisted.enabled);
 		if (want) {
 			await this.enable(this.#persisted?.modelOverride ?? null, this.#persisted?.baseline);
 			return;

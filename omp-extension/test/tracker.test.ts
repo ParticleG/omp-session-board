@@ -159,6 +159,16 @@ describe("presence", () => {
 		expect((await optedOut.read()).tracking).toBe(false);
 	});
 
+	test("autoTrack leaves out an in-memory session; /board on still tracks it", async () => {
+		const memory = harness(repo(), null, null);
+		memory.config.autoTrack = true;
+		await memory.tracker.start();
+		expect((await memory.read()).tracking).toBe(false);
+		expect(memory.persisted).toEqual([]);
+		await memory.tracker.enable(null);
+		expect((await memory.read()).tracking).toBe(true);
+	});
+
 	test("a restarted process does not inherit the last one's working or waiting state", async () => {
 		const dir = repo();
 		const first = harness(dir);

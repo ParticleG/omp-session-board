@@ -94,7 +94,7 @@ is missing and re-reads it when it changes; a field it cannot read takes its def
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `autoTrack` | `false` | Track every new main session without `/board on`; a session's own `/board off` still wins. |
+| `autoTrack` | `false` | Track every new main session without `/board on`, except in-memory ones (no `sessionFile`: nothing can resume them); a session's own `/board off` still wins. |
 | `keepExited` | `true` | Keep tracked sessions on the board after their omp exits. |
 | `exitedRetentionDays` | `7` | Days an exited tracked session is kept before its files are deleted; `0` keeps it. Resuming it later starts with a new state file. |
 | `idleAfterMinutes` | `30` | A finished run the user has not looked at shows as "done" this long, then "idle". |
