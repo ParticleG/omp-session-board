@@ -2,31 +2,72 @@ import { expect, test } from "bun:test";
 import { CONFIG_SCHEMA, defaultConfig, parseConfig } from "../src/config";
 import { askQuestion } from "../src/index";
 import { selectorLevel, splitThinking } from "../src/omp-runner";
-import { COLUMN_MAX_CHARS, parseWriterReply } from "../src/summary";
+import { buildUpdatePrompt, COLUMN_MAX_CHARS, parseWriterReply } from "../src/summary";
 
 const IDS = ["goal", "inProgress", "waitingOnMe", "next"];
+const text = (t: string) => ({ text: t, kind: null });
 
 test("parses a fenced reply and keeps null for unchanged fields", () => {
 	const r = parseWriterReply('```json\n{"goal":"Ship X","inProgress":null,"waitingOnMe":"none","next":"tests"}\n```', IDS);
-	expect(r).toEqual({ ok: true, values: { goal: "Ship X", inProgress: null, waitingOnMe: "none", next: "tests" } });
+	expect(r).toEqual({ ok: true, values: { goal: text("Ship X"), inProgress: null, waitingOnMe: text("none"), next: text("tests") } });
+});
+
+test("an attention column's object carries what it asks", () => {
+	const r = parseWriterReply(
+		JSON.stringify({
+			goal: "g",
+			inProgress: { kind: "act", text: "  run the migration  " },
+			waitingOnMe: { kind: "decide", text: "A or B?" },
+			next: { kind: "none" },
+		}),
+		IDS,
+	);
+	expect(r).toEqual({
+		ok: true,
+		values: { goal: text("g"), inProgress: { text: "run the migration", kind: "act" }, waitingOnMe: { text: "A or B?", kind: "decide" }, next: { text: "none", kind: "none" } },
+	});
+	expect(parseWriterReply('{"waitingOnMe":{"kind":"maybe","text":"x"}}', IDS)).toEqual({
+		ok: true,
+		values: { goal: null, inProgress: null, waitingOnMe: text("x"), next: null },
+	});
 });
 
 test("only the update's column ids are read; missing ones are unchanged", () => {
 	expect(parseWriterReply('{"risks":"a","other":"b"}', ["risks", "goal"])).toEqual({
 		ok: true,
-		values: { risks: "a", goal: null },
+		values: { risks: text("a"), goal: null },
 	});
 });
 
-test("rejects replies without a valid object or with non-string fields", () => {
+test("rejects replies without a valid object or with malformed fields", () => {
 	expect(parseWriterReply("no json here", IDS).ok).toBe(false);
 	expect(parseWriterReply("{not json}", IDS).ok).toBe(false);
-	expect(parseWriterReply('{"goal": 3}', IDS)).toEqual({ ok: false, error: "field goal is not a string or null" });
+	expect(parseWriterReply('{"goal": 3}', IDS)).toEqual({ ok: false, error: "field goal is not a string, a {kind, text} object or null" });
+	expect(parseWriterReply('{"goal": {"kind": "act", "text": 3}}', IDS).ok).toBe(false);
 });
 
 test("over-long fields are clipped to the column limit", () => {
 	const r = parseWriterReply(JSON.stringify({ goal: "x".repeat(COLUMN_MAX_CHARS * 2) }), IDS);
-	expect(r.ok && r.values.goal?.length).toBe(COLUMN_MAX_CHARS);
+	expect(r.ok && r.values.goal?.text.length).toBe(COLUMN_MAX_CHARS);
+});
+
+test("only attention columns are asked for an object", () => {
+	const prompt = buildUpdatePrompt({
+		title: "t",
+		cwd: "/w",
+		turn: 1,
+		coveredTurn: 0,
+		columns: [
+			{ id: "goal", label: "Goal", prompt: "g", current: null, attention: false, source: null },
+			{ id: "waitingOnMe", label: "Waiting on me", prompt: "w", current: null, attention: true, source: null },
+		],
+		newMessages: [],
+		git: "",
+		delta: { text: "", fromEntry: null, toEntry: null, entries: 0, bytes: 0, reset: false },
+	});
+	const [goal, waiting] = prompt.split("### waitingOnMe");
+	expect(goal).not.toContain('"kind"');
+	expect(waiting).toContain('{"kind": "decide" | "act" | "none", "text": "..."}');
 });
 
 test("splitThinking separates a thinking suffix from a model or role selector", () => {

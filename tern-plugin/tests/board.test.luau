@@ -44,7 +44,15 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 			then ({
 				{ id = "goal", label = "Goal", method = "prompt", status = "fresh", text = "Ship " .. id, height = 3 },
 				{ id = "decided", label = "Decided", method = "raw", status = "fresh", items = opts.decided or {}, height = 4 },
-				{ id = "waitingOnMe", label = "Waiting on me", method = "prompt", attention = true, status = opts.waiting_status or "fresh", text = opts.waiting or "none" },
+				{
+					id = "waitingOnMe",
+					label = "Waiting on me",
+					method = "prompt",
+					attention = true,
+					status = opts.waiting_status or "fresh",
+					text = opts.waiting or "none",
+					attentionKind = opts.waiting_kind,
+				},
 			} :: { any })
 			else {},
 		writer = { state = "idle", model = "@smol" },
@@ -85,22 +93,28 @@ check("a fresh finished run is done", group_of(parse(raw("a", { activity = "done
 check("a finished run you saw is idle", group_of(parse(raw("a", { activity = "done" })), prefs(nil, { a = iso(60) })) == "idle")
 check("an old finished run is idle", group_of(parse(raw("a", { activity = "done", since_ago = 4000 }))) == "idle")
 check("never ran is idle", group_of(parse(raw("a", { activity = "idle" }))) == "idle")
-local function attention_of(waiting: string): string?
-	local _, a = board.group(parse(raw("a", { activity = "done", waiting = waiting })), prefs(), SETTINGS, NOW)
-	return a
+local function attention_of(waiting: string, kind: string?): (string?, string?)
+	local _, a, ask = board.group(parse(raw("a", { activity = "done", waiting = waiting, waiting_kind = kind })), prefs(), SETTINGS, NOW)
+	return a, ask
 end
-check("a finished turn that left something for you is your turn", group_of(parse(raw("a", { activity = "done", waiting = "Pick schema A or B?" }))) == "turn"
-	and attention_of("Pick schema A or B?") == "Pick schema A or B?")
-check("so is an idle one you have seen", group_of(parse(raw("a", { activity = "done", waiting = "Pick A?" })), prefs(nil, { a = iso(60) })) == "turn")
+local function kind_group(kind: string?, waiting: string?): string?
+	return group_of(parse(raw("a", { activity = "done", waiting = waiting or "Pick schema A or B?", waiting_kind = kind })))
+end
+check("a finished turn that leaves a choice is Decide", kind_group("decide") == "decide" and attention_of("Pick A or B?", "decide") == "Pick A or B?")
+check("one that leaves only a step for you is To do", kind_group("act", "Run make deploy") == "act" and select(2, attention_of("Run it", "act")) == "act")
+check("one the writer says leaves nothing is Done, whatever the text", kind_group("none", "需要你选") == "done")
+check("an unclassified column (older backend) counts as Decide", kind_group(nil) == "decide")
+check("so is an idle one you have seen", group_of(parse(raw("a", { activity = "done", waiting = "Pick A?", waiting_kind = "act" })), prefs(nil, { a = iso(60) })) == "act")
 check("a working agent stays working whatever the column says", group_of(parse(raw("a", { activity = "working", waiting = "Pick A?" }))) == "working")
-check("a blocking question is need you, not your turn", group_of(parse(raw("a", { activity = "waiting", question = "Approve?", waiting = "Pick A?" }))) == "need")
-check("an untracked session has no your turn", group_of(parse(raw("u", { tracking = false, activity = "done" }))) == "done")
-check("an earlier run's question, not yet rewritten (stale), is not your turn",
-	group_of(parse(raw("a", { activity = "done", waiting = "Pick A?", waiting_status = "stale" }))) == "done")
-check("an earlier run's question after a writer failure is not your turn",
+check("a blocking question is need you, not Decide", group_of(parse(raw("a", { activity = "waiting", question = "Approve?", waiting = "Pick A?" }))) == "need")
+check("an untracked session has no Decide or To do", group_of(parse(raw("u", { tracking = false, activity = "done" }))) == "done")
+check("an earlier run's question, not yet rewritten (stale), counts for nothing",
+	group_of(parse(raw("a", { activity = "done", waiting = "Pick A?", waiting_kind = "decide", waiting_status = "stale" }))) == "done")
+check("an earlier run's question after a writer failure counts for nothing",
 	group_of(parse(raw("a", { activity = "idle", waiting = "Pick A?", waiting_status = "failed" }))) == "idle")
-check("the writer's updated answer for this run is your turn again",
-	group_of(parse(raw("a", { activity = "done", waiting = "Now pick B?", waiting_status = "fresh" }))) == "turn")
+check("the writer's updated answer for this run counts again",
+	group_of(parse(raw("a", { activity = "done", waiting = "Now pick B?", waiting_kind = "act", waiting_status = "fresh" }))) == "act")
+check("an archived card keeps what it asks for its badge", select(3, board.group(parse(raw("h", { waiting = "Run it", waiting_kind = "act" })), prefs({ h = true }), SETTINGS, NOW)) == "act")
 for _, none in { "None.", "none", "无", "无。", "none，无待答问题。启用需你操作：推送", "none（无待决问题）", "None — the agent asked nothing", "无待决问题；实际验证需由你在测试环境操作", "Nothing." } do
 	check("“" .. none .. "” says none", attention_of(none) == nil)
 end
@@ -133,10 +147,10 @@ local order = {}
 for _, g in m.groups do
 	table.insert(order, g.id)
 end
-check("groups in order", table.concat(order, ",") == "need,turn,working,done,idle,exited,archived")
+check("groups in order", table.concat(order, ",") == "need,decide,act,working,done,idle,exited,archived")
 check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done == 2 and m.counts.idle == 1
 	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
-check("done sorted newest first", m.groups[4].cards[1].session.id == "done-new")
+check("done sorted newest first", m.groups[5].cards[1].session.id == "done-new")
 check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
 check("a crashed untracked file is marked for cleanup", #m.remove == 1 and m.remove[1] == "crashed")
 
@@ -164,7 +178,7 @@ check("a crash counts from its last heartbeat", r["crashed-old"] == true)
 check("an archived exit is deleted too", r["hidden-old"] == true)
 check("a running session is never deleted, however old", r.running == nil)
 local kept = board.build(exits, prefs(), KEEP7, NOW)
-check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[6].cards[1].session.id == "recent")
+check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[7].cards[1].session.id == "recent")
 check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
 check("with Keep exited off a crash still goes after the retention",
 	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
@@ -176,7 +190,7 @@ do
 	local kept_one = parse(raw("kept", { live = false, ended_ago = 60 }))
 	local m2 = board.build({ deleted, kept_one }, prefs(), SETTINGS, NOW)
 	check("an exited session whose omp file is gone gets no card and is removed, retention or not",
-		m2.counts.exited == 1 and m2.groups[6].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
+		m2.counts.exited == 1 and m2.groups[7].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
 	local hidden = parse(raw("hidden-gone", { live = false, ended_ago = 60 }))
 	hidden.missing = true
 	check("archived ones too", board.build({ hidden }, prefs({ ["hidden-gone"] = true }), SETTINGS, NOW).remove[1] == "hidden-gone")

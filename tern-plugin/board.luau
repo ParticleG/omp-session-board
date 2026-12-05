@@ -15,15 +15,18 @@ board.HEARTBEAT_STALE_S = 120
 -- An untracked session's file left by a crash is not shown and is cleaned up after this.
 board.UNTRACKED_GONE_S = 600
 
-export type GroupId = "need" | "turn" | "working" | "done" | "idle" | "exited" | "archived"
+export type GroupId = "need" | "decide" | "act" | "working" | "done" | "idle" | "exited" | "archived"
 
 -- "need" is Tern's own Need you: the agent blocks on the user (a question or
--- approval dialog, or a prompt Tern could not deliver). "turn" is the board's:
--- the agent's turn ended with nothing blocking, and a tracked session's
--- attention column says what its last reply left for the user.
+-- approval dialog, or a prompt Tern could not deliver). "decide" and "act" are
+-- the board's: the agent's turn ended with nothing blocking, and a tracked
+-- session's attention column says what its last reply left for the user,
+-- something to choose, answer or approve ("decide") or only a step the user
+-- takes themselves ("act"). The writer tells which.
 board.GROUPS = {
 	{ id = "need", label = "need you", title = "Need you", tone = "error", token = "error", open = true },
-	{ id = "turn", label = "your turn", title = "Your turn", tone = "warning", token = "warning", open = true },
+	{ id = "decide", label = "decide", title = "Decide", tone = "warning", token = "warning", open = true },
+	{ id = "act", label = "to do", title = "To do", tone = "info", token = "info", open = true },
 	{ id = "working", label = "working", title = "Working", tone = "accent", token = "accent", open = true },
 	{ id = "done", label = "done", title = "Done", tone = "success", token = "success", open = true },
 	{ id = "idle", label = "idle", title = "Idle", tone = "muted", token = "muted", open = false },
@@ -44,6 +47,8 @@ export type Column = {
 	text: string?,
 	items: { Item }?,
 	status: string,
+	-- The writer's reading of an attention column: "decide", "act" or "none"; nil when unclassified.
+	kind: string?,
 	updatedAt: string?,
 	error: string?,
 }
@@ -103,6 +108,8 @@ export type Card = {
 	exited: boolean,
 	-- Why the card is in "need you": the agent's question, or the attention column's value.
 	attention: string?,
+	-- What the attention column asks: "decide" or "act"; nil without one.
+	ask: string?,
 }
 
 export type Group = { id: GroupId, title: string, label: string, tone: string, token: string, cards: { Card } }
@@ -196,6 +203,9 @@ function board.parse(raw: any): Session?
 				height = math.clamp(num(c.height, 3), 1, 40),
 				attention = c.attention == true,
 				text = str(c.text),
+				kind = if c.attentionKind == "decide" or c.attentionKind == "act" or c.attentionKind == "none"
+					then c.attentionKind :: string
+					else nil,
 				items = items_of(c.items),
 				status = str(c.status) or "pending",
 				updatedAt = str(c.updatedAt),
@@ -275,40 +285,53 @@ local function says_none(text: string): boolean
 	return false
 end
 
--- The value of the first attention column when it says something other than
--- "none" for the latest run. A stale or failed column still holds an earlier
--- run's text, maybe a question the user has answered since, so it says nothing.
-function board.attention(s: Session): string?
+-- What the first attention column leaves for the user in the latest run, and
+-- whether to decide or act. A stale or failed column still holds an earlier
+-- run's text, maybe a question the user has answered since, so it says
+-- nothing. One the writer did not classify (older backends, raw and command
+-- columns) counts as a decision unless its text says "none".
+function board.attention(s: Session): (string?, string?)
 	for _, c in s.columns do
-		if c.attention and c.status == "fresh" and c.text and not says_none(c.text) then
-			return c.text
+		if c.attention and c.status == "fresh" and c.text then
+			if c.kind == "decide" or c.kind == "act" then
+				return c.text, c.kind
+			elseif c.kind == nil and not says_none(c.text) then
+				return c.text, "decide"
+			end
 		end
 	end
-	return nil
+	return nil, nil
 end
 
--- Which group a session's card belongs in, or nil when it is not shown, and
--- what the card says waits on the user. The agent's state decides first, as
--- Tern's Agents panel does; a turn that ended with something left for the
--- user (an attention column) goes to Your turn instead of Done or Idle.
-function board.group(s: Session, prefs: Prefs, settings: Settings, now: number): (GroupId?, string?)
+-- Which group a session's card belongs in, or nil when it is not shown; what
+-- the card says waits on the user; and whether that is to decide or act. The
+-- agent's state decides first, as Tern's Agents panel does; a turn that ended
+-- with something left for the user goes to Decide or To do instead of Done or Idle.
+function board.group(s: Session, prefs: Prefs, settings: Settings, now: number): (GroupId?, string?, string?)
 	local exited = board.exited(s, now)
 	if exited and not s.tracking then
-		return nil, nil
+		return nil, nil, nil
 	end
-	local attention = if s.activity == "waiting" then s.question or "Waiting for you" elseif s.tracking then board.attention(s) else nil
+	local attention: string?, ask: string? = nil, nil
+	if s.activity == "waiting" then
+		attention = s.question or "Waiting for you"
+	elseif s.tracking then
+		attention, ask = board.attention(s)
+	end
 	if prefs.archived[s.id] then
-		return "archived", attention
+		return "archived", attention, ask
 	end
 	if exited then
-		return if settings.keep_exited then "exited" else nil, attention
+		return if settings.keep_exited then "exited" else nil, attention, ask
 	end
 	if s.activity == "waiting" then
-		return "need", attention
+		return "need", attention, nil
 	elseif s.activity == "working" then
-		return "working", attention
-	elseif attention then
-		return "turn", attention
+		return "working", attention, ask
+	elseif ask == "act" then
+		return "act", attention, ask
+	elseif ask then
+		return "decide", attention, ask
 	end
 	if s.activity == "done" and prefs.seen[s.id] ~= s.since and (s.since_s == nil or now - s.since_s < settings.idle_after_s) then
 		return "done", nil
@@ -335,7 +358,7 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 	local remove: { string } = {}
 	local total = 0
 	for _, s in sessions do
-		local id, attention = board.group(s, prefs, settings, now)
+		local id, attention, ask = board.group(s, prefs, settings, now)
 		local exited = board.exited(s, now)
 		-- When it exited: the clean exit's time, else the last heartbeat of a crashed process.
 		local gone = s.ended or s.heartbeat
@@ -345,7 +368,7 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		if s.tracking and exited and (s.missing or expired) then
 			table.insert(remove, s.id)
 		elseif id then
-			local card: Card = { session = s, group = id :: GroupId, exited = exited, attention = attention }
+			local card: Card = { session = s, group = id :: GroupId, exited = exited, attention = attention, ask = ask }
 			table.insert(by[id], card)
 			counts[id] += 1
 			total += 1

@@ -15,6 +15,14 @@ export type ColumnStatus = "pending" | "fresh" | "stale" | "failed";
 /** What the agent is doing, from omp's own events (no model involved). */
 export type ActivityState = "idle" | "working" | "waiting" | "done";
 
+/**
+ * What an attention column says waits on the human, as the writer reads it:
+ * something to choose, answer or approve (`decide`), only a step the human
+ * takes themselves (`act`), or nothing (`none`).
+ */
+export const ATTENTION_KINDS = ["decide", "act", "none"] as const;
+export type AttentionKind = (typeof ATTENTION_KINDS)[number];
+
 export interface Activity {
 	state: ActivityState;
 	since: string;
@@ -41,6 +49,8 @@ export interface ColumnState {
 	attention: boolean;
 	/** `items` for list sources shown raw; `text` otherwise. */
 	text: string | null;
+	/** The writer's reading of an attention prompt column; null when unclassified. */
+	attentionKind: AttentionKind | null;
 	items: ColumnItem[] | null;
 	updatedAt: string | null;
 	/** Last `turn` this column was written or confirmed for. */
@@ -179,6 +189,7 @@ export function applyPreset(state: SessionState, preset: Preset): void {
 			height: def.height,
 			attention: def.attention,
 			text: same ? prev.text : null,
+			attentionKind: same ? (prev.attentionKind ?? null) : null,
 			items: same ? prev.items : null,
 			updatedAt: same ? prev.updatedAt : null,
 			coversTurn: same ? prev.coversTurn : 0,
@@ -252,15 +263,24 @@ export function markTurn(state: SessionState): void {
 	refreshStatuses(state);
 }
 
+/** One writer reply value: the column's text, and for an attention column what it asks. */
+export interface ColumnValue {
+	text: string;
+	kind: AttentionKind | null;
+}
+
 /** Writer reply values by column id; `null` means "unchanged". */
-export type ColumnValues = Record<string, string | null>;
+export type ColumnValues = Record<string, ColumnValue | null>;
 
 /** Applies a successful writer reply covering `coveredTurn` to the prompt columns. */
 export function applyColumns(state: SessionState, values: ColumnValues, coveredTurn: number, now: string): void {
 	for (const col of state.columns) {
 		if (col.method !== "prompt" || !(col.id in values)) continue;
 		const value = values[col.id];
-		if (value !== null && value !== undefined) col.text = value;
+		if (value) {
+			col.text = value.text;
+			col.attentionKind = col.attention ? value.kind : null;
+		}
 		col.updatedAt = now;
 		col.error = null;
 		col.coversTurn = Math.max(col.coversTurn, coveredTurn);

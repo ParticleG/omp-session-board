@@ -197,6 +197,28 @@ describe("presence", () => {
 });
 
 describe("tracking", () => {
+	test("the writer's kind for the attention column is kept until it writes the column again", async () => {
+		const h = harness(repo());
+		await h.tracker.start();
+		h.replies.push(
+			JSON.stringify({ goal: { kind: "decide", text: "g" }, inProgress: "idle", waitingOnMe: { kind: "act", text: "Run `make deploy`." }, next: "n" }),
+		);
+		await h.tracker.enable(null);
+		let state = await h.read();
+		expect(col(state, "waitingOnMe")).toMatchObject({ text: "Run `make deploy`.", attentionKind: "act", status: "fresh" });
+		expect(col(state, "goal").attentionKind).toBeNull();
+		expect(schemaErrors(state)).toEqual([]);
+
+		h.replies.push(EMPTY);
+		await h.tracker.onRunEnd();
+		state = await h.read();
+		expect(col(state, "waitingOnMe")).toMatchObject({ attentionKind: "act", status: "fresh" });
+
+		h.replies.push(JSON.stringify({ waitingOnMe: { kind: "none", text: "none" } }));
+		await h.tracker.onRunEnd();
+		expect(col(await h.read(), "waitingOnMe")).toMatchObject({ text: "none", attentionKind: "none" });
+	});
+
 	test("raw columns hold the user's words and git work; prompt columns follow each run", async () => {
 		const dir = repo();
 		const h = harness(dir);

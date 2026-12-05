@@ -65,10 +65,13 @@ A tracked session adds:
 
 ### Columns
 
-Each column is `{id, label, icon, method, source, height, attention, text, items, updatedAt, coversTurn, status,
-error}`. `method` and `source` come from the preset (see [Configuration](#configuration)); `items` holds list
-sources shown raw (`{text, detail, icon, at}`, newest first), `text` everything else. A prompt column's `text` is
-CommonMark (paragraphs, `-` lists, bold, code; no headings); a command column's is plain output.
+Each column is `{id, label, icon, method, source, height, attention, text, attentionKind, items, updatedAt,
+coversTurn, status, error}`. `method` and `source` come from the preset (see [Configuration](#configuration));
+`items` holds list sources shown raw (`{text, detail, icon, at}`, newest first), `text` everything else. A prompt
+column's `text` is CommonMark (paragraphs, `-` lists, bold, code; no headings); a command column's is plain output.
+`attentionKind` is the writer's reading of an attention prompt column: `decide` (something to choose, answer or
+approve), `act` (only a step the user takes themselves) or `none`; `null` when unclassified (other columns, or a
+file from an older backend, which lacks the field).
 
 | `status` | When |
 | --- | --- |
@@ -112,7 +115,7 @@ A column definition is `{id, label, icon, method, source, command, prompt, heigh
 | `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
 | `height` | Lines a frontend shows before the column scrolls. |
 | `limit` | Most recent items (or transcript lines) a raw or command source keeps. |
-| `attention` | A value other than "none" is what waits on the user; when the agent's turn has ended with nothing blocking and the column is `fresh`, the board shows the session in Your turn with that text. A `stale` or `failed` column still holds an earlier run's text and counts for nothing. |
+| `attention` | What the column names for the user once the agent's turn has ended with nothing blocking, while it is `fresh`, puts the session in Decide or To do by its `attentionKind` (unclassified text other than "none" counts as Decide). A `stale` or `failed` column still holds an earlier run's text and counts for nothing. |
 
 ## models.json
 

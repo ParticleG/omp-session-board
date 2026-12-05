@@ -459,6 +459,7 @@ export class Tracker {
 				label: c.label,
 				prompt: def?.prompt ?? "",
 				current: c.text,
+				attention: c.attention,
 				source: source ? { name: source, text: readSource(source, input, def?.limit ?? PROMPT_SOURCE_LIMIT).text } : null,
 			};
 		});

@@ -2,7 +2,8 @@
 // come from the active preset, so every update lists them with their
 // instructions; the system prompt only fixes the reply format.
 
-import type { ColumnValues } from "./contract";
+import { ATTENTION_KINDS, type AttentionKind, type ColumnValues } from "./contract";
+import { isRecord } from "./guards";
 import type { Delta } from "./delta";
 
 export const COLUMN_MAX_CHARS = 1200;
@@ -11,7 +12,7 @@ export const WRITER_SYSTEM_PROMPT = `You maintain a status card for one coding-a
 
 Each update lists the card's columns with what each must contain and its current value, facts recorded without a model (the human's own messages, git work, and other sources a column names), and the transcript lines added since your last update. Earlier updates are in your conversation history; rely on them for anything older.
 
-Reply with exactly one JSON object and nothing else. Its keys are the column ids of the update; each value is a string, or null when that column is unchanged since your previous update.
+Reply with exactly one JSON object and nothing else. Its keys are the column ids of the update; each value is a string, an object where the update asks for one, or null when that column is unchanged since your previous update.
 
 Rules:
 - State only what the transcript or the recorded facts support; never invent progress.
@@ -23,9 +24,15 @@ export interface PromptColumn {
 	label: string;
 	prompt: string;
 	current: string | null;
+	/** The board groups the session by what this column leaves for the human: its value is `{kind, text}`. */
+	attention: boolean;
 	/** The column's own source when it is not the transcript: its name and text. */
 	source: { name: string; text: string } | null;
 }
+
+/** How an attention column's value is written; its kind picks the board group, Decide or To do. */
+const ATTENTION_REPLY =
+	'Value: {"kind": "decide" | "act" | "none", "text": "..."}. kind is "decide" when the human must choose, answer or approve something; "act" when the human only has to do something themselves (a manual step, a check, passing a message on); "none" when nothing waits on the human (text "none"). Anything to decide makes it "decide".';
 
 export interface UpdateInput {
 	title: string;
@@ -47,6 +54,7 @@ export function buildUpdatePrompt(input: UpdateInput): string {
 	const columns = input.columns
 		.map(c => {
 			const lines = [`### ${c.id} (${c.label})`, `Contains: ${c.prompt || c.label}`, `Now: ${c.current ?? "(empty)"}`];
+			if (c.attention) lines.push(ATTENTION_REPLY);
 			if (c.source) lines.push(`Source "${c.source.name}":\n${c.source.text.trim() || "(empty)"}`);
 			return lines.join("\n");
 		})
@@ -82,16 +90,22 @@ export function parseWriterReply(reply: string, ids: readonly string[]): ParseRe
 	} catch (error) {
 		return { ok: false, error: `reply is not valid JSON: ${error instanceof Error ? error.message : String(error)}` };
 	}
-	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
-		return { ok: false, error: "reply JSON is not an object" };
-	}
+	if (!isRecord(parsed)) return { ok: false, error: "reply JSON is not an object" };
 	const values: ColumnValues = {};
 	for (const id of ids) {
-		const value: unknown = id in parsed ? Reflect.get(parsed, id) : null;
+		const value = parsed[id];
 		values[id] = null;
 		if (value === null || value === undefined) continue;
-		if (typeof value !== "string") return { ok: false, error: `field ${id} is not a string or null` };
-		if (value.trim() !== "") values[id] = clipColumn(value);
+		// A string is a column's text; an attention column's object adds what it asks.
+		let text: string;
+		let kind: AttentionKind | null = null;
+		if (typeof value === "string") text = value;
+		else if (isRecord(value) && (typeof value.text === "string" || value.text == null)) {
+			text = typeof value.text === "string" ? value.text : "";
+			kind = ATTENTION_KINDS.find(k => k === value.kind) ?? null;
+		} else return { ok: false, error: `field ${id} is not a string, a {kind, text} object or null` };
+		if (text.trim() !== "") values[id] = { text: clipColumn(text), kind };
+		else if (kind === "none") values[id] = { text: "none", kind };
 	}
 	return { ok: true, values };
 }

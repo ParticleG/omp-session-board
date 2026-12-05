@@ -43,11 +43,13 @@ entries jump to their group (opening it). At the right, the writer model (a menu
 the settings button. A narrow board drops the legend's words and the version.
 
 **Groups**, in order: **Need you** (Tern's own: the agent blocks on you, in omp a question, an approval, a plan
-review or another dialog), **Your turn** (the board's: the turn ended with nothing blocking, and a tracked
-session's attention column, "Waiting on me", names what the last reply left for you: a choice, a manual step),
-**Working**, **Done** (a finished run you have not looked at yet), **Idle**, **Exited**, **Archived**. The first
-four start open. Need you, Working, Done and Idle follow the agent's state as Tern reports it, so together with
-Your turn they count as Tern's Agents panel does; cards move between groups as the state changes.
+review or another dialog), **Decide** and **To do** (the board's: the turn ended with nothing blocking, and a
+tracked session's attention column, "Waiting on me", names what the last reply left for you; the writer model
+tells whether you have something to choose, answer or approve, or only a step to take yourself, and anything to
+decide makes it Decide), **Working**, **Done** (a finished run you have not looked at yet), **Idle**, **Exited**,
+**Archived**. The first five start open. Need you, Working, Done and Idle follow the agent's state as Tern reports
+it, so together with Decide and To do they count as Tern's Agents panel does; cards move between groups as the
+state changes.
 
 Agent states exist only in Tern windows (`cx.agents:list()`), so the plugin's window half on this machine writes
 them to `agents.json` in the plugin's data folder (each agent's last reply kept as one line). An idle agent with

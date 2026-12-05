@@ -269,6 +269,7 @@ local function export()
 				tracking = s.tracking,
 				activity = s.activity,
 				attention = c.attention or tern.json.null,
+				ask = c.ask or tern.json.null,
 				turn = s.turn,
 				columns = cols,
 			})

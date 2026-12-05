@@ -153,8 +153,8 @@ do
 	local omp_of: board.OmpOf = { [6] = "omp-f", [7] = false }
 	check("ids settle once every pane is known", board.resolved(rows, omp_of))
 	local model = board.build(board.with_agents({}, rows, omp_of, T, true), p, settings, T)
-	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[7].cards[1].session.id == "omp-f")
-	check("another agent keeps its pane id", model.groups[3].cards[1].session.id == "pane:7")
+	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[8].cards[1].session.id == "omp-f")
+	check("another agent keeps its pane id", model.groups[4].cards[1].session.id == "pane:7")
 end
 
 do
@@ -167,7 +167,7 @@ do
 	check("the daemon fallback never prunes", not board.can_prune(nil, omp_of))
 	local p: board.Prefs = { archived = { ["pane:9"] = true }, seen = {} }
 	local model = board.build(board.with_agents({}, window_rows, omp_of, T, true), p, { keep_exited = true, idle_after_s = 1800 }, T)
-	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[7].cards[1].session.id == "pane:9")
+	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[8].cards[1].session.id == "pane:9")
 end
 
 if failures > 0 then

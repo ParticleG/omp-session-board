@@ -161,6 +161,7 @@
 				"height": { "type": "integer", "minimum": 1 },
 				"attention": { "type": "boolean" },
 				"text": { "type": ["string", "null"] },
+				"attentionKind": { "enum": ["decide", "act", "none", null] },
 				"items": {
 					"oneOf": [
 						{ "type": "null" },

@@ -37,7 +37,7 @@ export interface ColumnDef {
 	height: number;
 	/** Most recent items (or transcript lines) the source keeps. */
 	limit: number;
-	/** A value other than "none" puts the session in the "need you" group. */
+	/** What this column leaves for the human once a turn ends puts the session in Decide or To do. */
 	attention: boolean;
 }
 
@@ -91,7 +91,7 @@ export const PROMPT_TEMPLATES: PromptTemplate[] = [
 		id: "waiting_on_me",
 		label: "Waiting on me",
 		prompt:
-			'Decisions or inputs the agent needs from the human, quoting its open question when it asked one; "none" when nothing is pending.',
+			'Decisions, answers or steps the agent left to the human, quoting its open question when it asked one; "none" when nothing is pending.',
 	},
 	{ id: "next", label: "Next", prompt: "What the agent intends to do next." },
 	{

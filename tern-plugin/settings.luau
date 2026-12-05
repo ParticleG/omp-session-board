@@ -195,7 +195,7 @@ local function column_rows(cfg: config.Config, i: number, col: config.Column, n:
 	table.insert(rows, {
 		id = prefix .. "attention",
 		label = "Marks what waits on you",
-		hint = "When this column says anything but “none” after a turn ends, the session moves to Your turn (Need you stays Tern's: a dialog waits on you).",
+		hint = "After a turn ends, what this column names for you moves the session to Decide (a choice, answer or approval) or To do (a step only you can take); a prompt column's writer tells which, any other column counts as Decide. Need you stays Tern's: a dialog waits on you.",
 		control = { k = "switch", on = col.attention },
 	})
 	if i > 1 then
