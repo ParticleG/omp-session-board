@@ -3,15 +3,7 @@
 One panel for every omp session you run in parallel, grouped by who needs you, with a status card for the ones
 you track.
 
-```text
-Agents 6                                   ✦ @smol · deepseek-flash ⌄   v0.2.0  ⚙
-████████▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇▇░░░░░░░░░░░░
-● 1 need you  ● 2 working  ● 2 done  ● 1 idle
-⌄ Need you 1
-  [π] API: Migrate billing                                 3m ago   → ⊘ ■ ⌄
-      Question  Pick schema A or B?                    ~/work/api
-⌄ Working 2 …
-```
+![The board: groups by who needs you, a tracked card opened to its columns, a jump to Exited, the writer model menu and the settings pages](docs/media/board.gif)
 
 The project has two halves that only share a [data contract](docs/contract.md):
 
@@ -26,15 +18,21 @@ Another frontend (a web page) or backend (another agent) only has to read or wri
 
 ## Install
 
-Requires omp and Tern 0.9 or newer, on the machine that runs the sessions.
+Requires omp and Tern 0.9 or newer, on the machine that runs the sessions. Install both halves from GitHub:
 
 ```sh
-omp plugin link ./omp-extension
-tern plugin link ./tern-plugin
+omp plugin install github:ParticleG/omp-session-board
+tern plugin install github.com/ParticleG/omp-session-board/tern-plugin
 ```
 
 Restart omp sessions to load the extension. Open the board with **Session Board** in the palette
-(`Ctrl+Alt+Shift+B` where the plugin is installed); a remote client opens it from the palette's block list.
+(`Ctrl+Alt+Shift+B` where the plugin is installed); a remote client opens it from the palette's block list and
+needs nothing installed.
+
+To update, run both again, the Tern one with `--force` (`omp plugin upgrade omp-session-board` also works). Both
+follow the `main` branch, so the halves stay at the same version. To pin a release, add its tag to the omp source
+(`github:ParticleG/omp-session-board#v0.2.0`); Tern installs only the default branch, so for Tern clone the tag and
+install its folder (`tern plugin install ./omp-session-board/tern-plugin`).
 
 ## The board
 
@@ -122,13 +120,34 @@ level configured for that role.
 
 ## Development
 
+Link the halves from a checkout instead of installing them (remove installed copies first:
+`omp plugin uninstall omp-session-board`, `tern plugin remove session-board`):
+
+```sh
+omp plugin link ./omp-extension
+tern plugin link ./tern-plugin
+```
+
+Checks:
+
 ```sh
 cd omp-extension && bun install && bun test && bunx tsc --noEmit
 cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       board.luau config.luau view.luau settings.luau host.luau window.luau tests/*.test.luau \
-  && luau tests/board.test.luau && luau tests/config.test.luau
+       agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau tests/*.test.luau \
+  && for t in tests/*.test.luau; do luau "$t"; done
 ```
 
 The board block writes what it renders to `<tern state>/plugin-data/session-board/rendered.json`, so scripts can
 compare the board with the state files.
+
+## Releasing
+
+1. Set the new version in `tern-plugin/plugin.toml`, `package.json` and `omp-extension/package.json` (a test checks
+   they agree; the board shows the plugin's).
+2. Run the checks, commit and push to `main`: both installs take `main`.
+3. Tag and publish: `git tag vX.Y.Z && git push origin vX.Y.Z`, then `gh release create vX.Y.Z --notes-file NOTES.md`.
+
+## License
+
+[MIT](LICENSE)

@@ -12,6 +12,15 @@ local config = require("./config")
 local settings = require("./settings")
 local view = require("./view")
 
+-- One version for the head and settings: the manifest's (relative paths resolve in the plugin dir).
+do
+	local ok, manifest = pcall(tern.fs.read, "plugin.toml", 64 * 1024)
+	local version = if ok then string.match(manifest, '\nversion%s*=%s*"([^"]+)"') else nil
+	if version then
+		board.VERSION = version
+	end
+end
+
 local TICK_MS = 2000
 local MAX_STATE_BYTES = 4 * 1024 * 1024
 local MAX_CONFIG_BYTES = 1024 * 1024

@@ -9,7 +9,8 @@ local board = {}
 
 board.SCHEMA = "omp-session-board/session@2"
 board.CONFIG_SCHEMA = "omp-session-board/config@1"
-board.VERSION = "0.2.0"
+-- The plugin's version, as its plugin.toml says; host.luau sets it at load.
+board.VERSION = "?"
 -- A live backend refreshes heartbeatAt every 30 s; past this it died without exiting.
 board.HEARTBEAT_STALE_S = 120
 -- An untracked session's file left by a crash is not shown and is cleaned up after this.
