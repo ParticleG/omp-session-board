@@ -34,8 +34,8 @@ follow the `main` branch, so the halves stay at the same version. To pin a relea
 Tern installs only the default branch, so for Tern clone the tag and install its folder:
 
 ```sh
-omp plugin install github:ParticleG/omp-session-board#v0.2.1
-git clone --depth 1 --branch v0.2.1 https://github.com/ParticleG/omp-session-board
+omp plugin install github:ParticleG/omp-session-board#v0.3.0
+git clone --depth 1 --branch v0.3.0 https://github.com/ParticleG/omp-session-board
 tern plugin install --force ./omp-session-board/tern-plugin
 ```
 
