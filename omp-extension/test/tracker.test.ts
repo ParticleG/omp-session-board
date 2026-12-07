@@ -320,12 +320,12 @@ describe("tracking", () => {
 		h.replies.push('{"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}');
 		await h.tracker.enable(null);
 		await h.read();
-		h.replies.push(new Error("rate limited"), "not json", new Error("rate limited again"));
+		h.replies.push("not json", new Error("rate limited"));
 		h.branch.push(user("next step"));
 		await h.tracker.onRunEnd();
 		let state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
-		expect(state.writer).toMatchObject({ state: "failed", lastError: "rate limited again", coveredTurn: 0 });
+		expect(state.writer).toMatchObject({ state: "failed", lastError: "rate limited", coveredTurn: 0 });
 		for (const c of state.columns.filter(c => c.method === "prompt")) expect(c).toMatchObject({ status: "failed", coversTurn: 0 });
 		expect(col(state, "decided").status).toBe("fresh");
 		expect(col(state, "goal").text).toBe("G");
@@ -430,7 +430,7 @@ describe("writer failures", () => {
 	test("a failed update leaves nothing in the writer's conversation", async () => {
 		const h = await started();
 		const before = [...h.history];
-		h.replies.push(new Error("503 busy"), "not json", new Error("503 busy"));
+		h.replies.push("not json", new Error("503 busy"));
 		await h.tracker.onRunEnd();
 		await h.read();
 		expect(h.history).toEqual(before);
@@ -458,10 +458,13 @@ describe("writer failures", () => {
 	test("a failed update retries by itself, waiting longer each time, until the retries run out", async () => {
 		const h = await started();
 		h.config.writerRetries = 2;
-		const fail = () => h.replies.push(new Error("503 busy"), new Error("503 busy"), new Error("503 busy"));
+		const fail = () => h.replies.push(new Error("503 busy"));
 		fail();
+		const before = h.prompts.length;
 		await h.tracker.onRunEnd();
 		let state = await h.read();
+		// omp already retried within the request: the update does not try again within seconds.
+		expect(h.prompts.length).toBe(before + 1);
 		const first = Date.parse(state.writer.retryAt ?? "");
 		expect(state.writer).toMatchObject({ state: "failed", retries: 1 });
 		expect(first - Date.parse(state.writer.lastRunAt ?? "")).toBe(5 * 60_000);

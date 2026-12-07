@@ -87,7 +87,7 @@ export interface TrackerDeps {
 	 * undefined once omp has switched to another session.
 	 */
 	sessionFile?: () => string | null | undefined;
-	/** Waits before the 2nd, 3rd, … attempt of one writer update. */
+	/** Waits before the 2nd, 3rd, … attempt of one writer update: after an unparsable reply, or a refused request. */
 	retryDelaysMs?: readonly number[];
 	delta?: DeltaOptions;
 }
@@ -562,7 +562,6 @@ export class Tracker {
 			return { delta, prompt };
 		};
 		let { delta, prompt } = compose();
-		let base = prompt;
 		let checkpoint: { at: string | null } | null = null;
 		let restarted = false;
 		let lastError = "no attempt";
@@ -596,21 +595,18 @@ export class Tracker {
 				lastError = message(error);
 				await this.#undo(checkpoint);
 				checkpoint = null;
-				prompt = base;
-				if (!restarted && REJECTED_REQUEST.test(lastError)) {
-					// The provider refused the request itself (too large, a history it cannot
-					// read): the writer starts a new conversation. The columns keep their
-					// values, which every update sends along.
-					restarted = true;
-					await removeWriter(this.#deps.paths, this.#meta.sessionId);
-					state.writer.lastDelta = null;
-					({ delta, prompt } = compose());
-					base = prompt;
-					this.#deps.log(`writer request refused; starting its conversation over: ${lastError}`);
-				} else if (/retry-after-ms=/.test(lastError)) {
-					// The provider named a later time: retrying within seconds cannot succeed.
-					break;
-				}
+				// omp already retried the request and moved to the fallback model; trying
+				// again within seconds would repeat all of that. The board's own retry
+				// (config `writerRetries`) takes it from here.
+				if (restarted || !REJECTED_REQUEST.test(lastError)) break;
+				// The provider refused the request itself (too large, a history it cannot
+				// read): the writer starts a new conversation. The columns keep their
+				// values, which every update sends along.
+				restarted = true;
+				await removeWriter(this.#deps.paths, this.#meta.sessionId);
+				state.writer.lastDelta = null;
+				({ delta, prompt } = compose());
+				this.#deps.log(`writer request refused; starting its conversation over: ${lastError}`);
 			}
 		}
 		await this.#undo(checkpoint);
