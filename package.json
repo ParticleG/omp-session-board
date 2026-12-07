@@ -1,6 +1,6 @@
 {
 	"name": "omp-session-board",
-	"version": "0.3.0",
+	"version": "0.3.1",
 	"description": "omp extension of the session board: every session's state, and model-written status columns for the tracked ones",
 	"license": "MIT",
 	"repository": "github:ParticleG/omp-session-board",
