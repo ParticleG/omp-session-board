@@ -166,7 +166,7 @@ local function status_of(c: board.Card): { text: string, tone: string }
 		return STATUS.working
 	elseif c.ask == "act" then
 		-- The turn ended, and the attention column names a step only you can take.
-		return { text = "To do", tone = "pending" }
+		return { text = "To do", tone = "info" }
 	elseif c.attention then
 		-- The turn ended, and the attention column says what you have to decide.
 		return { text = "Decide", tone = "warning" }
@@ -309,7 +309,7 @@ local function column(c: board.Card, col: board.Column, info: HeadInfo, card_id:
 end
 
 local function writer_line(s: board.Session): Node
-	local tone = if s.writer_state == "failed" then "error" elseif s.writer_state == "running" then "info" else "muted"
+	local tone = if s.writer_state == "failed" then "error" elseif s.writer_state == "running" then "accent" else "muted"
 	local spans = {
 		ui.span(s.preset or "preset", "muted"),
 		ui.span("  ·  turn ", "dim"),

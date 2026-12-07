@@ -1,0 +1,12 @@
+/* To do is the board's only info-toned state. Many themes draw info in the
+   same blue as accent, which Working uses, so the board pins info to the
+   terminal palette's magenta: every theme keeps it apart from red, yellow,
+   green and blue. The avatar status dot draws info in --accent by default. */
+.sf-main[data-surface='plugin.session-board.board'] {
+	--sf-info: var(--ansi5);
+	--sf-c-info: var(--ansi5);
+
+	.av-dot[data-tone='info'] {
+		background: var(--sf-info);
+	}
+}

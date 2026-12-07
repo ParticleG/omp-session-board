@@ -6,6 +6,7 @@ description = "Every omp session in one panel, grouped by who needs you; tracked
 icon = "layout"
 host = "host.luau"
 window = "window.luau"
+styles = ["board.css"]
 
 [[blocks]]
 id = "board"
