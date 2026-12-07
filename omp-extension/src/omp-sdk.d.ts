@@ -4,9 +4,16 @@ declare module "@oh-my-pi/pi-coding-agent" {
 	interface HelperSession {
 		prompt(text: string, options?: { expandPromptTemplates?: boolean }): Promise<boolean>;
 		waitForIdle(): Promise<void>;
-		getLastAssistantMessage(): { stopReason?: string; errorMessage?: string } | undefined;
+		getLastAssistantMessage(): { stopReason?: string; errorMessage?: string; provider?: string; model?: string } | undefined;
 		getLastAssistantText(): string | undefined;
 		dispose(): Promise<void>;
+	}
+	interface HelperSessionManager {
+		getLeafId(): string | null;
+		getBranch(): { id: string }[];
+		/** Moves the active branch past the entry, durably (omp's turn recovery uses it). */
+		discardEntryDurably(entryId: string): Promise<void>;
+		flush(): Promise<void>;
 	}
 	export function createAgentSession(options: Record<string, unknown>): Promise<{ session: HelperSession }>;
 	export const SessionManager: {
@@ -15,7 +22,7 @@ declare module "@oh-my-pi/pi-coding-agent" {
 			sessionDir?: string,
 			storage?: unknown,
 			options?: { initialCwd?: string; suppressBreadcrumb?: boolean },
-		): Promise<unknown>;
+		): Promise<HelperSessionManager>;
 	};
 	export const Settings: { isolated(overrides?: Record<string, unknown>): unknown };
 	export class AgentRegistry {}

@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { CONFIG_SCHEMA, defaultConfig, parseConfig } from "../src/config";
+import { CONFIG_SCHEMA, defaultConfig, parseConfig, retryWaitMs } from "../src/config";
 import { askQuestion } from "../src/index";
 import { selectorLevel, splitThinking } from "../src/omp-runner";
 import { buildUpdatePrompt, COLUMN_MAX_CHARS, parseWriterReply } from "../src/summary";
@@ -68,6 +68,22 @@ test("only attention columns are asked for an object", () => {
 	const [goal, waiting] = prompt.split("### waitingOnMe");
 	expect(goal).not.toContain('"kind"');
 	expect(waiting).toContain('{"kind": "decide" | "act" | "none", "text": "..."}');
+});
+
+test("retry waits: the configured minutes, doubled up to an hour, or the time the provider names", () => {
+	const c = defaultConfig();
+	expect([1, 2, 3, 4, 5, 6].map(n => retryWaitMs(c, n, "503 busy") / 60_000)).toEqual([5, 10, 20, 40, 60, 60]);
+	expect(retryWaitMs({ ...c, writerRetryExponential: false }, 4, null)).toBe(5 * 60_000);
+	expect(retryWaitMs({ ...c, writerRetryMinutes: 90 }, 3, null)).toBe(90 * 60_000);
+	expect(retryWaitMs(c, 1, "503 quota exceeded retry-after-ms=1390000")).toBe(1_390_000);
+	expect(retryWaitMs(c, 1, "429 retry-after-ms=200")).toBe(60_000);
+});
+
+test("writer settings are kept within their ranges", () => {
+	const c = parseConfig({ schema: CONFIG_SCHEMA, writerHistoryTokens: 100, writerRetries: 99, writerRetryMinutes: 0, writerFallbackModel: " @tiny " });
+	expect(c).toMatchObject({ writerHistoryTokens: 8_000, writerRetries: 20, writerRetryMinutes: 1, writerFallbackModel: "@tiny" });
+	expect(parseConfig({ schema: CONFIG_SCHEMA, writerHistoryTokens: 0 }).writerHistoryTokens).toBe(0);
+	expect(defaultConfig()).toMatchObject({ writerFallbackModel: "", writerHistoryTokens: 64_000, writerRetries: 4, writerRetryMinutes: 5, writerRetryExponential: true });
 });
 
 test("splitThinking separates a thinking suffix from a model or role selector", () => {

@@ -132,7 +132,13 @@ do
 	local m: agents.Memory = {}
 	agents.observe(m, { raw(11, "idle") }, T)
 	local omp_of: board.OmpOf = { [11] = "omp-h" }
-	check("a window's Tern state wins over the state file", board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1].activity == "idle")
+	local seen = board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1]
+	check("a window's Tern state wins over the state file", seen.activity == "idle")
+	check("done turning idle when you look keeps the turn's end time", seen.since == iso and seen.since_s == T - 60)
+	agents.observe(m, { raw(11, "working") }, T + 5)
+	local again = board.with_agents({ s }, agents.rows(m), omp_of, T + 5, true)[1]
+	check("a new run starts the time over", again.activity == "working" and again.since_s == T + 5)
+	agents.observe(m, { raw(11, "idle") }, T + 6)
 	check("the daemon fallback keeps the state file's", board.with_agents({ s }, agents.rows(m), omp_of, T, false)[1].activity == "done")
 	check("the state file itself is left as it was", s.activity == "done")
 	agents.observe(m, { raw(11, "idle", { alert = true }) }, T)

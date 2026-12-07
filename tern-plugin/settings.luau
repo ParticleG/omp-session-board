@@ -22,7 +22,9 @@ function settings.new(): State
 	return { page = "general", focus = nil, editing = nil, query = "" }
 end
 
-local TEXT_ROWS: { [string]: boolean } = { modelCustom = true, presetName = true }
+local TEXT_ROWS: { [string]: boolean } = { modelCustom = true, fallbackCustom = true, presetName = true }
+-- A text row that edits another row's value.
+local TEXT_TARGET: { [string]: string } = { modelCustom = "model", fallbackCustom = "fallback" }
 
 local function is_text_row(row: string): boolean
 	return TEXT_ROWS[row] == true or string.match(row, "^c:%d+:(%a+)$") == "label"
@@ -34,6 +36,8 @@ end
 function settings.current(cfg: config.Config, row: string): string
 	if row == "modelCustom" then
 		return cfg.writerModel
+	elseif row == "fallbackCustom" then
+		return cfg.writerFallbackModel
 	elseif row == "presetName" then
 		local p = config.active(cfg)
 		return if p then p.name else ""
@@ -52,7 +56,7 @@ local function choice(value: string, options: { any }, style: string?): { [strin
 	return { k = "choice", value = value, options = options, style = style or "menu" }
 end
 
-local function model_options(cfg: config.Config, models: Models): { any }
+local function model_options(current: string, models: Models): { any }
 	local opts: { any } = {}
 	local seen: { [string]: boolean } = {}
 	for _, r in models.roles do
@@ -65,8 +69,8 @@ local function model_options(cfg: config.Config, models: Models): { any }
 			seen[m] = true
 		end
 	end
-	if not seen[cfg.writerModel] then
-		table.insert(opts, 1, { value = cfg.writerModel, label = cfg.writerModel, detail = "current" })
+	if current ~= "" and not seen[current] then
+		table.insert(opts, 1, { value = current, label = current, detail = "current" })
 	end
 	return opts
 end
@@ -123,13 +127,70 @@ local function general(cfg: config.Config, models: Models): { any }
 					hint = "Writes the prompt columns of every tracked session that has no model of its own (/board model).",
 					changed = cfg.writerModel ~= "@smol",
 					defaultLabel = "@smol",
-					control = choice(cfg.writerModel, model_options(cfg, models)),
+					control = choice(cfg.writerModel, model_options(cfg.writerModel, models)),
 				},
 				{
 					id = "modelCustom",
 					label = "Selector",
 					hint = "Any omp model selector or role, with an optional thinking level: @smol:high, provider/model.",
 					control = { k = "text", value = cfg.writerModel, mono = true },
+				},
+				{
+					id = "fallback",
+					label = "Fallback model",
+					hint = "omp moves the writer to this model when the writer model fails a request (an exhausted quota, an outage), and back once it recovers.",
+					changed = cfg.writerFallbackModel ~= "",
+					defaultLabel = "None",
+					control = choice(if cfg.writerFallbackModel == "" then "none" else cfg.writerFallbackModel, (function()
+						local opts = model_options(cfg.writerFallbackModel, models)
+						table.insert(opts, 1, { value = "none", label = "None", detail = "Fail and retry later" })
+						return opts
+					end)()),
+				},
+				{
+					id = "fallbackCustom",
+					label = "Fallback selector",
+					hint = "Any omp model selector or role for the fallback; empty for none.",
+					control = { k = "text", value = cfg.writerFallbackModel, mono = true },
+				},
+				{
+					id = "historyK",
+					label = "History limit",
+					hint = "The writer keeps this much of its own conversation before omp compacts it; every update sends it again. 0 leaves omp's default, close to the model's whole window.",
+					changed = cfg.writerHistoryTokens ~= config.HISTORY_TOKENS,
+					defaultLabel = "64K tokens",
+					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 1000, step = 8, unit = "K tokens" },
+				},
+			} :: { any }),
+		},
+		{
+			id = "retry",
+			title = "Writer retries",
+			page = "general",
+			rows = ({
+				{
+					id = "retries",
+					label = "Automatic retries",
+					hint = "A failed update is tried again this many times by itself; 0 waits for the session's next run. A success starts the count over.",
+					changed = cfg.writerRetries ~= 4,
+					defaultLabel = "4",
+					control = { k = "number", value = cfg.writerRetries, min = 0, max = 20, step = 1, unit = "times" },
+				},
+				{
+					id = "retryMinutes",
+					label = "First retry after",
+					hint = "When the provider names a time (an exhausted quota), the writer waits for that instead.",
+					changed = cfg.writerRetryMinutes ~= 5,
+					defaultLabel = "5 min",
+					control = { k = "number", value = cfg.writerRetryMinutes, min = 1, max = 240, step = 1, unit = "min" },
+				},
+				{
+					id = "retryExp",
+					label = "Exponential backoff",
+					hint = "Doubles the wait for each further retry, up to an hour. Off waits the same each time.",
+					changed = not cfg.writerRetryExponential,
+					defaultLabel = "On",
+					control = { k = "switch", on = cfg.writerRetryExponential },
 				},
 			} :: { any }),
 		},
@@ -429,7 +490,7 @@ function settings.key(st: State, key: any): Outcome
 		st.editing = nil
 		local value = string.gsub(draft, "^%s+", "")
 		value = string.gsub(value, "%s+$", "")
-		local row = if e.row == "modelCustom" then "model" else e.row
+		local row = TEXT_TARGET[e.row] or e.row
 		return { kind = "apply", row = row, value = value }
 	elseif key.name == "enter" then
 		draft, cursor = before .. "\n" .. after, cursor + 1

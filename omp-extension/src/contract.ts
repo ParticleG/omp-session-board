@@ -77,6 +77,10 @@ export interface WriterInfo {
 	lastRunAt: string | null;
 	lastError: string | null;
 	lastDelta: DeltaInfo | null;
+	/** Automatic retries scheduled since the last successful update. */
+	retries: number;
+	/** When the next automatic retry runs; null when none is scheduled. */
+	retryAt: string | null;
 }
 
 export interface MessageItem {
@@ -156,6 +160,8 @@ export function newState(input: NewStateInput): SessionState {
 			lastRunAt: null,
 			lastError: null,
 			lastDelta: null,
+			retries: 0,
+			retryAt: null,
 		},
 	};
 }
@@ -167,7 +173,17 @@ export function clearTracking(state: SessionState): void {
 	state.preset = null;
 	state.messages = { items: [], dropped: 0 };
 	state.columns = [];
-	state.writer = { ...state.writer, resolved: null, state: "disabled", coveredTurn: 0, lastRunAt: null, lastError: null, lastDelta: null };
+	state.writer = {
+		...state.writer,
+		resolved: null,
+		state: "disabled",
+		coveredTurn: 0,
+		lastRunAt: null,
+		lastError: null,
+		lastDelta: null,
+		retries: 0,
+		retryAt: null,
+	};
 }
 
 /**
@@ -289,13 +305,21 @@ export function applyColumns(state: SessionState, values: ColumnValues, coveredT
 	state.writer.state = "idle";
 	state.writer.lastError = null;
 	state.writer.lastRunAt = now;
+	state.writer.retries = 0;
+	state.writer.retryAt = null;
 	refreshStatuses(state);
 }
 
-export function failWriter(state: SessionState, error: string, now: string): void {
+/**
+ * The update failed; `retryAt` is when the writer tries again by itself, null
+ * when it waits for the next run (no retries left, or none configured).
+ */
+export function failWriter(state: SessionState, error: string, now: string, retryAt: string | null): void {
 	state.writer.state = "failed";
 	state.writer.lastError = error;
 	state.writer.lastRunAt = now;
+	if (retryAt !== null) state.writer.retries += 1;
+	state.writer.retryAt = retryAt;
 	refreshStatuses(state);
 }
 

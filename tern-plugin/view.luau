@@ -308,7 +308,7 @@ local function column(c: board.Card, col: board.Column, info: HeadInfo, card_id:
 	})
 end
 
-local function writer_line(s: board.Session): Node
+local function writer_line(s: board.Session, now: number): Node
 	local tone = if s.writer_state == "failed" then "error" elseif s.writer_state == "running" then "accent" else "muted"
 	local spans = {
 		ui.span(s.preset or "preset", "muted"),
@@ -318,6 +318,11 @@ local function writer_line(s: board.Session): Node
 		ui.span(s.writer_resolved or s.writer_model, "mono"),
 		ui.span("  " .. s.writer_state, tone),
 	}
+	local retry = s.writer_retry_at
+	if s.writer_state == "failed" and retry then
+		local wait = retry - now
+		table.insert(spans, ui.span(if wait > 0 then "  ·  retry in " .. board.age(wait) else "  ·  retrying", "dim"))
+	end
 	return text(spans, { key = "meta", truncate = "end", title = s.writer_error or "" })
 end
 
@@ -333,7 +338,7 @@ function view.card(c: board.Card, info: HeadInfo, vs: ViewState, parent_id: stri
 		tone = if c.group == "need" then "warning" else nil,
 	}
 	if s.tracking then
-		table.insert(children, writer_line(s))
+		table.insert(children, writer_line(s, info.now))
 		for _, col in s.columns do
 			table.insert(children, column(c, col, info, id))
 		end

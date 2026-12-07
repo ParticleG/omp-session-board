@@ -7,7 +7,7 @@
 
 import * as fs from "node:fs";
 import { runCommand, type CommandRunner } from "./command";
-import { activePreset, type BoardConfig, type ColumnDef } from "./config";
+import { activePreset, type BoardConfig, type ColumnDef, retryWaitMs } from "./config";
 import {
 	applyColumns,
 	applyPreset,
@@ -29,12 +29,26 @@ import { lastAssistantLine, readSource, type SourceInput } from "./sources";
 import { type BoardPaths, readState, removeState, removeWriter, takeControl, writeState } from "./store";
 import { buildUpdatePrompt, parseWriterReply, type PromptColumn } from "./summary";
 
+/** How a writer runner is set up; a change to any of it starts a new runner. */
+export interface RunnerSpec {
+	/** Writer model or role selector. */
+	model: string;
+	/** Selector omp moves to when the model fails a request; null for none. */
+	fallback: string | null;
+	/** Writer history tokens before omp compacts it; 0 for omp's default. */
+	historyTokens: number;
+}
+
 /** A model conversation that persists across updates (see src/omp-runner.ts). */
 export interface ModelRunner {
-	/** `provider/id` actually used. */
+	/** `provider/id` that wrote the last reply: the fallback's after omp switched to it. */
 	readonly resolved: string;
 	/** Sends one user turn and returns the assistant's text. */
 	run(prompt: string): Promise<string>;
+	/** The conversation's position now. */
+	checkpoint(): string | null;
+	/** Takes every turn after `checkpoint` out of the conversation, durably; close the runner after. */
+	rollback(checkpoint: string | null): Promise<void>;
 	dispose(): Promise<void>;
 }
 
@@ -60,7 +74,7 @@ export interface TrackerDeps {
 	now: () => string;
 	branch: () => readonly Entry[];
 	config: () => BoardConfig;
-	createRunner: (model: string, sessionId: string) => Promise<ModelRunner>;
+	createRunner: (spec: RunnerSpec, sessionId: string) => Promise<ModelRunner>;
 	persist: (p: Persisted) => void;
 	log: (message: string) => void;
 	git?: GitRunner;
@@ -81,6 +95,8 @@ export interface TrackerDeps {
 export const DEFAULT_RETRY_DELAYS_MS = [3_000, 10_000];
 /** Transcript lines a prompt column with another source still sees of that source. */
 const PROMPT_SOURCE_LIMIT = 40;
+/** Errors of a request the provider refused as such (too large, unreadable), not a failure to serve it. */
+const REJECTED_REQUEST = /^(400|413|422)\b/;
 
 function message(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
@@ -93,7 +109,8 @@ export class Tracker {
 	#state: SessionState | null = null;
 	#git: Done | null = null;
 	#runner: ModelRunner | null = null;
-	#runnerModel: string | null = null;
+	/** The spec the open runner was made for (JSON of RunnerSpec). */
+	#runnerKey: string | null = null;
 	#writes: Promise<void> = Promise.resolve();
 	#draining = false;
 	#dirty = false;
@@ -247,6 +264,11 @@ export class Tracker {
 			await this.#refreshDeterministic();
 			this.trigger();
 		}
+		// A failed update retries by itself once its wait is over (config `writerRetries`).
+		const retryAt = state.writer.retryAt;
+		if (this.enabled && state.tracking && state.writer.state === "failed" && retryAt !== null && retryAt <= this.#deps.now()) {
+			this.trigger();
+		}
 		await this.#syncModel();
 		this.#touch();
 		await this.#save();
@@ -329,6 +351,12 @@ export class Tracker {
 		return true;
 	}
 
+	/** The runner this session needs now: its model and the board's writer settings. */
+	#spec(): RunnerSpec {
+		const config = this.#deps.config();
+		return { model: this.model, fallback: config.writerFallbackModel || null, historyTokens: config.writerHistoryTokens };
+	}
+
 	async #syncModel(): Promise<void> {
 		const state = this.#state;
 		if (!state) return;
@@ -337,7 +365,33 @@ export class Tracker {
 			state.writer.model = model;
 			state.writer.resolved = null;
 		}
-		if (this.#runnerModel !== null && this.#runnerModel !== model) await this.#closeRunner();
+		if (this.#runnerKey !== null && this.#runnerKey !== JSON.stringify(this.#spec())) await this.#closeRunner();
+	}
+
+	async #ensureRunner(): Promise<ModelRunner> {
+		await this.#syncModel();
+		if (this.#runner) return this.#runner;
+		const spec = this.#spec();
+		this.#runner = await this.#deps.createRunner(spec, this.#meta.sessionId);
+		this.#runnerKey = JSON.stringify(spec);
+		return this.#runner;
+	}
+
+	/**
+	 * Takes the turns a failed update left out of the writer's conversation, so
+	 * a retry or the next update does not carry them (each would repeat the
+	 * update's prompt), and closes the runner: its memory still holds them.
+	 */
+	async #undo(checkpoint: { at: string | null } | null): Promise<void> {
+		const runner = this.#runner;
+		if (checkpoint && runner) {
+			try {
+				await runner.rollback(checkpoint.at);
+			} catch (error) {
+				this.#deps.log(`dropping the failed writer turns failed: ${message(error)}`);
+			}
+		}
+		await this.#closeRunner();
 	}
 
 	#sourceInput(): SourceInput {
@@ -438,10 +492,12 @@ export class Tracker {
 		const promptCols = state.columns.filter(c => c.method === "prompt");
 		if (promptCols.length === 0) return;
 		const pending = promptCols.some(c => c.updatedAt === null || c.coversTurn < state.turn);
-		if (!pending) return;
+		if (!pending) {
+			state.writer.retryAt = null;
+			return;
+		}
 
 		const cursor = state.writer.lastDelta?.toEntry ?? null;
-		const delta = computeDelta(this.#deps.branch(), cursor, this.#deps.delta ?? DEFAULT_DELTA_OPTIONS);
 		// Messages typed while an update runs belong to the next one: count them
 		// at the start, not by the time the update finishes.
 		const total = state.messages.dropped + state.messages.items.length;
@@ -478,28 +534,37 @@ export class Tracker {
 		const ids = columns.map(c => c.id);
 		const delays = this.#deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
 		const sleep = this.#deps.sleep ?? Bun.sleep;
-		let prompt = buildUpdatePrompt({
-			title: state.title,
-			cwd: state.cwd,
-			turn: target,
-			coveredTurn: state.writer.coveredTurn,
-			columns,
-			newMessages,
-			git: gitText,
-			delta,
-		});
+		const compose = () => {
+			const delta = computeDelta(
+				this.#deps.branch(),
+				state.writer.lastDelta?.toEntry ?? null,
+				this.#deps.delta ?? DEFAULT_DELTA_OPTIONS,
+			);
+			const prompt = buildUpdatePrompt({
+				title: state.title,
+				cwd: state.cwd,
+				turn: target,
+				coveredTurn: state.writer.coveredTurn,
+				columns,
+				newMessages,
+				git: gitText,
+				delta,
+			});
+			return { delta, prompt };
+		};
+		let { delta, prompt } = compose();
+		let base = prompt;
+		let checkpoint: { at: string | null } | null = null;
+		let restarted = false;
 		let lastError = "no attempt";
 		for (let attempt = 0; attempt <= delays.length; attempt++) {
 			if (attempt > 0) await sleep(delays[attempt - 1] ?? 0);
 			if (!this.enabled || this.#state !== state) return;
 			try {
-				await this.#syncModel();
-				if (!this.#runner) {
-					this.#runner = await this.#deps.createRunner(this.model, this.#meta.sessionId);
-					this.#runnerModel = this.model;
-				}
-				state.writer.resolved = this.#runner.resolved;
-				const reply = await this.#runner.run(prompt);
+				const runner = await this.#ensureRunner();
+				checkpoint ??= { at: runner.checkpoint() };
+				const reply = await runner.run(prompt);
+				state.writer.resolved = runner.resolved;
 				const parsed = parseWriterReply(reply, ids);
 				if (!parsed.ok) {
 					lastError = parsed.error;
@@ -520,12 +585,34 @@ export class Tracker {
 				return;
 			} catch (error) {
 				lastError = message(error);
-				await this.#closeRunner();
+				await this.#undo(checkpoint);
+				checkpoint = null;
+				prompt = base;
+				if (!restarted && REJECTED_REQUEST.test(lastError)) {
+					// The provider refused the request itself (too large, a history it cannot
+					// read): the writer starts a new conversation. The columns keep their
+					// values, which every update sends along.
+					restarted = true;
+					await removeWriter(this.#deps.paths, this.#meta.sessionId);
+					state.writer.lastDelta = null;
+					({ delta, prompt } = compose());
+					base = prompt;
+					this.#deps.log(`writer request refused; starting its conversation over: ${lastError}`);
+				} else if (/retry-after-ms=/.test(lastError)) {
+					// The provider named a later time: retrying within seconds cannot succeed.
+					break;
+				}
 			}
 		}
+		await this.#undo(checkpoint);
 		if (!this.enabled || this.#state !== state) return;
-		failWriter(state, lastError, this.#deps.now());
-		this.#deps.log(`writer failed: ${lastError}`);
+		const now = this.#deps.now();
+		const config = this.#deps.config();
+		const retry = state.writer.retries + 1;
+		const retryAt =
+			retry <= config.writerRetries ? new Date(Date.parse(now) + retryWaitMs(config, retry, lastError)).toISOString() : null;
+		failWriter(state, lastError, now, retryAt);
+		this.#deps.log(`writer failed: ${lastError}${retryAt ? `; retrying at ${retryAt}` : ""}`);
 		await this.#save();
 	}
 
@@ -553,6 +640,9 @@ export class Tracker {
 		state.resume = { argv: ["omp", "--resume", this.#meta.sessionId], cwd: this.#meta.cwd };
 		state.writer.model = this.model;
 		if (state.writer.state === "running") state.writer.state = "idle";
+		// Files from a backend before automatic retries.
+		state.writer.retries ??= 0;
+		state.writer.retryAt ??= null;
 		return state;
 	}
 
@@ -581,7 +671,7 @@ export class Tracker {
 	async #closeRunner(): Promise<void> {
 		const runner = this.#runner;
 		this.#runner = null;
-		this.#runnerModel = null;
+		this.#runnerKey = null;
 		if (runner) {
 			try {
 				await runner.dispose();

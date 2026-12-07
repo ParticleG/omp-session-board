@@ -52,6 +52,15 @@ check("retention takes whole days, 0 to 365", config.apply(c, "exitedDays", 2.6)
 	and config.apply(c, "exitedDays", -1) and c.exitedRetentionDays == 0 and config.apply(c, "exitedDays", 999) and c.exitedRetentionDays == 365)
 check("model row", config.apply(c, "model", "@slow:high") and c.writerModel == "@slow:high")
 check("empty model is refused", not config.apply(c, "model", "") and c.writerModel == "@slow:high")
+check("writer settings default when the file has none", c.writerFallbackModel == "" and c.writerHistoryTokens == 64000
+	and c.writerRetries == 4 and c.writerRetryMinutes == 5 and c.writerRetryExponential == true)
+check("a fallback is set", config.apply(c, "fallback", "@tiny") and c.writerFallbackModel == "@tiny"
+	and (config.encode(c) :: any).writerFallbackModel == "@tiny")
+check("None clears the fallback", config.apply(c, "fallback", "none") and c.writerFallbackModel == "")
+check("the history limit is in thousands, 0 or at least 8K", config.apply(c, "historyK", 128) and c.writerHistoryTokens == 128000
+	and config.apply(c, "historyK", 2) and c.writerHistoryTokens == 8000 and config.apply(c, "historyK", 0) and c.writerHistoryTokens == 0)
+check("retry rows clamp", config.apply(c, "retries", 99) and c.writerRetries == 20 and config.apply(c, "retryMinutes", 0)
+	and c.writerRetryMinutes == 1 and config.apply(c, "retryExp", false) and c.writerRetryExponential == false)
 
 check("a prompt template fills the column's prompt", config.apply(c, "c:1:promptTemplate", "risks") and c.presets[1].columns[1].prompt == "Risks so far.")
 check("method change", config.apply(c, "c:2:method", "command") and c.presets[1].columns[2].method == "command")

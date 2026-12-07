@@ -1,12 +1,20 @@
 // The column writer as an omp helper session: its own model, system prompt
 // and file-backed conversation (so each update only carries the new delta
 // and its history survives restarts), with omp's own compaction keeping that
-// history inside the model's context window. No tools, extensions, MCP, LSP or
-// context files: it only reads what the tracker sends.
+// history under the board's token limit and omp's own fallback chain moving to
+// the fallback model when the writer model fails a request. No tools,
+// extensions, MCP, LSP or context files: it only reads what the tracker sends.
 
 import { isRecord } from "./guards";
 import { WRITER_SYSTEM_PROMPT } from "./summary";
-import type { ModelRunner } from "./tracker";
+import type { ModelRunner, RunnerSpec } from "./tracker";
+
+/**
+ * omp's own retries inside one writer request. Few: a failed update is retried
+ * later by the board (config `writerRetries`), and every in-request retry keeps
+ * the update, and the session's next one, waiting.
+ */
+const REQUEST_RETRIES = 3;
 
 const THINKING_LEVELS: Record<string, true> = {
 	off: true,
@@ -36,6 +44,7 @@ export interface RunnerHost {
 	modelRegistry: unknown;
 	/** The configured selector of a model role (`modelRoles.<role>`), when set. */
 	roleSelector?: (role: string) => string | undefined;
+	log: (message: string) => void;
 }
 
 interface ModelLike {
@@ -65,15 +74,25 @@ export function selectorLevel(selector: string, roleSelector: RunnerHost["roleSe
 	return undefined;
 }
 
-/** Text and failure of the helper session's last assistant message. */
+/** The parts of the helper session's last assistant message the runner reads. */
 interface AssistantOutcome {
 	stopReason?: string;
 	errorMessage?: string;
+	provider?: string;
+	model?: string;
+}
+
+/** `provider/id`, with the thinking level `selector` asks for: an omp fallback chain entry. */
+function chainEntry(host: RunnerHost, selector: string): string | undefined {
+	const model = host.models.resolve(splitThinking(selector).spec);
+	if (!isModel(model)) return undefined;
+	const level = selectorLevel(selector, host.roleSelector);
+	return `${model.provider}/${model.id}${level ? `:${level}` : ""}`;
 }
 
 export async function createOmpRunner(
 	host: RunnerHost,
-	selector: string,
+	spec: RunnerSpec,
 	sessionId: string,
 	writerFile: string,
 	writersDir: string,
@@ -81,10 +100,17 @@ export async function createOmpRunner(
 	// Dynamic: the module exists only inside the omp binary, and a static import would
 	// stop `bun test` from loading this file's pure helpers.
 	const sdk = await import("@oh-my-pi/pi-coding-agent");
-	const { spec } = splitThinking(selector);
-	const level = selectorLevel(selector, host.roleSelector);
-	const model = host.models.resolve(spec);
-	if (!isModel(model)) throw new Error(`no available model matches ${selector}`);
+	const level = selectorLevel(spec.model, host.roleSelector);
+	const model = host.models.resolve(splitThinking(spec.model).spec);
+	if (!isModel(model)) throw new Error(`no available model matches ${spec.model}`);
+	const primary = `${model.provider}/${model.id}`;
+	const overrides: Record<string, unknown> = { "compaction.enabled": true, "retry.maxRetries": REQUEST_RETRIES };
+	if (spec.historyTokens > 0) overrides["compaction.thresholdTokens"] = spec.historyTokens;
+	if (spec.fallback) {
+		const entry = chainEntry(host, spec.fallback);
+		if (!entry) host.log(`the writer fallback ${spec.fallback} matches no available model; the writer runs without one`);
+		else if (!entry.startsWith(`${primary}:`) && entry !== primary) overrides["retry.fallbackChains"] = { [primary]: [entry] };
+	}
 	const registry = host.modelRegistry as { authStorage: unknown }; // omp ModelRegistry: SDK docs name this field
 	// suppressBreadcrumb: the terminal's `omp -c` must keep pointing at the user's session.
 	const sessionManager = await sdk.SessionManager.open(writerFile, writersDir, undefined, {
@@ -97,7 +123,7 @@ export async function createOmpRunner(
 		modelRegistry: host.modelRegistry,
 		model,
 		thinkingLevel: level,
-		settings: sdk.Settings.isolated({ "compaction.enabled": true }),
+		settings: sdk.Settings.isolated(overrides),
 		sessionManager,
 		systemPrompt: WRITER_SYSTEM_PROMPT,
 		toolNames: [],
@@ -115,18 +141,35 @@ export async function createOmpRunner(
 		agentId: `SessionBoard-${sessionId.slice(-8)}`,
 		agentDisplayName: "session-board",
 	});
+	let resolved = primary;
 	return {
-		resolved: `${model.provider}/${model.id}`,
+		get resolved() {
+			return resolved;
+		},
 		async run(prompt: string): Promise<string> {
 			await session.prompt(prompt, { expandPromptTemplates: false });
 			await session.waitForIdle();
 			const last: AssistantOutcome | undefined = session.getLastAssistantMessage();
+			if (last?.provider && last.model) resolved = `${last.provider}/${last.model}`;
 			if (last?.stopReason === "error" || last?.stopReason === "aborted") {
 				throw new Error(last.errorMessage || `writer turn ${last.stopReason}`);
 			}
 			const text = session.getLastAssistantText();
 			if (!text) throw new Error("writer returned no text");
 			return text;
+		},
+		checkpoint(): string | null {
+			return sessionManager.getLeafId();
+		},
+		async rollback(checkpoint: string | null): Promise<void> {
+			await sessionManager.flush();
+			const branch = sessionManager.getBranch();
+			const at = checkpoint === null ? 0 : branch.findIndex(e => e.id === checkpoint) + 1;
+			// A checkpoint no longer on the branch: nothing this runner can tell apart.
+			if (checkpoint !== null && at === 0) return;
+			const first = branch[at];
+			// omp moves the branch past the entry, durably; the subtree stays in the file off-branch.
+			if (first) await sessionManager.discardEntryDurably(first.id);
 		},
 		async dispose(): Promise<void> {
 			await session.dispose();

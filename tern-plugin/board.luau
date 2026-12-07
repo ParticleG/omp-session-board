@@ -80,6 +80,8 @@ export type Session = {
 	writer_model: string,
 	writer_resolved: string?,
 	writer_error: string?,
+	-- When the writer retries a failed update by itself (epoch seconds); nil when it waits for the next run.
+	writer_retry_at: number?,
 	resume_argv: { string },
 	resume_cwd: string,
 	-- The omp session file `omp --resume` reopens; nil for an in-memory session.
@@ -247,6 +249,7 @@ function board.parse(raw: any): Session?
 		writer_model = str(writer.model) or "",
 		writer_resolved = str(writer.resolved),
 		writer_error = str(writer.lastError),
+		writer_retry_at = board.epoch(str(writer.retryAt)),
 		resume_argv = argv,
 		resume_cwd = str(tbl(raw.resume).cwd) or str(raw.cwd) or "",
 		session_file = str(raw.sessionFile),
@@ -446,6 +449,9 @@ function board.can_prune(window_rows: { agents.Row }?, omp_of: OmpOf): boolean
 	return window_rows ~= nil and board.resolved(window_rows, omp_of)
 end
 
+-- The activities of an agent whose turn ended.
+local ENDED: { [string]: boolean } = { done = true, idle = true }
+
 -- `sessions` plus a card for every live agent the rows list that has no
 -- state file. A state file's session is matched to a row by its omp session id
 -- (`omp_of`, from `tern inspect`), never by the pane it saved alone: after a
@@ -473,8 +479,12 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 			t.pane = r.pane
 			if activity and activity ~= s.activity then
 				t.activity = activity
-				t.since = tostring(r.since)
-				t.since_s = r.since
+				-- Done and idle differ only in whether you looked: the turn still ended
+				-- when the backend says, which Tern does not report.
+				if not (ENDED[activity] and ENDED[s.activity] and s.since_s) then
+					t.since = tostring(r.since)
+					t.since_s = r.since
+				end
 				if activity ~= "waiting" then
 					t.question = nil
 				end
@@ -514,6 +524,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				writer_model = "",
 				writer_resolved = nil,
 				writer_error = nil,
+				writer_retry_at = nil,
 				resume_argv = {},
 				resume_cwd = r.cwd or "",
 				session_file = nil,

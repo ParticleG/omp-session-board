@@ -61,7 +61,7 @@ A tracked session adds:
 | `preset` | `{id, name}` of the board preset its columns follow. |
 | `messages` | The user's own messages, verbatim (outer whitespace trimmed), recorded when submitted. Slash commands and `!`/`$` lines are not recorded. The newest 200 are kept; `dropped` counts the rest. |
 | `columns` | The preset's columns, in order (below). |
-| `writer` | The column writer: configured `model`, `resolved` model, `state`, `coveredTurn`, last run time and error, and `lastDelta` (the transcript range of the last successful update). |
+| `writer` | The column writer: configured `model`, `resolved` model (the fallback's after omp switched to it), `state`, `coveredTurn`, last run time and error, `lastDelta` (the transcript range of the last successful update), `retries` (automatic retries scheduled since the last success) and `retryAt` (when the next one runs; `null` when the writer waits for the next run). |
 
 ### Columns
 
@@ -102,6 +102,11 @@ is missing and re-reads it when it changes; a field it cannot read takes its def
 | `exitedRetentionDays` | `7` | Days an exited tracked session is kept before its files are deleted; `0` keeps it. Resuming it later starts with a new state file. |
 | `idleAfterMinutes` | `30` | A finished run the user has not looked at shows as "done" this long, then "idle". |
 | `writerModel` | `@smol` | Writer model or role selector (with an optional `:level`) for sessions without their own (`/board model`). A role without a level uses its configured one. |
+| `writerFallbackModel` | `""` | Selector omp moves the writer to when the writer model fails a request (its `retry.fallbackChains`); empty for none. |
+| `writerHistoryTokens` | `64000` | Tokens of writer history before omp compacts it (`compaction.thresholdTokens`); `0` keeps omp's default; otherwise at least 8000. |
+| `writerRetries` | `4` | Automatic retries of a failed update, counted from the last success; `0` waits for the session's next run. |
+| `writerRetryMinutes` | `5` | Minutes before the first automatic retry. A provider-named wait (`retry-after-ms=` in the error) is used instead, at least a minute. |
+| `writerRetryExponential` | `true` | Doubles the wait for each further retry, up to an hour. |
 | `activePreset` | `status` | The preset tracked sessions follow. They switch at their next heartbeat or run. |
 | `presets` | Status card, Compact, Review | `[{id, name, columns}]` |
 | `templates` | | `{prompts: [{id, label, prompt}], commands: [{id, label, command}]}` offered by settings editors. |

@@ -50,6 +50,14 @@ export type Config = {
 	exitedRetentionDays: number,
 	idleAfterMinutes: number,
 	writerModel: string,
+	-- Model omp moves the writer to when the writer model fails a request; "" for none.
+	writerFallbackModel: string,
+	-- Tokens of writer history before omp compacts it; 0 keeps omp's default.
+	writerHistoryTokens: number,
+	-- Automatic retries of a failed writer update, the minutes before the first, and doubling.
+	writerRetries: number,
+	writerRetryMinutes: number,
+	writerRetryExponential: boolean,
 	activePreset: string,
 	presets: { Preset },
 	prompts: { { id: string, label: string, prompt: string } },
@@ -64,6 +72,15 @@ end
 
 local function num(v: any, fallback: number): number
 	return if type(v) == "number" then v else fallback
+end
+
+config.HISTORY_TOKENS = 64000
+config.MIN_HISTORY_TOKENS = 8000
+
+-- 0 keeps omp's default; anything else at least MIN_HISTORY_TOKENS.
+local function history_tokens(n: number): number
+	local t = math.clamp(math.floor(n), 0, 2000000)
+	return if t == 0 then 0 else math.max(config.MIN_HISTORY_TOKENS, t)
 end
 
 local function column_of(raw: any): Column?
@@ -86,7 +103,8 @@ end
 
 local KNOWN = {
 	schema = true, autoTrack = true, keepExited = true, exitedRetentionDays = true, idleAfterMinutes = true, writerModel = true,
-	activePreset = true, presets = true, templates = true,
+	writerFallbackModel = true, writerHistoryTokens = true, writerRetries = true, writerRetryMinutes = true,
+	writerRetryExponential = true, activePreset = true, presets = true, templates = true,
 }
 
 -- The decoded config file, or nil when there is none yet (the backend writes it).
@@ -132,6 +150,11 @@ function config.read(raw: any): Config?
 		exitedRetentionDays = math.clamp(math.floor(num(raw.exitedRetentionDays, 7)), 0, 365),
 		idleAfterMinutes = math.clamp(num(raw.idleAfterMinutes, 30), 1, 1440),
 		writerModel = str(raw.writerModel, "@smol"),
+		writerFallbackModel = str(raw.writerFallbackModel, ""),
+		writerHistoryTokens = history_tokens(num(raw.writerHistoryTokens, config.HISTORY_TOKENS)),
+		writerRetries = math.clamp(math.floor(num(raw.writerRetries, 4)), 0, 20),
+		writerRetryMinutes = math.clamp(math.floor(num(raw.writerRetryMinutes, 5)), 1, 240),
+		writerRetryExponential = raw.writerRetryExponential ~= false,
 		activePreset = str(raw.activePreset, if presets[1] then presets[1].id else "status"),
 		presets = presets,
 		prompts = prompts,
@@ -166,6 +189,11 @@ function config.encode(c: Config, array: (({ any }) -> { any })?): { [string]: a
 	out.exitedRetentionDays = c.exitedRetentionDays
 	out.idleAfterMinutes = c.idleAfterMinutes
 	out.writerModel = c.writerModel
+	out.writerFallbackModel = c.writerFallbackModel
+	out.writerHistoryTokens = c.writerHistoryTokens
+	out.writerRetries = c.writerRetries
+	out.writerRetryMinutes = c.writerRetryMinutes
+	out.writerRetryExponential = c.writerRetryExponential
 	out.activePreset = c.activePreset
 	out.presets = arr(presets)
 	out.templates = { prompts = arr(c.prompts), commands = arr(c.commands) }
@@ -198,7 +226,8 @@ local function unique_id(taken: { [string]: boolean }, base: string): string
 end
 
 -- Applies settings row `row` taking `value`. Returns false for an unknown row.
--- Rows: `autoTrack`, `keepExited`, `exitedDays`, `idle`, `model`, `preset`, `presetName`,
+-- Rows: `autoTrack`, `keepExited`, `exitedDays`, `idle`, `model`, `fallback` ("none" clears it),
+-- `historyK` (thousands of tokens), `retries`, `retryMinutes`, `retryExp`, `preset`, `presetName`,
 -- `presetNew`, `presetDelete`, `colAdd`, and `c:<index>:<field>` for a column
 -- of the active preset (`label`, `icon`, `method`, `source`, `command`,
 -- `commandTemplate`, `prompt`, `promptTemplate`, `height`, `limit`,
@@ -214,6 +243,16 @@ function config.apply(c: Config, row: string, value: any): boolean
 		c.idleAfterMinutes = math.clamp(value, 1, 1440)
 	elseif row == "model" and type(value) == "string" and value ~= "" then
 		c.writerModel = value
+	elseif row == "fallback" and type(value) == "string" then
+		c.writerFallbackModel = if value == "none" then "" else value
+	elseif row == "historyK" and type(value) == "number" then
+		c.writerHistoryTokens = history_tokens(math.floor(value) * 1000)
+	elseif row == "retries" and type(value) == "number" then
+		c.writerRetries = math.clamp(math.floor(value), 0, 20)
+	elseif row == "retryMinutes" and type(value) == "number" then
+		c.writerRetryMinutes = math.clamp(math.floor(value), 1, 240)
+	elseif row == "retryExp" then
+		c.writerRetryExponential = value == true
 	elseif row == "preset" and type(value) == "string" then
 		for _, p in c.presets do
 			if p.id == value then

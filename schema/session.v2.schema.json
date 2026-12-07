@@ -101,7 +101,7 @@
 		"writer": {
 			"type": "object",
 			"additionalProperties": false,
-			"required": ["model", "resolved", "state", "coveredTurn", "lastRunAt", "lastError", "lastDelta"],
+			"required": ["model", "resolved", "state", "coveredTurn", "lastRunAt", "lastError", "lastDelta", "retries", "retryAt"],
 			"properties": {
 				"model": { "type": "string", "minLength": 1 },
 				"resolved": { "type": ["string", "null"] },
@@ -125,7 +125,9 @@
 							}
 						}
 					]
-				}
+				},
+				"retries": { "type": "integer", "minimum": 0 },
+				"retryAt": { "$ref": "#/$defs/timeOrNull" }
 			}
 		}
 	},

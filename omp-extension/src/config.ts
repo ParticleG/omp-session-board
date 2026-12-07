@@ -71,6 +71,16 @@ export interface BoardConfig {
 	idleAfterMinutes: number;
 	/** Writer model or role selector for sessions without their own (`/board model`). */
 	writerModel: string;
+	/** Model omp switches the writer to when the writer model fails a request; "" for none. */
+	writerFallbackModel: string;
+	/** Tokens of writer history omp keeps before it compacts it; 0 leaves omp's default. */
+	writerHistoryTokens: number;
+	/** Automatic retries of a failed writer update; 0 waits for the session's next run. */
+	writerRetries: number;
+	/** Minutes before the first automatic retry, when the provider names no time. */
+	writerRetryMinutes: number;
+	/** Doubles the wait for each further retry, up to an hour. */
+	writerRetryExponential: boolean;
 	activePreset: string;
 	presets: Preset[];
 	templates: { prompts: PromptTemplate[]; commands: CommandTemplate[] };
@@ -202,6 +212,11 @@ export function defaultConfig(): BoardConfig {
 		exitedRetentionDays: 7,
 		idleAfterMinutes: 30,
 		writerModel: "@smol",
+		writerFallbackModel: "",
+		writerHistoryTokens: 64_000,
+		writerRetries: 4,
+		writerRetryMinutes: 5,
+		writerRetryExponential: true,
 		activePreset: "status",
 		presets: structuredClone(DEFAULT_PRESETS),
 		templates: { prompts: structuredClone(PROMPT_TEMPLATES), commands: structuredClone(COMMAND_TEMPLATES) },
@@ -280,12 +295,43 @@ export function parseConfig(value: unknown): BoardConfig {
 		exitedRetentionDays: int(value.exitedRetentionDays, d.exitedRetentionDays, 0, 365),
 		idleAfterMinutes: int(value.idleAfterMinutes, d.idleAfterMinutes, 1, 1440),
 		writerModel: str(value.writerModel, d.writerModel).trim() || d.writerModel,
+		writerFallbackModel: str(value.writerFallbackModel, d.writerFallbackModel).trim(),
+		writerHistoryTokens: historyTokens(value.writerHistoryTokens, d.writerHistoryTokens),
+		writerRetries: int(value.writerRetries, d.writerRetries, 0, 20),
+		writerRetryMinutes: int(value.writerRetryMinutes, d.writerRetryMinutes, 1, 240),
+		writerRetryExponential:
+			typeof value.writerRetryExponential === "boolean" ? value.writerRetryExponential : d.writerRetryExponential,
 		activePreset: str(value.activePreset, d.activePreset),
 		presets: presets.length > 0 ? presets : d.presets,
 		templates: { prompts: prompts.length > 0 ? prompts : d.templates.prompts, commands: commands.length > 0 ? commands : d.templates.commands },
 	};
 	if (!config.presets.some(p => p.id === config.activePreset)) config.activePreset = config.presets[0]?.id ?? "status";
 	return config;
+}
+
+/** At least MIN_HISTORY_TOKENS: below that every update would compact; 0 keeps omp's default. */
+export const MIN_HISTORY_TOKENS = 8_000;
+
+function historyTokens(value: unknown, fallback: number): number {
+	const n = int(value, fallback, 0, 2_000_000);
+	return n === 0 ? 0 : Math.max(MIN_HISTORY_TOKENS, n);
+}
+
+/** The longest automatic retry wait without a provider-named time. */
+export const MAX_RETRY_WAIT_MS = 60 * 60_000;
+
+/**
+ * How long to wait before automatic retry `n` (1-based) of a failed writer
+ * update. A provider that names a time (`retry-after-ms=`, as omp reports a
+ * usage limit) is waited out, at least a minute; otherwise the configured
+ * minutes, doubled per retry up to an hour when exponential.
+ */
+export function retryWaitMs(config: BoardConfig, n: number, error: string | null): number {
+	const named = error ? /retry-after-ms=(\d+)/.exec(error) : null;
+	if (named) return Math.max(60_000, Number(named[1]));
+	const base = config.writerRetryMinutes * 60_000;
+	if (!config.writerRetryExponential) return base;
+	return Math.min(base * 2 ** Math.max(0, n - 1), Math.max(base, MAX_RETRY_WAIT_MS));
 }
 
 export function activePreset(config: BoardConfig): Preset {

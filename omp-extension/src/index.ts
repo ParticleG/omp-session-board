@@ -214,10 +214,10 @@ export default function sessionBoard(pi: Pi): void {
 				now: () => new Date().toISOString(),
 				branch: () => ctx.sessionManager.getBranch(),
 				config: () => config.load(),
-				createRunner: async (model, sessionId) =>
+				createRunner: async (spec, sessionId) =>
 					createOmpRunner(
-						{ cwd: ctx.cwd, models: ctx.models, modelRegistry: ctx.modelRegistry, roleSelector: await roleSelector },
-						model,
+						{ cwd: ctx.cwd, models: ctx.models, modelRegistry: ctx.modelRegistry, roleSelector: await roleSelector, log },
+						spec,
 						sessionId,
 						writerFile(paths, sessionId),
 						paths.writers,

@@ -104,7 +104,9 @@ The gear opens Tern-style preferences, with search:
 - **General**: track every session; keep exited sessions (turning it off asks, then deletes the exited tracked
   cards); how many days an exited tracked session stays before its card and tracking data are deleted (7 by
   default, archived ones included; 0 keeps them; the omp session itself stays resumable); how long a finished run
-  stays in Done; the writer model, from the roles and models omp resolves or any selector you type.
+  stays in Done; the writer model, from the roles and models omp resolves or any selector you type, its fallback
+  model and how much of its own history it keeps; automatic retries of a failed update (how many, the first wait,
+  exponential backoff).
 - **Columns**: the active preset; rename, duplicate or delete presets; per column its label, icon, what it reads
   (transcript, your messages, agent replies, last reply, tool calls, git work, nothing), how it is extracted (raw,
   a command fed the source on stdin, or a prompt for the writer model, each with presets to start from), its height,
@@ -119,9 +121,15 @@ A separate writer model run by the extension, not omp's advisor (an advisor rost
 advisor and could not be switched per session). It keeps its own conversation
 (`v1/writers/<sessionId>.jsonl`); each update sends only the transcript entries added since the previous one, with
 the columns' instructions and the deterministic facts (your messages, git work, other sources a column names), and
-omp compacts its history when it grows. Updates run in the background, coalesce when runs finish faster than the
-writer, and retry twice before marking the columns `failed`. A role selector without a level (`@smol`) uses the
-level configured for that role.
+omp compacts its history past the history limit (64K tokens by default), so an update never resends more than
+that. Updates run in the background and coalesce when runs finish faster than the writer. A failed request falls
+back to the fallback model when one is set (omp's own fallback chain, which returns to the writer model once it
+recovers); a failed update is taken back out of the writer's conversation, so retries never pile up its prompt,
+and a request the provider refuses outright (400, 413, 422) starts the conversation over, the columns keeping their
+values. The columns then show `failed` and the update is retried by itself: after the wait the provider names (an
+exhausted quota), else after the configured minutes, doubled each time up to an hour, at most the configured
+number of times; the card's writer line shows when. A role selector without a level (`@smol`) uses the level
+configured for that role.
 
 ## Development
 

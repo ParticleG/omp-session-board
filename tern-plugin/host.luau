@@ -535,7 +535,18 @@ local function apply_setting(state: BlockState, row: string, value: any)
 	end
 	if value == nil then
 		-- Reset to the default.
-		local defaults: { [string]: any } = { autoTrack = false, keepExited = true, exitedDays = 7, idle = 30, model = "@smol" }
+		local defaults: { [string]: any } = {
+			autoTrack = false,
+			keepExited = true,
+			exitedDays = 7,
+			idle = 30,
+			model = "@smol",
+			fallback = "none",
+			historyK = config.HISTORY_TOKENS // 1000,
+			retries = 4,
+			retryMinutes = 5,
+			retryExp = true,
+		}
 		value = defaults[row]
 		if value == nil then
 			return

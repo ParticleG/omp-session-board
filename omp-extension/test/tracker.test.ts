@@ -13,7 +13,7 @@ import {
 	writeJsonAtomic,
 	writerFile,
 } from "../src/store";
-import { type ModelRunner, type Persisted, Tracker } from "../src/tracker";
+import { type ModelRunner, type Persisted, type RunnerSpec, Tracker } from "../src/tracker";
 import { assistant, git, schemaErrors, tempDir, user } from "./helpers";
 
 /** A writer reply: text, a failure, or a promise of text (to hold an update open). */
@@ -24,6 +24,9 @@ interface Harness {
 	branch: Entry[];
 	prompts: string[];
 	models: string[];
+	specs: RunnerSpec[];
+	/** The writer's conversation as omp keeps it: each prompt, then its reply when there is one. */
+	history: string[];
 	replies: Reply[];
 	persisted: Persisted[];
 	commands: { command: string; stdin: string }[];
@@ -52,6 +55,8 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 		branch: [],
 		prompts: [],
 		models: [],
+		specs: [],
+		history: [],
 		replies: [],
 		persisted: [],
 		commands: [],
@@ -69,15 +74,29 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 			now: () => new Date((clock += 1000)).toISOString(),
 			branch: () => h.branch,
 			config: () => h.config,
-			createRunner: async model => {
-				h.models.push(model);
+			createRunner: async spec => {
+				h.models.push(spec.model);
+				h.specs.push(spec);
+				// omp starts a new conversation when the writer file is gone.
+				const file = writerFile(paths, ID);
+				if (!fs.existsSync(file)) {
+					h.history.length = 0;
+					fs.mkdirSync(paths.writers, { recursive: true });
+					fs.writeFileSync(file, "");
+				}
 				const runner: ModelRunner = {
-					resolved: `fake/${model}`,
+					resolved: `fake/${spec.model}`,
 					async run(prompt) {
 						h.prompts.push(prompt);
+						h.history.push(`user: ${prompt}`);
 						const reply = (await h.replies.shift()) ?? EMPTY;
 						if (reply instanceof Error) throw reply;
+						h.history.push(`assistant: ${reply}`);
 						return reply;
+					},
+					checkpoint: () => String(h.history.length),
+					async rollback(checkpoint) {
+						h.history.length = checkpoint === null ? 0 : Number(checkpoint);
 					},
 					async dispose() {},
 				};
@@ -378,6 +397,104 @@ describe("tracking", () => {
 		const state = await h.read();
 		expect(h.models).toEqual(["@smol", "@slow"]);
 		expect(state.writer).toMatchObject({ model: "@slow", resolved: "fake/@slow" });
+	});
+
+	test("the writer's fallback and history limit reach the runner; a change starts a new one", async () => {
+		const h = harness(repo());
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		await h.read();
+		expect(h.specs).toEqual([{ model: "@smol", fallback: null, historyTokens: 64_000 }]);
+		h.config.writerFallbackModel = "@tiny";
+		await h.tracker.onRunEnd();
+		await h.read();
+		expect(h.specs.at(-1)).toEqual({ model: "@smol", fallback: "@tiny", historyTokens: 64_000 });
+	});
+});
+
+describe("writer failures", () => {
+	const OK = '{"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}';
+
+	async function started(): Promise<Harness> {
+		const h = harness(repo());
+		await h.tracker.start();
+		h.replies.push(OK);
+		await h.tracker.enable(null);
+		await h.read();
+		return h;
+	}
+
+	test("a failed update leaves nothing in the writer's conversation", async () => {
+		const h = await started();
+		const before = [...h.history];
+		h.replies.push(new Error("503 busy"), "not json", new Error("503 busy"));
+		await h.tracker.onRunEnd();
+		await h.read();
+		expect(h.history).toEqual(before);
+		h.replies.push(OK);
+		await h.tracker.onRunEnd();
+		await h.read();
+		// One prompt and its reply, not the failed attempts' prompts as well.
+		expect(h.history.length).toBe(before.length + 2);
+	});
+
+	test("a refused request starts the writer's conversation over; the columns keep their values", async () => {
+		const h = await started();
+		h.branch.push(user("a"), assistant("b"));
+		h.replies.push(new Error("400 Invalid request (type=bad_response_status_code)"), '{"inProgress":"after"}');
+		await h.tracker.onRunEnd();
+		const state = await h.read();
+		expect(h.history.length).toBe(2);
+		expect(h.history[0]).toContain("Now: G");
+		expect(state.writer).toMatchObject({ state: "idle", lastError: null });
+		expect(col(state, "goal")).toMatchObject({ text: "G", status: "fresh" });
+		expect(col(state, "inProgress").text).toBe("after");
+	});
+
+	test("a failed update retries by itself, waiting longer each time, until the retries run out", async () => {
+		const h = await started();
+		h.config.writerRetries = 2;
+		const fail = () => h.replies.push(new Error("503 busy"), new Error("503 busy"), new Error("503 busy"));
+		fail();
+		await h.tracker.onRunEnd();
+		let state = await h.read();
+		const first = Date.parse(state.writer.retryAt ?? "");
+		expect(state.writer).toMatchObject({ state: "failed", retries: 1 });
+		expect(first - Date.parse(state.writer.lastRunAt ?? "")).toBe(5 * 60_000);
+
+		const sent = h.prompts.length;
+		await h.tracker.heartbeat();
+		await h.read();
+		expect(h.prompts.length).toBe(sent);
+
+		fail();
+		clock = first;
+		await h.tracker.heartbeat();
+		state = await h.read();
+		expect(state.writer.retries).toBe(2);
+		expect(Date.parse(state.writer.retryAt ?? "") - Date.parse(state.writer.lastRunAt ?? "")).toBe(10 * 60_000);
+
+		fail();
+		clock = Date.parse(state.writer.retryAt ?? "");
+		await h.tracker.heartbeat();
+		state = await h.read();
+		expect(state.writer).toMatchObject({ state: "failed", retries: 2, retryAt: null });
+		expect(schemaErrors(state)).toEqual([]);
+
+		h.replies.push(OK);
+		await h.tracker.onRunEnd();
+		state = await h.read();
+		expect(state.writer).toMatchObject({ state: "idle", retries: 0, retryAt: null });
+	});
+
+	test("a provider-named wait is kept, without retrying within seconds", async () => {
+		const h = await started();
+		const sent = h.prompts.length;
+		h.replies.push(new Error("503 auth_unavailable: quota exceeded retry-after-ms=1500000"));
+		await h.tracker.onRunEnd();
+		const state = await h.read();
+		expect(h.prompts.length).toBe(sent + 1);
+		expect(Date.parse(state.writer.retryAt ?? "") - Date.parse(state.writer.lastRunAt ?? "")).toBe(1_500_000);
 	});
 });
 
