@@ -116,7 +116,7 @@ A column definition is `{id, label, icon, method, source, command, prompt, heigh
 | Field | Meaning |
 | --- | --- |
 | `id` | `^[A-Za-z][A-Za-z0-9_-]{0,39}$`, unique in its preset; a column keeps its value across preset edits while `id`, `method` and `source` stay. |
-| `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then), `none`. |
+| `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then; when the session's folder became a repository only later, or the session was forked from one in another folder, since the backend first saw that repository), `none`. |
 | `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
 | `height` | Lines a frontend shows before the column scrolls. |
 | `limit` | Most recent items (or transcript lines) a raw or command source keeps. |

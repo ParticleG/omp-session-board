@@ -567,6 +567,24 @@ describe("board requests and exit", () => {
 		expect(h.persisted.at(-1)?.enabled).toBe(false);
 	});
 
+	test("a baseline naming no repository, or another one, is taken again in the session's repository", async () => {
+		const dir = repo();
+		const top = git(dir, "rev-parse", "--show-toplevel").trim();
+		for (const stale of [null, repo()]) {
+			const restored: Persisted = { enabled: true, modelOverride: null, baseline: { repo: stale, head: null, snapshot: null, untracked: [] } };
+			const h = harness(dir, restored);
+			await h.tracker.start();
+			await h.read();
+			expect(h.persisted.at(-1)?.baseline.repo).toBe(top);
+			git(dir, "commit", "-q", "--allow-empty", "-m", `after ${stale ?? "none"}`);
+			await h.tracker.onRunEnd();
+			const done = col(await h.read(), "done");
+			// Work since the baseline was taken again: not the commit that was there before.
+			expect(done).toMatchObject({ status: "fresh", error: null });
+			expect(done.items?.map(i => i.text)).toEqual([`after ${stale ?? "none"}`]);
+		}
+	});
+
 	test("on exit a tracked session stays as exited only when the board keeps exited sessions", async () => {
 		const kept = harness(repo());
 		await kept.tracker.start();

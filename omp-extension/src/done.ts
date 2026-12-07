@@ -71,7 +71,7 @@ async function headOf(git: GitRunner, repo: string): Promise<string | null> {
 	return r.code === 0 ? r.stdout.trim() : null;
 }
 
-async function repoOf(git: GitRunner, cwd: string): Promise<string | null> {
+export async function repoOf(git: GitRunner, cwd: string): Promise<string | null> {
 	const r = await git(["rev-parse", "--show-toplevel"], cwd);
 	return r.code === 0 ? r.stdout.trim() : null;
 }

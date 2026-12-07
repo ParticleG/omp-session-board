@@ -24,7 +24,7 @@ import {
 	type SessionState,
 } from "./contract";
 import { computeDelta, DEFAULT_DELTA_OPTIONS, type DeltaOptions, type Entry } from "./delta";
-import { type Baseline, captureBaseline, collectDone, type Done, type GitRunner, runGit } from "./done";
+import { type Baseline, captureBaseline, collectDone, type Done, type GitRunner, repoOf, runGit } from "./done";
 import { lastAssistantLine, readSource, type SourceInput } from "./sources";
 import { type BoardPaths, readState, removeState, removeWriter, takeControl, writeState } from "./store";
 import { buildUpdatePrompt, parseWriterReply, type PromptColumn } from "./summary";
@@ -434,10 +434,21 @@ export class Tracker {
 	/** Re-reads git and every raw column now; command columns run in the background. */
 	async #refreshDeterministic(): Promise<void> {
 		const state = this.#state;
-		const persisted = this.#persisted;
+		let persisted = this.#persisted;
 		if (!state || !persisted) return;
 		const now = this.#deps.now();
-		this.#git = await collectDone(persisted.baseline, now, this.#deps.git ?? runGit);
+		const git = this.#deps.git ?? runGit;
+		// A baseline naming no repository, or another one, predates the directory's
+		// repository or came with history from the session this one was forked from:
+		// git work counts from now. A directory that stops being a repository keeps it.
+		const repo = await repoOf(git, this.#meta.cwd);
+		if (repo !== null && repo !== persisted.baseline.repo) {
+			persisted = { ...persisted, baseline: await captureBaseline(this.#meta.cwd, git) };
+			this.#persisted = persisted;
+			this.#deps.persist(persisted);
+			this.#deps.log(`git baseline taken again in ${repo}`);
+		}
+		this.#git = await collectDone(persisted.baseline, now, git);
 		const defs = this.#defs();
 		const input = this.#sourceInput();
 		for (const col of state.columns) {
