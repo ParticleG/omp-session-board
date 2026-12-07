@@ -364,6 +364,11 @@ export class Tracker {
 		if (state.writer.model !== model) {
 			state.writer.model = model;
 			state.writer.resolved = null;
+			// Another model may well succeed: a failed update is due again now, with all its retries.
+			if (state.writer.state === "failed") {
+				state.writer.retries = 0;
+				state.writer.retryAt = this.#deps.now();
+			}
 		}
 		if (this.#runnerKey !== null && this.#runnerKey !== JSON.stringify(this.#spec())) await this.#closeRunner();
 	}
@@ -496,6 +501,10 @@ export class Tracker {
 			state.writer.retryAt = null;
 			return;
 		}
+		// A failed update waits for its retry: a turn ending before then would spend
+		// one of the retries on a request the provider already said cannot succeed yet.
+		const waitUntil = state.writer.retryAt;
+		if (state.writer.state === "failed" && waitUntil !== null && waitUntil > this.#deps.now()) return;
 
 		const cursor = state.writer.lastDelta?.toEntry ?? null;
 		// Messages typed while an update runs belong to the next one: count them
@@ -559,7 +568,7 @@ export class Tracker {
 		let lastError = "no attempt";
 		for (let attempt = 0; attempt <= delays.length; attempt++) {
 			if (attempt > 0) await sleep(delays[attempt - 1] ?? 0);
-			if (!this.enabled || this.#state !== state) return;
+			if (!this.enabled || this.#state !== state) return this.#undo(checkpoint);
 			try {
 				const runner = await this.#ensureRunner();
 				checkpoint ??= { at: runner.checkpoint() };
@@ -571,7 +580,7 @@ export class Tracker {
 					prompt = `Your previous reply was rejected: ${parsed.error}. Reply with the JSON object only, keys: ${ids.join(", ")}.`;
 					continue;
 				}
-				if (!this.enabled || this.#state !== state) return;
+				if (!this.enabled || this.#state !== state) return this.#undo(checkpoint);
 				state.writer.lastDelta = {
 					fromEntry: delta.fromEntry,
 					toEntry: delta.toEntry,

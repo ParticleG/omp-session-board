@@ -318,8 +318,9 @@ local function writer_line(s: board.Session, now: number): Node
 		ui.span(s.writer_resolved or s.writer_model, "mono"),
 		ui.span("  " .. s.writer_state, tone),
 	}
+	-- An exited session has no omp left to retry it.
 	local retry = s.writer_retry_at
-	if s.writer_state == "failed" and retry then
+	if s.writer_state == "failed" and retry and not board.exited(s, now) then
 		local wait = retry - now
 		table.insert(spans, ui.span(if wait > 0 then "  ·  retry in " .. board.age(wait) else "  ·  retrying", "dim"))
 	end

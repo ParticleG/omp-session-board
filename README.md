@@ -128,8 +128,9 @@ recovers); a failed update is taken back out of the writer's conversation, so re
 and a request the provider refuses outright (400, 413, 422) starts the conversation over, the columns keeping their
 values. The columns then show `failed` and the update is retried by itself: after the wait the provider names (an
 exhausted quota), else after the configured minutes, doubled each time up to an hour, at most the configured
-number of times; the card's writer line shows when. A role selector without a level (`@smol`) uses the level
-configured for that role.
+number of times; the card's writer line shows when. Runs that end before then wait for that retry instead of
+spending one, and choosing another writer model retries at once. A role selector without a level (`@smol`) uses
+the level configured for that role.
 
 ## Development
 

@@ -6,6 +6,8 @@ declare module "@oh-my-pi/pi-coding-agent" {
 		waitForIdle(): Promise<void>;
 		getLastAssistantMessage(): { stopReason?: string; errorMessage?: string; provider?: string; model?: string } | undefined;
 		getLastAssistantText(): string | undefined;
+		/** Resolves once the last message's entry is in the session file's queue. */
+		settleInFlightMessagePersistence(): Promise<void>;
 		dispose(): Promise<void>;
 	}
 	interface HelperSessionManager {

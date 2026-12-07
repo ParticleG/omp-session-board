@@ -162,6 +162,9 @@ export async function createOmpRunner(
 			return sessionManager.getLeafId();
 		},
 		async rollback(checkpoint: string | null): Promise<void> {
+			// The failed turn's last entry is written on a promise of its own: wait for it,
+			// or it lands after the discard, on the new branch.
+			await session.settleInFlightMessagePersistence();
 			await sessionManager.flush();
 			const branch = sessionManager.getBranch();
 			const at = checkpoint === null ? 0 : branch.findIndex(e => e.id === checkpoint) + 1;

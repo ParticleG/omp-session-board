@@ -330,8 +330,11 @@ describe("tracking", () => {
 		expect(col(state, "decided").status).toBe("fresh");
 		expect(col(state, "goal").text).toBe("G");
 
+		// The turn ending within the retry wait waits with it; the retry covers that turn too.
 		h.replies.push('{"goal":null,"inProgress":"back","waitingOnMe":null,"next":null}');
 		await h.tracker.onRunEnd();
+		clock = Date.parse(state.writer.retryAt ?? "");
+		await h.tracker.heartbeat();
 		state = await h.read();
 		expect(state.writer.state).toBe("idle");
 		expect(col(state, "inProgress")).toMatchObject({ text: "back", status: "fresh", coversTurn: 2 });
@@ -432,7 +435,8 @@ describe("writer failures", () => {
 		await h.read();
 		expect(h.history).toEqual(before);
 		h.replies.push(OK);
-		await h.tracker.onRunEnd();
+		clock = Date.parse((await h.read()).writer.retryAt ?? "");
+		await h.tracker.heartbeat();
 		await h.read();
 		// One prompt and its reply, not the failed attempts' prompts as well.
 		expect(h.history.length).toBe(before.length + 2);
@@ -492,9 +496,37 @@ describe("writer failures", () => {
 		const sent = h.prompts.length;
 		h.replies.push(new Error("503 auth_unavailable: quota exceeded retry-after-ms=1500000"));
 		await h.tracker.onRunEnd();
+		let state = await h.read();
+		expect(h.prompts.length).toBe(sent + 1);
+		const retryAt = state.writer.retryAt ?? "";
+		expect(Date.parse(retryAt) - Date.parse(state.writer.lastRunAt ?? "")).toBe(1_500_000);
+
+		// A turn ending within the wait sends nothing and spends no retry; the retry covers it.
+		h.branch.push(user("a"), assistant("b"));
+		await h.tracker.onRunEnd();
+		state = await h.read();
+		expect(h.prompts.length).toBe(sent + 1);
+		expect(state.writer).toMatchObject({ state: "failed", retries: 1, retryAt });
+		h.replies.push(OK);
+		clock = Date.parse(retryAt);
+		await h.tracker.heartbeat();
+		state = await h.read();
+		expect(h.prompts.length).toBe(sent + 2);
+		expect(state.writer).toMatchObject({ state: "idle", retries: 0, retryAt: null, coveredTurn: state.turn });
+	});
+
+	test("another writer model ends a wait", async () => {
+		const h = await started();
+		h.replies.push(new Error("503 auth_unavailable: quota exceeded retry-after-ms=1500000"));
+		await h.tracker.onRunEnd();
+		await h.read();
+		const sent = h.prompts.length;
+		await h.tracker.setModel("@other");
+		h.replies.push(OK);
+		await h.tracker.heartbeat();
 		const state = await h.read();
 		expect(h.prompts.length).toBe(sent + 1);
-		expect(Date.parse(state.writer.retryAt ?? "") - Date.parse(state.writer.lastRunAt ?? "")).toBe(1_500_000);
+		expect(state.writer).toMatchObject({ state: "idle", model: "@other", retries: 0 });
 	});
 });
 
