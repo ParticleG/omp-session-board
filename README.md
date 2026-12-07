@@ -30,9 +30,14 @@ Restart omp sessions to load the extension. Open the board with **Session Board*
 needs nothing installed.
 
 To update, run both again, the Tern one with `--force` (`omp plugin upgrade omp-session-board` also works). Both
-follow the `main` branch, so the halves stay at the same version. To pin a release, add its tag to the omp source
-(`github:ParticleG/omp-session-board#v0.2.0`); Tern installs only the default branch, so for Tern clone the tag and
-install its folder (`tern plugin install ./omp-session-board/tern-plugin`).
+follow the `main` branch, so the halves stay at the same version. To pin a release, add its tag to the omp source;
+Tern installs only the default branch, so for Tern clone the tag and install its folder:
+
+```sh
+omp plugin install github:ParticleG/omp-session-board#v0.2.0
+git clone --depth 1 --branch v0.2.0 https://github.com/ParticleG/omp-session-board
+tern plugin install --force ./omp-session-board/tern-plugin
+```
 
 ## The board
 
@@ -131,11 +136,11 @@ tern plugin link ./tern-plugin
 Checks:
 
 ```sh
-cd omp-extension && bun install && bun test && bunx tsc --noEmit
-cd tern-plugin && tern plugin types . \
+(cd omp-extension && bun install && bun test && bunx tsc --noEmit)
+(cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
        agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau tests/*.test.luau \
-  && for t in tests/*.test.luau; do luau "$t"; done
+  && for t in tests/*.test.luau; do luau "$t"; done)
 ```
 
 The board block writes what it renders to `<tern state>/plugin-data/session-board/rendered.json`, so scripts can
