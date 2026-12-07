@@ -27,7 +27,7 @@ export type GroupId = "need" | "decide" | "act" | "working" | "done" | "idle" | 
 board.GROUPS = {
 	{ id = "need", label = "need you", title = "Need you", tone = "error", token = "error", open = true },
 	{ id = "decide", label = "decide", title = "Decide", tone = "warning", token = "warning", open = true },
-	{ id = "act", label = "to do", title = "To do", tone = "info", token = "info", open = true },
+	{ id = "act", label = "to do", title = "To do", tone = "pending", token = "pending", open = true },
 	{ id = "working", label = "working", title = "Working", tone = "accent", token = "accent", open = true },
 	{ id = "done", label = "done", title = "Done", tone = "success", token = "success", open = true },
 	{ id = "idle", label = "idle", title = "Idle", tone = "muted", token = "muted", open = false },

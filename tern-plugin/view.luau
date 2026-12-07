@@ -166,7 +166,7 @@ local function status_of(c: board.Card): { text: string, tone: string }
 		return STATUS.working
 	elseif c.ask == "act" then
 		-- The turn ended, and the attention column names a step only you can take.
-		return { text = "To do", tone = "info" }
+		return { text = "To do", tone = "pending" }
 	elseif c.attention then
 		-- The turn ended, and the attention column says what you have to decide.
 		return { text = "Decide", tone = "warning" }
