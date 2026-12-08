@@ -59,9 +59,11 @@ local LEGACY = {
 	},
 } :: { [string]: { [string]: string } }
 
--- `name` unless it is empty or the id itself (what backends before 0.5.0 fill in), else the built-in name.
-local function named(key: string, id: string, name: string?): string
-	if name and name ~= "" and name ~= id then
+-- `name` unless it is empty, the id itself (what backends before 0.5.0 fill in) or the English name those
+-- spelled out (state files of exited sessions keep it), else the built-in name of `kind` (a LEGACY table)
+-- under catalog key `key`.
+local function named(kind: string, key: string, id: string, name: string?): string
+	if name and name ~= "" and name ~= id and name ~= LEGACY[kind][id] then
 		return name
 	end
 	return i18n.t(key .. "." .. id, { default = id })
@@ -69,16 +71,16 @@ end
 
 -- The name a column shows: its own label, else its built-in name.
 function config.column_name(id: string, label: string?): string
-	return named("columns", id, label)
+	return named("columns", "columns", id, label)
 end
 
 function config.preset_name(id: string, name: string?): string
-	return named("presets", id, name)
+	return named("presets", "presets", id, name)
 end
 
 -- `kind`: "prompts" or "commands".
 function config.template_name(kind: string, id: string, label: string?): string
-	return named("templates." .. kind, id, label)
+	return named(kind, "templates." .. kind, id, label)
 end
 
 export type Column = {

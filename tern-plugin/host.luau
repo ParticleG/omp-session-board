@@ -842,3 +842,13 @@ tern.block.define("board", {
 update.on_change(render_all)
 extension.on_change(render_all)
 update.start()
+
+-- A config.json from before 0.5.0 spells out the built-in names in English: drop them now, not only once a
+-- board opens, so backends stop copying them into state files.
+do
+	local c, dropped = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
+	if c and dropped then
+		cfg = c
+		save_config(true)
+	end
+end

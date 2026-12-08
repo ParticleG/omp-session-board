@@ -65,6 +65,10 @@ do
 		and config.preset_name("status", nil) == "presets.status(default=status)"
 		and config.template_name("prompts", "risks", "") == "templates.prompts.risks(default=risks)")
 	check("a label equal to the id (older backends) is a built-in name too", config.column_name("goal", "goal") == "columns.goal(default=goal)")
+	check("an English name older files spelled out is a built-in name too (state files of exited sessions)",
+		config.column_name("waitingOnMe", "Waiting on me") == "columns.waitingOnMe(default=waitingOnMe)"
+			and config.preset_name("status", "Status card") == "presets.status(default=status)"
+			and config.template_name("commands", "tail", "Last 20 lines of the source") == "templates.commands.tail(default=tail)")
 	check("an own name shows as it is", config.column_name("goal", "My goal") == "My goal")
 end
 

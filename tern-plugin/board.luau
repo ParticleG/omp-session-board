@@ -529,7 +529,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				id = omp or ("pane:" .. r.pane),
 				kind = "agent",
 				omp_id = omp,
-				title = r.title or base or i18n.t("session.agent_title", { pane = r.pane }),
+				title = r.title or base or i18n.t("session.agent_title", { pane = tostring(r.pane) }),
 				cwd = r.cwd or "",
 				pane = r.pane,
 				tracking = false,
