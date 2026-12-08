@@ -1,7 +1,7 @@
 schema = 1
 id = "session-board"
 name = "Session Board"
-version = "0.4.1"
+version = "0.5.0"
 description = "Every omp session in one panel, grouped by who needs you; tracked ones show goal, your decisions, git work and what comes next."
 icon = "layout"
 host = "host.luau"
