@@ -66,6 +66,8 @@ export interface SessionMeta {
 	cwd: string;
 	sessionFile: string | null;
 	pid: number;
+	/** The extension's version, which the state file names for the board. */
+	version: string;
 	pane: number | null;
 }
 
@@ -656,6 +658,7 @@ export class Tracker {
 				cwd: this.#meta.cwd,
 				sessionFile: this.#meta.sessionFile,
 				pid: this.#meta.pid,
+				version: this.#meta.version,
 				pane: this.#meta.pane,
 				model: this.model,
 				now: this.#deps.now(),
@@ -663,7 +666,7 @@ export class Tracker {
 		state.title = this.#meta.title;
 		state.cwd = this.#meta.cwd;
 		state.sessionFile = this.#meta.sessionFile;
-		state.backend.pid = this.#meta.pid;
+		state.backend = { kind: "omp", pid: this.#meta.pid, version: this.#meta.version };
 		state.tern.pane = this.#meta.pane;
 		state.resume = { argv: ["omp", "--resume", this.#meta.sessionId], cwd: this.#meta.cwd };
 		state.writer.model = this.model;

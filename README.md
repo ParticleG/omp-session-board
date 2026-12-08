@@ -5,39 +5,48 @@ you track.
 
 ![The board: groups by who needs you, a tracked card opened to its columns, a jump to Exited, the writer model menu and the settings pages](docs/media/board.gif)
 
-The project has two halves that only share a [data contract](docs/contract.md):
+The project has two halves that only share a [data contract](docs/contract.md), shipped as one Tern plugin:
 
-- `omp-extension/`: the backend, an omp extension. Every omp main session publishes what its agent is doing; a
-  tracked one also keeps the columns of the active preset.
+- `tern-plugin/omp-extension/`: the backend, an omp extension. Every omp main session publishes what its agent is
+  doing; a tracked one also keeps the columns of the active preset.
 - `tern-plugin/`: the frontend, a Tern plugin. The board is a host-half block, so it opens and takes clicks in
   every window, remote clients included, even when the plugin is only installed on the host. Its window half
   lists every coding agent Tern runs on this machine (`cx.agents:list()`, the source of Tern's own agent panel),
-  so agents without the extension, other agent programs included, show too.
+  so agents without the extension, other agent programs included, show too. It also has omp load the extension
+  and keeps both up to date.
 
 Another frontend (a web page) or backend (another agent) only has to read or write the same files.
 
 ## Install
 
-Requires omp and Tern 0.9 or newer, on the machine that runs the sessions. Install both halves from GitHub:
+Requires omp, Tern 0.9 or newer and git, on the machine that runs the sessions:
 
 ```sh
-omp plugin install github:ParticleG/omp-session-board
 tern plugin install github.com/ParticleG/omp-session-board/tern-plugin
 ```
 
-Restart omp sessions to load the extension. Open the board with **Session Board** in the palette
-(`Ctrl+Alt+Shift+B` where the plugin is installed); a remote client opens it from the palette's block list and
-needs nothing installed.
+A few seconds after it loads, the plugin runs `omp plugin link` on its `omp-extension/` folder, so omp loads the
+extension as its plugin `omp-session-board` from there (Settings › Updates says how that went). An earlier
+`omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first, so omp loads one copy. Restart
+omp sessions to load the extension. Open the board with **Session Board** in the palette (`Ctrl+Alt+Shift+B`
+where the plugin is installed); a remote client opens it from the palette's block list and needs nothing installed.
 
-To update, run both again, the Tern one with `--force` (`omp plugin upgrade omp-session-board` also works). Both
-follow the `main` branch, so the halves stay at the same version. To pin a release, add its tag to the omp source;
-Tern installs only the default branch, so for Tern clone the tag and install its folder:
+To turn the extension off, `omp plugin disable omp-session-board`; the board leaves it that way. To remove
+everything: `omp plugin uninstall omp-session-board`, then `tern plugin remove session-board`.
 
-```sh
-omp plugin install github:ParticleG/omp-session-board#v0.3.1
-git clone --depth 1 --branch v0.3.1 https://github.com/ParticleG/omp-session-board
-tern plugin install --force ./omp-session-board/tern-plugin
-```
+## Updates
+
+The board asks GitHub for a newer version every 6 hours (Settings › Updates: hourly, daily, weekly or off), with
+`git ls-remote`. **Update to** picks what counts as newer: **Releases** (the newest `vX.Y.Z` release, the default)
+or **Latest commit** (the newest commit on `main`, released or not). When there is one, the head shows **Update
+to vX.Y.Z**; it asks first, then installs it: the new version is cloned into the plugin's data folder and handed
+to `tern plugin install --force`, which replaces the plugin and reloads the board. The omp extension comes with
+it. With **Install updates automatically** on, the board installs each update as soon as it finds it.
+
+Running omp sessions keep the extension they started with: cards of sessions on an older build show **restart**,
+and the head counts them. Exit such a session and run `omp --resume <id>` to load the new one.
+
+A copy linked from a git checkout (`tern plugin link`) is checked but never replaced; update it with `git pull`.
 
 ## The board
 
@@ -107,6 +116,9 @@ The gear opens Tern-style preferences, with search:
   stays in Done; the writer model, from the roles and models omp resolves or any selector you type, its fallback
   model and how much of its own history it keeps; automatic retries of a failed update (how many, the first wait,
   exponential backoff).
+- **Updates**: the installed version and the last check (**Check now**), an update to install, how often to check,
+  releases or the latest commit, automatic installs, and whether omp loads the extension from this plugin
+  (**Link** sets it up again).
 - **Columns**: the active preset; rename, duplicate or delete presets; per column its label, icon, what it reads
   (transcript, your messages, agent replies, last reply, tool calls, git work, nothing), how it is extracted (raw,
   a command fed the source on stdin, or a prompt for the writer model, each with presets to start from), its height,
@@ -134,33 +146,37 @@ the level configured for that role.
 
 ## Development
 
-Link the halves from a checkout instead of installing them (remove installed copies first:
-`omp plugin uninstall omp-session-board`, `tern plugin remove session-board`):
+Link the plugin from a checkout instead of installing it (remove an installed copy first:
+`tern plugin remove session-board`); it links the omp extension from the checkout too:
 
 ```sh
-omp plugin link ./omp-extension
 tern plugin link ./tern-plugin
 ```
 
 Checks:
 
 ```sh
-(cd omp-extension && bun install && bun test && bunx tsc --noEmit)
+(cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau tests/*.test.luau \
+       agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau \
+       release.luau update.luau extension.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)
 ```
+
+`OMP_SESSION_BOARD_UPSTREAM` (in Tern's environment) points update checks and installs at another git URL, such as
+a fork or a local test repository.
 
 The board block writes what it renders to `<tern state>/plugin-data/session-board/rendered.json`, so scripts can
 compare the board with the state files.
 
 ## Releasing
 
-1. Set the new version in `tern-plugin/plugin.toml`, `package.json` and `omp-extension/package.json` (a test checks
-   they agree; the board shows the plugin's).
-2. Run the checks, commit and push to `main`: both installs take `main`.
+1. Set the new version in `tern-plugin/plugin.toml` and `tern-plugin/omp-extension/package.json` (a test checks
+   they agree; the board shows the plugin's, each session's state file the extension's).
+2. Run the checks, commit and push to `main`.
 3. Tag and publish: `git tag vX.Y.Z && git push origin vX.Y.Z`, then `gh release create vX.Y.Z --notes-file NOTES.md`.
+   Boards on the Releases channel offer it at their next check.
 
 ## License
 

@@ -1,0 +1,99 @@
+--!strict
+-- Tests for release.luau under the plain `luau` CLI: luau tests/release.test.luau
+
+local release = require("../release")
+
+local failures = 0
+local function check(name: string, cond: boolean)
+	if cond then
+		print("ok   " .. name)
+	else
+		failures += 1
+		print("FAIL " .. name)
+	end
+end
+
+check("versions compare by number, not text", release.newer("0.10.0", "0.9.9") and not release.newer("0.9.9", "0.10.0"))
+check("an equal version is not newer", not release.newer("v1.2.3", "1.2.3"))
+check("pre-releases and junk are never newer", not release.newer("1.3.0-rc1", "1.2.3") and not release.newer("main", "1.2.3"))
+check("any release is newer than an unreadable version", release.newer("0.0.1", "?"))
+
+local TAGS = table.concat({
+	"1111111111111111111111111111111111111111\trefs/tags/v0.3.0",
+	"2222222222222222222222222222222222222222\trefs/tags/v0.10.0",
+	"3333333333333333333333333333333333333333\trefs/tags/v0.9.1",
+	"4444444444444444444444444444444444444444\trefs/tags/v1.0.0-rc1",
+	"5555555555555555555555555555555555555555\trefs/tags/nightly",
+}, "\n") .. "\n"
+local p = release.from_tags(TAGS, "0.3.1")
+check("the newest release tag is the update", p ~= nil and p.ref == "v0.10.0" and p.version == "0.10.0" and p.label == "v0.10.0")
+check("no update when the newest release is installed", release.from_tags(TAGS, "0.10.0") == nil)
+check("no update from a newer installed copy", release.from_tags(TAGS, "0.11.0") == nil)
+check("no tags, no update", release.from_tags("", "0.1.0") == nil)
+
+local TIP = "abcdef0123456789abcdef0123456789abcdef01"
+local HEAD = TIP .. "\trefs/heads/main\n"
+local sha, pending = release.from_head(HEAD, nil)
+check("main's tip is an update when the installed commit is unknown", sha == TIP and pending ~= nil
+	and pending.ref == "main" and pending.sha == TIP and pending.label == "main @abcdef0")
+sha, pending = release.from_head(HEAD, TIP)
+check("main's tip installed: no update", sha == TIP and pending == nil)
+sha, pending = release.from_head("", TIP)
+check("no main in the answer: nothing to say", sha == nil and pending == nil)
+
+local prefs = release.prefs(nil)
+check("defaults: releases, every 6 hours, ask first", prefs.every == "6h" and prefs.channel == "release" and prefs.auto == false)
+check("unknown settings fall back", release.prefs({ every = "2m", channel = "beta", auto = "yes" }).every == "6h"
+	and release.prefs({ channel = "beta" }).channel == "release" and release.prefs({ auto = "yes" }).auto == false)
+check("a check is due when none ran", release.due(prefs, nil, 1000))
+check("not due within the interval", not release.due(prefs, 1000, 1000 + 6 * 3600 - 1))
+check("due once the interval passed", release.due(prefs, 1000, 1000 + 6 * 3600))
+check("never due when checks are off", not release.due(release.prefs({ every = "off" }), nil, 1000))
+
+local function info(over: { [string]: any }): release.Info
+	local i: { [string]: any } = {
+		version = "0.4.0",
+		sha = nil,
+		checkout = nil,
+		prefs = prefs,
+		checked_at = nil,
+		checking = false,
+		pending = nil,
+		installing = nil,
+		outcome = nil,
+		omp = { state = "ours" },
+	}
+	for k, v in over do
+		i[k] = v
+	end
+	return i :: any
+end
+
+local update = { label = "v0.5.0", ref = "v0.5.0", version = "0.5.0" }
+local offer = release.offer(info({ pending = update }))
+check("an installed copy offers the update", offer ~= nil and offer.label == "Update to v0.5.0" and not offer.busy)
+check("a git checkout offers no install", release.offer(info({ pending = update, checkout = "/src/board" })) == nil)
+local busy = release.offer(info({ pending = update, installing = "v0.5.0" }))
+check("an install under way shows instead", busy ~= nil and busy.busy and busy.label == "Updating to v0.5.0…")
+check("nothing to offer when up to date", release.offer(info({})) == nil)
+
+local now = 100000
+check("status: an update is out", release.status(info({ pending = update }), now) == "v0.5.0 is out; you have v0.4.0.")
+check("status: a checkout updates with git pull", string.find(release.status(info({ pending = update, checkout = "/src/board" }), now), "git pull", 1, true) ~= nil)
+check("status: up to date says when it checked", release.status(info({ checked_at = now - 300 }), now) == "Up to date · checked 5m ago")
+check("status: a failed check says why", release.status(info({
+	checked_at = now - 60,
+	outcome = { ok = false, at = now - 60, reason = "check_failed", detail = "offline" },
+}), now) == "Couldn't check for updates 1m ago: offline")
+check("status: a failed install wins over the pending update", release.status(info({
+	pending = update,
+	outcome = { ok = false, at = now, reason = "install_failed", detail = "exit 1", version = "v0.5.0" },
+}), now) == "The update to v0.5.0 failed just now: exit 1")
+check("status: the commit shows for main installs", release.status(info({ pending = update, sha = "0123456789abcdef" }), now)
+	== "v0.5.0 is out; you have v0.4.0 (0123456).")
+check("status: checks off", release.status(info({ prefs = release.prefs({ every = "off" }) }), now) == "Automatic checks are off")
+
+if failures > 0 then
+	error(failures .. " test(s) failed")
+end
+print("all passed")

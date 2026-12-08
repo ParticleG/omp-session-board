@@ -19,6 +19,18 @@ const HEARTBEAT_MS = 30_000;
 /** Roles offered in the board's model picker when they resolve to a model. */
 const ROLES = ["smol", "tiny", "default", "slow", "advisor", "commit", "plan", "task"];
 
+/** This extension's version, from its package.json: the board tells sessions running an older one. */
+function extensionVersion(): string {
+	try {
+		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "..", "package.json"), "utf8"));
+		const version = isRecord(parsed) ? parsed.version : undefined;
+		return typeof version === "string" ? version : "unknown";
+	} catch {
+		return "unknown";
+	}
+}
+const VERSION = extensionVersion();
+
 // The slice of omp's extension API this extension uses (docs: omp://extensions.md).
 interface SessionManagerView {
 	getSessionId(): string;
@@ -186,6 +198,7 @@ export default function sessionBoard(pi: Pi): void {
 			cwd,
 			sessionFile: sm.getSessionFile() ?? null,
 			pid: process.pid,
+			version: VERSION,
 			pane: ternPane(),
 		};
 	}

@@ -4,6 +4,7 @@
 -- groups of session cards, which scroll. Built from Tern's own kinds.
 
 local board = require("./board")
+local release = require("./release")
 
 local ui = tern.ui
 
@@ -20,8 +21,10 @@ export type HeadInfo = {
 	model_label: string,
 	model_options: { { id: string, label: string, detail: string? } },
 	wide: boolean,
-	-- Why the board may be missing agents, shown under the legend.
-	notice: string?,
+	-- What the board says under the legend: missing agents, sessions to restart, setup problems.
+	notices: { string },
+	-- An update to install, or the one being installed.
+	offer: release.Offer?,
 	home: string?,
 	now: number,
 }
@@ -121,6 +124,18 @@ end
 function view.head(model: board.Model, info: HeadInfo, vs: ViewState): Node
 	local shown = model.total - model.counts.archived
 	local tools: { Node } = { model_menu(info, vs.model_menu) }
+	local offer = info.offer
+	if offer then
+		table.insert(tools, ui.button(if info.wide or offer.busy then offer.label else "Update", {
+			key = "update",
+			icon = "download",
+			variant = "primary",
+			size = "sm",
+			busy = offer.busy,
+			title = offer.title,
+			actions = { click = "update" },
+		}))
+	end
 	if info.wide then
 		table.insert(tools, text({ ui.span("v" .. board.VERSION, "dim mono") }, { key = "ver", wrap = "none" }))
 	end
@@ -140,8 +155,8 @@ function view.head(model: board.Model, info: HeadInfo, vs: ViewState): Node
 		bar(model),
 		legend(model, info),
 	}
-	if info.notice then
-		table.insert(rows, text({ ui.span(info.notice, "dim") }, { key = "notice" }))
+	for i, notice in info.notices do
+		table.insert(rows, text({ ui.span(notice, "dim") }, { key = "notice" .. i }))
 	end
 	return node("col", { key = "head", gap = "sm" }, rows)
 end
@@ -228,22 +243,35 @@ local function head(c: board.Card, info: HeadInfo): Node
 	local line2 = board.plain(c.attention or s.message or (if s.tracking then "" elseif s.omp_id then "Not tracked" else "Not an omp session: shown, not tracked"))
 	local where = board.short_path(s.cwd, info.home)
 	local avatar_tone = if st.tone == "muted" then nil else st.tone
-	return node("col", { key = "head", gap = "none", grow = 1 }, {
-		node("row", { key = "l1", gap = "sm", align = "center" }, {
-			node("avatar", {
-				key = "av",
-				variant = "square",
-				size = "xs",
-				icon = if s.omp_id then "app-omp" else "sparkle",
-				status = avatar_tone,
-				title = s.title,
-			}),
-			text({ ui.span(s.title, "strong") }, { key = "t", truncate = "end", grow = 1 }),
-			text({ ui.span(if when then board.age(math.max(0, info.now - when)) .. " ago" else "", "muted") }, {
-				key = "age",
-				wrap = "none",
-			}),
+	local l1: { Node } = {
+		node("avatar", {
+			key = "av",
+			variant = "square",
+			size = "xs",
+			icon = if s.omp_id then "app-omp" else "sparkle",
+			status = avatar_tone,
+			title = s.title,
 		}),
+		text({ ui.span(s.title, "strong") }, { key = "t", truncate = "end", grow = 1 }),
+	}
+	if board.outdated(s, info.now) then
+		table.insert(l1, text({ ui.span("restart", "warning") }, {
+			key = "old",
+			wrap = "none",
+			title = string.format(
+				"This omp runs %s of the board extension, this board v%s: exit it and run omp --resume %s to load it.",
+				if s.backend_version then "v" .. s.backend_version else "an older build",
+				board.VERSION,
+				s.omp_id or s.id
+			),
+		}))
+	end
+	table.insert(l1, text({ ui.span(if when then board.age(math.max(0, info.now - when)) .. " ago" else "", "muted") }, {
+		key = "age",
+		wrap = "none",
+	}))
+	return node("col", { key = "head", gap = "none", grow = 1 }, {
+		node("row", { key = "l1", gap = "sm", align = "center" }, l1),
 		node("row", { key = "l2", gap = "sm", align = "center" }, {
 			ui.badge(st.text, st.tone),
 			text({ ui.span(first_line(line2, 160), "muted") }, { key = "msg", truncate = "end", grow = 1, title = line2 }),

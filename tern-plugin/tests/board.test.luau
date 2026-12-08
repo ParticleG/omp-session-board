@@ -241,6 +241,22 @@ do
 	check("a pause between checks starts the watch over", #board.due(watching, candidates, {}, t + 4000, t + 200) == 0)
 end
 
+-- sessions running another build of the extension
+do
+	board.VERSION = "0.4.0"
+	local current = raw("current", {})
+	current.backend = { kind = "omp", pid = 1, version = "0.4.0" }
+	local older = raw("older", {})
+	older.backend = { kind = "omp", pid = 2, version = "0.3.1" }
+	local before = raw("before", {}) -- an extension before 0.4.0 writes no version
+	local gone = raw("gone", { live = false, ended_ago = 60 })
+	check("a session on this build is current", not board.outdated(parse(current), NOW))
+	check("a session on another build is outdated", board.outdated(parse(older), NOW) and parse(older).backend_version == "0.3.1")
+	check("a session whose extension names no version is outdated", board.outdated(parse(before), NOW))
+	check("an exited session needs no restart", not board.outdated(parse(gone), NOW))
+	board.VERSION = "?"
+end
+
 -- helpers
 check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")

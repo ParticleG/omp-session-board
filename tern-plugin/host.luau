@@ -9,7 +9,10 @@
 local agents = require("./agents")
 local board = require("./board")
 local config = require("./config")
+local extension = require("./extension")
+local release = require("./release")
 local settings = require("./settings")
+local update = require("./update")
 local view = require("./view")
 
 -- One version for the head and settings: the manifest's (relative paths resolve in the plugin dir).
@@ -498,7 +501,9 @@ local function run_confirm(state: BlockState)
 	if not c then
 		return
 	end
-	if c.act == "untrack" then
+	if c.act == "update" then
+		update.install()
+	elseif c.act == "untrack" then
 		local s = find(c.value)
 		if s then
 			untrack(s)
@@ -514,6 +519,14 @@ local function run_confirm(state: BlockState)
 end
 
 local function apply_setting(state: BlockState, row: string, value: any)
+	if string.sub(row, 1, 2) == "u:" then
+		local defaults: { [string]: any } = { ["u:every"] = release.DEFAULT_INTERVAL, ["u:channel"] = "release", ["u:auto"] = false }
+		if value == nil then
+			value = defaults[row]
+		end
+		update.apply(row, value)
+		return
+	end
 	local c = cfg
 	if not c then
 		return
@@ -574,6 +587,19 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 		return
 	elseif act == "cancel" then
 		state.confirm = nil
+		return
+	elseif act == "update" then
+		local info = update.info()
+		local p = info.pending
+		if p and not info.installing and not info.checkout then
+			state.confirm = {
+				act = "update",
+				value = p.ref,
+				title = "Update Session Board to " .. p.label .. "?",
+				sub = "Installs it over " .. release.installed(info) .. " and reloads the board; the omp extension comes with it. Running omp sessions keep the old extension until you restart them.",
+				action = "Update",
+			}
+		end
 		return
 	elseif act == "confirm" then
 		run_confirm(state)
@@ -677,18 +703,41 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		table.insert(options, 1, { id = current, label = current, detail = "current" })
 	end
 	local short = if resolved then string.match(resolved, "([^/]+)$") else nil
+	local now = os.time()
+	local notices: { string } = {}
+	if not feed_fresh then
+		table.insert(notices, if inventory
+			then "No Tern window on this machine reports agent states: sessions without the board extension show as working or idle only."
+			else "Only sessions with the omp board extension show: no Tern window on this machine reports agent states.")
+	end
+	local outdated = 0
+	for _, s in sessions do
+		if board.outdated(s, now) then
+			outdated += 1
+		end
+	end
+	if outdated > 0 then
+		table.insert(notices, string.format(
+			"%d omp session%s still run%s an older board extension (marked restart): exit and run omp --resume to load v%s.",
+			outdated,
+			if outdated == 1 then "" else "s",
+			if outdated == 1 then "s" else "",
+			board.VERSION
+		))
+	end
+	local link = extension.state()
+	if link.state == "failed" then
+		table.insert(notices, release.omp_status(link))
+	end
 	return {
 		model = current,
 		model_label = if short and cx.cols >= NARROW_COLS then current .. " · " .. short else current,
 		model_options = options,
 		wide = cx.cols >= NARROW_COLS,
-		notice = if feed_fresh
-			then nil
-			elseif inventory
-			then "No Tern window on this machine reports agent states: sessions without the board extension show as working or idle only."
-			else "Only sessions with the omp board extension show: no Tern window on this machine reports agent states.",
+		notices = notices,
+		offer = release.offer(update.info()),
 		home = HOME,
-		now = os.time(),
+		now = now,
 	}
 end
 
@@ -727,7 +776,7 @@ tern.block.define("board", {
 		local dock: Node? = if state.confirm then view.confirm(state.confirm) else nil
 		if state.mode == "settings" then
 			return {
-				main = tern.ui.col({ settings.view(cfg, models, state.set, DIR) }),
+				main = tern.ui.col({ settings.view(cfg, models, state.set, DIR, update.info(), os.time()) }),
 				dock = dock,
 			}
 		end
@@ -767,3 +816,7 @@ tern.block.define("board", {
 		return { collapsed = state.collapsed, open = if next(open) == nil then tern.json.null else open }
 	end,
 })
+
+update.on_change(render_all)
+extension.on_change(render_all)
+update.start()

@@ -109,7 +109,7 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 			retryDelaysMs: [0, 0],
 			sessionFile: () => self.ompFile,
 		},
-		{ sessionId: ID, title: "demo", cwd, sessionFile: ompFile, pid: 1, pane: 7 },
+		{ sessionId: ID, title: "demo", cwd, sessionFile: ompFile, pid: 1, pane: 7, version: "1.2.3" },
 		restored,
 	);
 	const self: Harness = {
@@ -148,7 +148,14 @@ describe("presence", () => {
 		await h.tracker.start();
 		let state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
-		expect(state).toMatchObject({ tracking: false, live: true, columns: [], activity: { state: "idle" }, tern: { pane: 7 } });
+		expect(state).toMatchObject({
+			tracking: false,
+			live: true,
+			columns: [],
+			activity: { state: "idle" },
+			tern: { pane: 7 },
+			backend: { kind: "omp", pid: 1, version: "1.2.3" },
+		});
 
 		await h.tracker.onInput("please do X");
 		await h.tracker.onActivity("waiting", "Pick A or B?");
@@ -206,7 +213,7 @@ describe("presence", () => {
 				persist: () => {},
 				log: () => {},
 			},
-			{ sessionId: ID, title: "demo", cwd: dir, sessionFile: null, pid: 2, pane: 7 },
+			{ sessionId: ID, title: "demo", cwd: dir, sessionFile: null, pid: 2, pane: 7, version: "0.0.0-test" },
 			null,
 		);
 		await again.start();

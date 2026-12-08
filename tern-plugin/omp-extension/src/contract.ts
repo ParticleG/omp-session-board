@@ -94,7 +94,8 @@ export interface SessionState {
 	title: string;
 	cwd: string;
 	sessionFile: string | null;
-	backend: { kind: string; pid: number };
+	/** `version`: the extension's; absent from files of backends before 0.4.0. */
+	backend: { kind: string; pid: number; version?: string };
 	tern: { pane: number | null };
 	/** False: presence only (no columns, no writer); the session is listed but not summarised. */
 	tracking: boolean;
@@ -127,6 +128,7 @@ export interface NewStateInput {
 	cwd: string;
 	sessionFile: string | null;
 	pid: number;
+	version: string;
 	pane: number | null;
 	model: string;
 	now: string;
@@ -139,7 +141,7 @@ export function newState(input: NewStateInput): SessionState {
 		title: input.title,
 		cwd: input.cwd,
 		sessionFile: input.sessionFile,
-		backend: { kind: "omp", pid: input.pid },
+		backend: { kind: "omp", pid: input.pid, version: input.version },
 		tern: { pane: input.pane },
 		tracking: false,
 		live: true,

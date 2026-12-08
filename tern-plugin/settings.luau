@@ -6,6 +6,7 @@
 
 local board = require("./board")
 local config = require("./config")
+local release = require("./release")
 
 local ui = tern.ui
 
@@ -311,6 +312,76 @@ local function columns(cfg: config.Config): { any }
 	return sections
 end
 
+local function updates(info: release.Info, now: number): { any }
+	local intervals: { any } = {}
+	for _, i in release.INTERVALS do
+		table.insert(intervals, { value = i.id, label = i.label })
+	end
+	local rows: { any } = {
+		{
+			id = "u:check",
+			label = "Session Board " .. release.installed(info),
+			hint = release.status(info, now),
+			control = { k = "action", act = "row", label = "Check now" },
+		},
+	}
+	local p = info.pending
+	if p and not info.checkout and not info.installing then
+		table.insert(rows, {
+			id = "u:install",
+			label = "Install " .. p.label,
+			hint = "Replaces this copy and reloads the board. Running omp sessions keep the old extension until you restart them.",
+			control = { k = "action", act = "row", label = "Install" },
+		})
+	end
+	for _, r in {
+		{
+			id = "u:every",
+			label = "Check for updates",
+			hint = "How often the board asks GitHub for a newer version.",
+			changed = info.prefs.every ~= release.DEFAULT_INTERVAL,
+			defaultLabel = release.interval(release.DEFAULT_INTERVAL).label,
+			control = choice(info.prefs.every, intervals),
+		},
+		{
+			id = "u:channel",
+			label = "Update to",
+			hint = "Releases: only published versions. Latest commit: whatever is newest on main, released or not.",
+			changed = info.prefs.channel ~= "release",
+			defaultLabel = "Releases",
+			control = choice(info.prefs.channel, release.CHANNELS, "segmented"),
+		},
+		{
+			id = "u:auto",
+			label = "Install updates automatically",
+			hint = "Off: the board's head offers each update and installs it when you click. A copy linked from a git checkout is never replaced.",
+			changed = info.prefs.auto,
+			defaultLabel = "Off",
+			control = { k = "switch", on = info.prefs.auto },
+		},
+	} :: { any } do
+		table.insert(rows, r)
+	end
+	return {
+		{ id = "updates", title = "Updates", page = "updates", rows = rows },
+		{
+			id = "omp",
+			title = "omp extension",
+			page = "updates",
+			rows = {
+				{
+					id = "u:link",
+					label = "omp loads the extension",
+					hint = release.omp_status(info.omp),
+					control = if info.omp.state == "ours" or info.omp.state == "missing" or info.omp.state == "unknown"
+						then { k = "keys", keys = {} }
+						else { k = "action", act = "row", label = "Link" },
+				},
+			},
+		},
+	}
+end
+
 local function about(dir: string): { any }
 	return {
 		{
@@ -335,11 +406,15 @@ local LEADS: { [string]: string } = {
 	general = "How sessions get on the board and which model summarises them.",
 	columns = "The columns a tracked session's card shows: where each reads from and how it is extracted.",
 	about = "The board reads the state files the omp extension writes.",
+	updates = "New versions of the board and of the omp extension it ships.",
 }
 
-function settings.view(cfg: config.Config?, models: Models, st: State, dir: string): Node
+function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number): Node
 	local sections: { any }
-	if cfg == nil then
+	if st.page == "updates" and st.query == "" then
+		-- Updates do not need the board config.
+		sections = updates(upd, now)
+	elseif cfg == nil then
 		sections = {
 			{
 				id = "none",
@@ -364,6 +439,9 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 			table.insert(all, s)
 		end
 		for _, s in about(dir) do
+			table.insert(all, s)
+		end
+		for _, s in updates(upd, now) do
 			table.insert(all, s)
 		end
 		for _, s in all do
@@ -397,6 +475,7 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 			{ id = "general", label = "General", icon = "sliders", group = "Board" },
 			{ id = "columns", label = "Columns", icon = "columns", group = "Board" },
 			{ id = "about", label = "About", icon = "info", group = "Board" },
+			{ id = "updates", label = "Updates", icon = "download", group = "Board" },
 		},
 		page = st.page,
 		lead = LEADS[st.page],

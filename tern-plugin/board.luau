@@ -89,6 +89,9 @@ export type Session = {
 	-- Set by the host for an exited session whose omp session file is gone:
 	-- deleted (`/delete`, or by hand), never written (no reply yet), or none.
 	missing: boolean,
+	-- The board extension's version the session's omp runs (`backend.version`); nil
+	-- for an extension before 0.4.0 and for agents without a state file.
+	backend_version: string?,
 }
 
 export type Prefs = {
@@ -254,11 +257,18 @@ function board.parse(raw: any): Session?
 		resume_cwd = str(tbl(raw.resume).cwd) or str(raw.cwd) or "",
 		session_file = str(raw.sessionFile),
 		missing = false,
+		backend_version = str(tbl(raw.backend).version),
 	}
 end
 
 function board.exited(s: Session, now: number): boolean
 	return not s.live or s.heartbeat == nil or now - s.heartbeat > board.HEARTBEAT_STALE_S
+end
+
+-- Whether a running omp session runs another build of the board extension than
+-- this plugin ships: it loads the new one only when it restarts.
+function board.outdated(s: Session, now: number): boolean
+	return s.kind == "board" and not board.exited(s, now) and s.backend_version ~= board.VERSION
 end
 
 -- Words a writer uses to say nothing waits on the user, as the whole answer or

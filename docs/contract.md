@@ -36,7 +36,7 @@ Every omp main session publishes a file while it runs, tracked or not:
 | Field | Meaning |
 | --- | --- |
 | `sessionId`, `title`, `cwd`, `sessionFile` | Identity. `title` is the session name, else the folder name. `sessionFile` is the omp session file `omp --resume` reopens, `null` for an in-memory session; omp writes it only once the session holds a reply. |
-| `backend` | `{kind, pid}` of the process that writes the file. |
+| `backend` | `{kind, pid, version}` of the process that writes the file; `version` is the extension's (absent from backends before 0.4.0), so a frontend can tell which sessions still run an older one. |
 | `tern.pane` | Tern pane id the backend runs in (`TERN_PANE`), or `null` outside Tern. |
 | `live`, `endedAt` | `live` is `false` once the backend exited cleanly. |
 | `heartbeatAt` | Refreshed at least every 30 s while the backend runs. A live file whose heartbeat is older than 120 s belongs to a process that died without exiting. |
