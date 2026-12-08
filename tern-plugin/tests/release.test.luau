@@ -1,6 +1,7 @@
 --!strict
 -- Tests for release.luau under the plain `luau` CLI: luau tests/release.test.luau
 
+require("./i18n_stub")
 local release = require("../release")
 
 local failures = 0
@@ -71,27 +72,30 @@ end
 
 local update = { label = "v0.5.0", ref = "v0.5.0", version = "0.5.0" }
 local offer = release.offer(info({ pending = update }))
-check("an installed copy offers the update", offer ~= nil and offer.label == "Update to v0.5.0" and not offer.busy)
+check("an installed copy offers the update", offer ~= nil and offer.label == "updates.offer.label(version=v0.5.0)" and not offer.busy)
 check("a git checkout offers no install", release.offer(info({ pending = update, checkout = "/src/board" })) == nil)
 local busy = release.offer(info({ pending = update, installing = "v0.5.0" }))
-check("an install under way shows instead", busy ~= nil and busy.busy and busy.label == "Updating to v0.5.0…")
+check("an install under way shows instead", busy ~= nil and busy.busy and busy.label == "updates.updating(version=v0.5.0)")
 check("nothing to offer when up to date", release.offer(info({})) == nil)
 
 local now = 100000
-check("status: an update is out", release.status(info({ pending = update }), now) == "v0.5.0 is out; you have v0.4.0.")
-check("status: a checkout updates with git pull", string.find(release.status(info({ pending = update, checkout = "/src/board" }), now), "git pull", 1, true) ~= nil)
-check("status: up to date says when it checked", release.status(info({ checked_at = now - 300 }), now) == "Up to date · checked 5m ago")
+check("status: an update is out", release.status(info({ pending = update }), now)
+	== "updates.status.available(installed=updates.installed.version(version=0.4.0), version=v0.5.0)")
+check("status: a checkout updates with git pull", release.status(info({ pending = update, checkout = "/src/board" }), now)
+	== "updates.status.checkout(command=git pull, path=/src/board, version=v0.5.0)")
+check("status: up to date says when it checked", release.status(info({ checked_at = now - 300 }), now)
+	== "updates.status.checked(when=time.ago(age=ago:300))")
 check("status: a failed check says why", release.status(info({
 	checked_at = now - 60,
 	outcome = { ok = false, at = now - 60, reason = "check_failed", detail = "offline" },
-}), now) == "Couldn't check for updates 1m ago: offline")
+}), now) == "updates.status.check_failed(detail=offline, when=time.ago(age=ago:60))")
 check("status: a failed install wins over the pending update", release.status(info({
 	pending = update,
 	outcome = { ok = false, at = now, reason = "install_failed", detail = "exit 1", version = "v0.5.0" },
-}), now) == "The update to v0.5.0 failed just now: exit 1")
+}), now) == "updates.status.install_failed(detail=exit 1, version=v0.5.0, when=time.just_now)")
 check("status: the commit shows for main installs", release.status(info({ pending = update, sha = "0123456789abcdef" }), now)
-	== "v0.5.0 is out; you have v0.4.0 (0123456).")
-check("status: checks off", release.status(info({ prefs = release.prefs({ every = "off" }) }), now) == "Automatic checks are off")
+	== "updates.status.available(installed=updates.installed.commit(commit=0123456, version=0.4.0), version=v0.5.0)")
+check("status: checks off", release.status(info({ prefs = release.prefs({ every = "off" }) }), now) == "updates.status.off")
 
 if failures > 0 then
 	error(failures .. " test(s) failed")

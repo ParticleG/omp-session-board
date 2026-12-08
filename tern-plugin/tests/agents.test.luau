@@ -2,6 +2,7 @@
 -- Tests for agents.luau and board.with_agents under the plain `luau` CLI:
 -- luau tests/agents.test.luau
 
+require("./i18n_stub")
 local agents = require("../agents")
 local board = require("../board")
 

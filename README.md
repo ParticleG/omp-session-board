@@ -133,6 +133,18 @@ The gear opens Tern-style preferences, with search:
 Three presets ship: **Status card** (Goal, Decided, Done, In progress, Waiting on me, Next), **Compact** (Goal,
 Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).
 
+## Languages
+
+The board speaks Tern's language: English and Simplified Chinese ship (`tern-plugin/locales/en.toml` and
+`zh-Hans.toml`), and Tern redraws the board when its language changes. Built-in presets, columns and templates are
+named in that language (the files keep only their ids); a name you give one stays as you typed it. Prompt columns
+are written in the language you write to the agent in. A board opened from a remote client speaks the host's
+language, since the host draws it. The omp extension's own messages (`/board`, the restart notice) stay English, as
+omp's are.
+
+To add a language, copy `en.toml` to `locales/<tag>.toml`, using the tag Tern reports (`zh-Hans`, not `zh-CN`), and
+translate it; a test checks that every catalog has the same keys and arguments.
+
 ## How prompt columns are written
 
 A separate writer model run by the extension, not omp's advisor (an advisor roster entry would replace the default
@@ -165,7 +177,7 @@ Checks:
 (cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau \
+       agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
        release.luau update.luau extension.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)
 ```

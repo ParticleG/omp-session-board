@@ -16,6 +16,7 @@
 -- omp lists no entry whose folder is gone, so the link a moved plugin folder
 -- left counts as none and is made again.
 
+local i18n = require("./i18n")
 local release = require("./release")
 
 local M = {}
@@ -54,9 +55,9 @@ end
 
 local function why(r: ProcessResult): string
 	if r.timed_out then
-		return "omp took too long"
+		return i18n.t("updates.error.timed_out", { command = "omp" })
 	end
-	return first_line(r.stderr) or first_line(r.stdout) or ("omp exited with " .. r.status)
+	return first_line(r.stderr) or first_line(r.stdout) or i18n.t("updates.error.exited", { command = "omp", status = r.status })
 end
 
 local function run(argv: { string }, done: (ProcessResult) -> ())
@@ -82,8 +83,10 @@ local function linked()
 	omp({ "link", DIR }, function(r)
 		running = false
 		if r.status ~= 0 then
-			tern.log.warn("session-board: linking the omp extension failed: " .. why(r) .. "; run: omp plugin link " .. DIR)
-			set("failed", nil, why(r) .. " (run: omp plugin link " .. DIR .. ")")
+			local command = "omp plugin link " .. DIR
+			local diagnostic = first_line(r.stderr) or first_line(r.stdout) or ("exit " .. r.status)
+			tern.log.warn("session-board: linking the omp extension failed: " .. diagnostic .. "; run: " .. command)
+			set("failed", nil, i18n.t("link.error.link", { detail = why(r), command = command }))
 			return
 		end
 		pcall(tern.kv.set, KV_LINKED, DIR)
@@ -102,7 +105,7 @@ function M.setup(asked: boolean)
 		local ok, doc = pcall(tern.json.decode, r.stdout)
 		if r.status ~= 0 or not ok or type(doc) ~= "table" or type(doc.npm) ~= "table" then
 			running = false
-			set("failed", nil, if r.status ~= 0 then why(r) else "omp plugin list --json gave no plugin list")
+			set("failed", nil, if r.status ~= 0 then why(r) else i18n.t("link.error.no_list", { command = "omp plugin list --json" }))
 			return
 		end
 		local entry: { path: string, enabled: boolean }? = nil
@@ -128,7 +131,7 @@ function M.setup(asked: boolean)
 			local kind, there, here = string.match(r2.stdout, "^(%a+)\n([^\n]*)\n([^\n]*)")
 			if kind == nil then
 				running = false
-				set("failed", nil, "could not resolve " .. found.path .. ": " .. why(r2))
+				set("failed", nil, i18n.t("link.error.resolve", { path = found.path, detail = why(r2) }))
 			elseif there == here then
 				running = false
 				pcall(tern.kv.set, KV_LINKED, DIR)
@@ -145,7 +148,7 @@ function M.setup(asked: boolean)
 				omp({ "uninstall", PACKAGE }, function(r3)
 					if r3.status ~= 0 then
 						running = false
-						set("failed", nil, "uninstalling omp's own copy failed: " .. why(r3))
+						set("failed", nil, i18n.t("link.error.uninstall", { detail = why(r3) }))
 						return
 					end
 					linked()

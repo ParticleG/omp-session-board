@@ -4,6 +4,8 @@
 -- groups of session cards, which scroll. Built from Tern's own kinds.
 
 local board = require("./board")
+local config = require("./config")
+local i18n = require("./i18n")
 local release = require("./release")
 
 local ui = tern.ui
@@ -29,7 +31,8 @@ export type HeadInfo = {
 	now: number,
 }
 
-export type Confirm = { act: string, value: string, title: string, sub: string, action: string }
+-- Resolve the labels during rendering so even an open dialog follows a locale change.
+export type Confirm = { act: string, value: string, labels: () -> (string, string, string) }
 
 local function node(kind: string, props: { [string]: any }, children: { Node }?): Node
 	return ui.node(kind, props, children)
@@ -65,14 +68,14 @@ local function legend(model: board.Model, info: HeadInfo): Node
 	for _, g in model.groups do
 		local n = model.counts[g.id]
 		if n > 0 or g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working" or g.id == "done" or g.id == "idle" then
-			local spans = { ui.span("● ", g.token), ui.span(tostring(n), "strong") }
+			local spans = { ui.span("● ", g.token), ui.span(i18n.number(n), "strong") }
 			if info.wide then
 				table.insert(spans, ui.span(" " .. g.label, "muted"))
 			end
 			table.insert(entries, text(spans, {
 				key = "lg-" .. g.id,
 				wrap = "none",
-				title = string.format("%d %s: show the group", n, g.label),
+				title = i18n.t("head.show_group", { count = n, group = g.label }),
 				actions = { click = "jump=" .. g.id },
 			}))
 		end
@@ -94,18 +97,18 @@ local function bar(model: board.Model): Node
 		end
 	end
 	if #parts == 0 then
-		return node("meter", { key = "bar", size = "md", value = 0, title = "No agents" })
+		return node("meter", { key = "bar", size = "md", value = 0, title = i18n.t("head.no_agents") })
 	end
 	return node("meter", { key = "bar", size = "md", parts = parts })
 end
 
 local function model_menu(info: HeadInfo, open: boolean): Node
-	local items: { any } = { { header = "Writer model" } }
+	local items: { any } = { { header = i18n.t("head.writer_model") } }
 	for _, o in info.model_options do
 		table.insert(items, { id = "model:" .. o.id, label = o.label, detail = o.detail, radio = "model", checked = o.id == info.model })
 	end
 	table.insert(items, "-")
-	table.insert(items, { id = "settings", label = "Settings…", icon = "sliders" })
+	table.insert(items, { id = "settings", label = i18n.t("head.settings_menu"), icon = "sliders" })
 	return node("menu", {
 		key = "model",
 		text = info.model_label,
@@ -116,7 +119,7 @@ local function model_menu(info: HeadInfo, open: boolean): Node
 		align = "end",
 		variant = "dense",
 		open = open,
-		title = "Model that writes the columns of tracked sessions",
+		title = i18n.t("head.writer_tooltip"),
 		items = items,
 	})
 end
@@ -126,7 +129,7 @@ function view.head(model: board.Model, info: HeadInfo, vs: ViewState): Node
 	local tools: { Node } = { model_menu(info, vs.model_menu) }
 	local offer = info.offer
 	if offer then
-		table.insert(tools, ui.button(if info.wide or offer.busy then offer.label else "Update", {
+		table.insert(tools, ui.button(if info.wide or offer.busy then offer.label else i18n.t("head.update"), {
 			key = "update",
 			icon = "download",
 			variant = "primary",
@@ -144,12 +147,12 @@ function view.head(model: board.Model, info: HeadInfo, vs: ViewState): Node
 		icon = "gear",
 		variant = "quiet",
 		size = "sm",
-		title = "Session Board settings",
+		title = i18n.t("head.settings_tooltip"),
 		actions = { click = "settings" },
 	}))
 	local rows: { Node } = {
 		node("row", { key = "top", justify = "between", align = "center", gap = "sm" }, {
-			text({ ui.span("Agents", "title"), ui.span("  " .. shown, "muted num") }, { key = "name", wrap = "none" }),
+			text({ ui.span(i18n.t("head.agents"), "title"), ui.span("  " .. i18n.number(shown), "muted num") }, { key = "name", wrap = "none" }),
 			node("row", { key = "tools", gap = "sm" }, tools),
 		}),
 		bar(model),
@@ -163,15 +166,17 @@ end
 
 -- ---- cards ----
 
-local STATUS: { [string]: { text: string, tone: string } } = {
-	need = { text = "Question", tone = "error" },
-	working = { text = "Working", tone = "accent" },
-	done = { text = "Finished", tone = "success" },
-	idle = { text = "Idle", tone = "muted" },
-	exited = { text = "Exited", tone = "muted" },
+local STATUS = {
+	need = { key = "card.question", tone = "error" },
+	working = { key = "card.working", tone = "accent" },
+	done = { key = "card.finished", tone = "success" },
+	idle = { key = "card.idle", tone = "muted" },
+	exited = { key = "card.exited", tone = "muted" },
+	act = { key = "card.to_do", tone = "info" },
+	decide = { key = "card.decide", tone = "warning" },
 }
 
-local function status_of(c: board.Card): { text: string, tone: string }
+local function status_of(c: board.Card): { key: string, tone: string }
 	local s = c.session
 	if c.exited then
 		return STATUS.exited
@@ -181,10 +186,10 @@ local function status_of(c: board.Card): { text: string, tone: string }
 		return STATUS.working
 	elseif c.ask == "act" then
 		-- The turn ended, and the attention column names a step only you can take.
-		return { text = "To do", tone = "info" }
+		return STATUS.act
 	elseif c.attention then
 		-- The turn ended, and the attention column says what you have to decide.
-		return { text = "Decide", tone = "warning" }
+		return STATUS.decide
 	elseif s.activity == "done" then
 		return STATUS.done
 	end
@@ -208,29 +213,29 @@ local function actions(c: board.Card): Node
 	local s = c.session
 	local buttons: { Node } = {}
 	if not s.tracking and not c.exited and s.omp_id then
-		table.insert(buttons, ui.button("Track", {
+		table.insert(buttons, ui.button(i18n.t("card.track"), {
 			key = "track",
 			icon = "plus",
 			size = "sm",
-			title = "Track this session: summarise it on the board",
+			title = i18n.t("card.track_tooltip"),
 			actions = { click = "track=" .. s.id },
 		}))
 	end
 	if c.exited then
-		table.insert(buttons, icon_button("resume", s.id, "play", "Resume in a new tab"))
+		table.insert(buttons, icon_button("resume", s.id, "play", i18n.t("card.resume_tooltip")))
 	elseif s.pane then
-		table.insert(buttons, icon_button("go", s.id, "arrow-right", "Go to the session"))
+		table.insert(buttons, icon_button("go", s.id, "arrow-right", i18n.t("card.go_tooltip")))
 	end
 	if c.group == "archived" then
-		table.insert(buttons, icon_button("show", s.id, "eye", "Show it again"))
+		table.insert(buttons, icon_button("show", s.id, "eye", i18n.t("card.show_tooltip")))
 	else
-		table.insert(buttons, icon_button("hide", s.id, "eye-off", "Hide it in Archived"))
+		table.insert(buttons, icon_button("hide", s.id, "eye-off", i18n.t("card.hide_tooltip")))
 	end
 	if s.tracking then
 		if c.exited then
-			table.insert(buttons, icon_button("delete", s.id, "trash", "Delete: stop tracking and remove the card"))
+			table.insert(buttons, icon_button("delete", s.id, "trash", i18n.t("card.delete_tooltip")))
 		else
-			table.insert(buttons, icon_button("stop", s.id, "stop", "Stop tracking (keeps the session listed)"))
+			table.insert(buttons, icon_button("stop", s.id, "stop", i18n.t("card.stop_tooltip")))
 		end
 	end
 	return node("row", { key = "end", gap = "xs" }, buttons)
@@ -240,7 +245,7 @@ local function head(c: board.Card, info: HeadInfo): Node
 	local s = c.session
 	local st = status_of(c)
 	local when = s.since_s or s.heartbeat
-	local line2 = board.plain(c.attention or s.message or (if s.tracking then "" elseif s.omp_id then "Not tracked" else "Not an omp session: shown, not tracked"))
+	local line2 = board.plain(c.attention or s.message or (if s.tracking then "" elseif s.omp_id then i18n.t("card.not_tracked") else i18n.t("card.not_omp")))
 	local where = board.short_path(s.cwd, info.home)
 	local avatar_tone = if st.tone == "muted" then nil else st.tone
 	local l1: { Node } = {
@@ -255,24 +260,23 @@ local function head(c: board.Card, info: HeadInfo): Node
 		text({ ui.span(s.title, "strong") }, { key = "t", truncate = "end", grow = 1 }),
 	}
 	if board.outdated(s, info.now) then
-		table.insert(l1, text({ ui.span("restart", "warning") }, {
+		table.insert(l1, text({ ui.span(i18n.t("card.restart"), "warning") }, {
 			key = "old",
 			wrap = "none",
-			title = string.format(
-				"This omp runs %s of the board extension, this board %s: run /restart in it to load it.",
-				board.build_label(s.backend_version, s.backend_commit),
-				board.build_label(board.VERSION, board.COMMIT)
-			),
+			title = i18n.t("card.restart_tooltip", {
+				extension = board.build_label(s.backend_version, s.backend_commit),
+				board = board.build_label(board.VERSION, board.COMMIT),
+			}),
 		}))
 	end
-	table.insert(l1, text({ ui.span(if when then board.age(math.max(0, info.now - when)) .. " ago" else "", "muted") }, {
+	table.insert(l1, text({ ui.span(if when then i18n.ago(when, info.now) else "", "muted") }, {
 		key = "age",
 		wrap = "none",
 	}))
 	return node("col", { key = "head", gap = "none", grow = 1 }, {
 		node("row", { key = "l1", gap = "sm", align = "center" }, l1),
 		node("row", { key = "l2", gap = "sm", align = "center" }, {
-			ui.badge(st.text, st.tone),
+			ui.badge(i18n.t(st.key), st.tone),
 			text({ ui.span(first_line(line2, 160), "muted") }, { key = "msg", truncate = "end", grow = 1, title = line2 }),
 			text({ ui.span(where, "path dim") }, { key = "at", truncate = "middle", max = { w = 0.4 }, title = s.cwd }),
 		}),
@@ -289,7 +293,7 @@ local function column_body(col: board.Column, info: HeadInfo): Node
 			local when = board.epoch(it.at)
 			table.insert(items, {
 				label = first_line(it.text, 240),
-				detail = it.detail or (if when then board.age(math.max(0, info.now - when)) .. " ago" else nil),
+				detail = it.detail or (if when then i18n.ago(when, info.now) else nil),
 				icon = it.icon or "dot",
 			})
 		end
@@ -301,7 +305,7 @@ local function column_body(col: board.Column, info: HeadInfo): Node
 			content = node("md", { key = "v", text = board.markdown(col.text) })
 		end
 	elseif col.status == "pending" then
-		content = text({ ui.span(if col.method == "prompt" then "Waiting for the writer…" else "Not read yet", "dim") }, { key = "v" })
+		content = text({ ui.span(if col.method == "prompt" then i18n.t("card.waiting_writer") else i18n.t("card.not_read"), "dim") }, { key = "v" })
 	else
 		content = text({ ui.span("—", "dim") }, { key = "v" })
 	end
@@ -316,19 +320,22 @@ end
 
 local function column(c: board.Card, col: board.Column, info: HeadInfo, card_id: string): Node
 	local updated = board.epoch(col.updatedAt)
-	local meta = col.status
+	local meta = i18n.t("card.column_status", { status = col.status })
 	if updated then
-		meta ..= " · " .. board.age(math.max(0, info.now - updated))
+		meta = i18n.t("card.column_meta", { status = meta, age = i18n.age(math.max(0, info.now - updated), info.now) })
 	end
 	local key = "c-" .. col.id
 	return node("section", { key = key, head = card_id .. "." .. key .. ".h", collapsible = true }, {
 		node("row", { key = "h", gap = "sm", align = "center" }, {
 			node("icon", { key = "i", name = col.icon }),
-			text({ ui.span(col.label, "strong") }, { key = "l", wrap = "none" }),
+			text({ ui.span(config.column_name(col.id, col.label), "strong") }, { key = "l", wrap = "none" }),
 			text({ ui.span(meta, COL_STATUS[col.status] or "muted") }, {
 				key = "m",
 				wrap = "none",
-				title = col.method .. " · " .. col.source,
+				title = i18n.t("card.column_origin", {
+					method = i18n.t("methods." .. col.method .. ".label", { default = col.method }),
+					source = i18n.t("sources." .. col.source .. ".label", { default = col.source }),
+				}),
 			}),
 		}),
 		column_body(col, info),
@@ -338,18 +345,18 @@ end
 local function writer_line(s: board.Session, now: number): Node
 	local tone = if s.writer_state == "failed" then "error" elseif s.writer_state == "running" then "accent" else "muted"
 	local spans = {
-		ui.span(s.preset or "preset", "muted"),
-		ui.span("  ·  turn ", "dim"),
-		ui.span(tostring(s.turn), "mono"),
-		ui.span("  ·  writer ", "dim"),
-		ui.span(s.writer_resolved or s.writer_model, "mono"),
-		ui.span("  " .. s.writer_state, tone),
+		ui.span(if s.preset_id then config.preset_name(s.preset_id, s.preset) else s.preset or i18n.t("card.preset"), "muted"),
+		ui.span("  ·  " .. i18n.t("card.turn", { count = s.turn }), "dim"),
+		ui.span("  ·  " .. i18n.t("card.writer"), "dim"),
+		ui.span(" " .. (s.writer_resolved or s.writer_model), "mono"),
+		ui.span("  " .. i18n.t("card.writer_state", { state = s.writer_state }), tone),
 	}
 	-- An exited session has no omp left to retry it.
 	local retry = s.writer_retry_at
 	if s.writer_state == "failed" and retry and not board.exited(s, now) then
 		local wait = retry - now
-		table.insert(spans, ui.span(if wait > 0 then "  ·  retry in " .. board.age(wait) else "  ·  retrying", "dim"))
+		local label = if wait > 0 then i18n.t("card.retry_in", { age = i18n.age(wait, now) }) else i18n.t("card.retrying")
+		table.insert(spans, ui.span("  ·  " .. label, "dim"))
 	end
 	return text(spans, { key = "meta", truncate = "end", title = s.writer_error or "" })
 end
@@ -389,7 +396,7 @@ function view.main(model: board.Model, info: HeadInfo, vs: ViewState, settings: 
 		local hidden = #g.cards == 0 or (g.id == "exited" and not settings.keep_exited)
 		table.insert(groups, node("section", {
 			key = g.id,
-			head = { ui.span(g.title, "strong"), ui.span("  " .. #g.cards, "muted num") },
+			head = { ui.span(g.title, "strong"), ui.span("  " .. i18n.number(#g.cards), "muted num") },
 			collapsible = true,
 			collapsed = vs.collapsed[g.id] == true,
 			hidden = hidden,
@@ -399,8 +406,8 @@ function view.main(model: board.Model, info: HeadInfo, vs: ViewState, settings: 
 		table.insert(groups, 1, node("empty", {
 			key = "empty",
 			icon = "app-omp",
-			title = "No omp sessions yet",
-			text = "Sessions show up here once omp runs with the session-board extension. Run /board in one to track it.",
+			title = i18n.t("view.empty_title"),
+			text = i18n.t("view.empty_body"),
 		}))
 	end
 	return node("col", { role = "session-board", gap = "md" }, {
@@ -410,22 +417,23 @@ function view.main(model: board.Model, info: HeadInfo, vs: ViewState, settings: 
 end
 
 function view.confirm(c: Confirm): Node
+	local title, sub, action = c.labels()
 	return node("col", { role = "session-board-dock" }, {
-		node("card", { key = "confirm", tone = "error", icon = "warn", head = c.title, ["end"] = "dock.confirm.end" }, {
+		node("card", { key = "confirm", tone = "error", icon = "warn", head = title, ["end"] = "dock.confirm.end" }, {
 			node("row", { key = "end", gap = "sm" }, {
-				ui.button("Cancel", { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel" } }),
-				ui.button(c.action, { key = "ok", variant = "danger", keys = { "enter" }, actions = { click = "confirm" } }),
+				ui.button(i18n.t("confirm.cancel"), { key = "cancel", variant = "quiet", keys = { "esc" }, actions = { click = "cancel" } }),
+				ui.button(action, { key = "ok", variant = "danger", keys = { "enter" }, actions = { click = "confirm" } }),
 			}),
-			text({ ui.span(c.sub, "muted") }, { key = "sub" }),
+			text({ ui.span(sub, "muted") }, { key = "sub" }),
 		}),
 	})
 end
 
 function view.title(model: board.Model): string
 	if model.counts.need > 0 then
-		return string.format("Session Board · %d need you", model.counts.need)
+		return i18n.t("view.need_you", { count = model.counts.need })
 	end
-	return string.format("Session Board · %d working", model.counts.working)
+	return i18n.t("view.working", { count = model.counts.working })
 end
 
 return view

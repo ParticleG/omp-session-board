@@ -1,0 +1,497 @@
+# Session Board messages, Simplified Chinese. Same keys as en.toml.
+
+[manifest]
+name = "会话看板"
+description = "把所有 omp 会话放在一个面板里，按是否需要你处理分组；已跟踪的会话还显示目标、你的决定、Git 工作和下一步。"
+
+[manifest.blocks.board]
+title = "会话看板"
+
+[columns]
+goal = "目标"
+decided = "已决定"
+done = "已完成"
+inProgress = "进行中"
+waitingOnMe = "等我处理"
+next = "下一步"
+diffstat = "改动"
+risks = "风险"
+new = "新栏目"
+
+[presets]
+status = "状态卡"
+compact = "精简"
+review = "审查"
+copy = "{name} 副本"
+custom = "自定义"
+
+[templates.prompts]
+goal = "目标"
+in_progress = "进行中"
+waiting_on_me = "等我处理"
+next = "下一步"
+decisions = "决定"
+risks = "风险"
+summary = "摘要"
+questions = "待解决的问题"
+
+[templates.commands]
+git_diff_stat = "git diff --stat"
+git_status = "git status --short"
+git_log = "git log（最近 10 条）"
+tail = "来源的最后 20 行"
+grep_todo = "来源中的 TODO 行"
+
+[methods.raw]
+label = "原样"
+detail = "按原样显示来源"
+
+[methods.command]
+label = "命令"
+detail = "对来源运行一条 shell 命令"
+
+[methods.prompt]
+label = "提示词"
+detail = "由写入模型撰写"
+
+[sources.transcript]
+label = "对话记录"
+detail = "对话内容（提示词栏目：上次更新以来的新内容）"
+
+[sources.user_messages]
+label = "你的消息"
+detail = "你输入的原文"
+
+[sources.assistant_messages]
+label = "智能体回复"
+detail = "智能体最近的回复"
+
+[sources.last_assistant]
+label = "最后一条回复"
+detail = "智能体最近的一条回复"
+
+[sources.tool_calls]
+label = "工具调用"
+detail = "最近的工具调用"
+
+[sources.git]
+label = "Git 工作"
+detail = "开始跟踪以来的提交和改动的文件"
+
+[sources.none]
+label = "无"
+detail = "用于不需要输入的命令"
+
+[groups.need]
+title = "需要你"
+legend = "需要你"
+
+[groups.decide]
+title = "待决定"
+legend = "待决定"
+
+[groups.act]
+title = "待办"
+legend = "待办"
+
+[groups.working]
+title = "工作中"
+legend = "工作中"
+
+[groups.done]
+title = "已完成"
+legend = "已完成"
+
+[groups.idle]
+title = "空闲"
+legend = "空闲"
+
+[groups.exited]
+title = "已退出"
+legend = "已退出"
+
+[groups.archived]
+title = "已归档"
+legend = "已归档"
+
+[build]
+older = "旧版本"
+
+[session]
+waiting_for_you = "等你处理"
+agent_title = "智能体 {pane}"
+
+[time]
+now = "现在"
+seconds = "{count} 秒"
+just_now = "刚刚"
+ago = "{age}前"
+
+[head]
+agents = "智能体"
+no_agents = "暂无智能体"
+show_group = "{group}：{count} 个会话，点击查看分组"
+writer_model = "写入模型"
+writer_tooltip = "为已跟踪会话撰写栏目内容的模型"
+settings_menu = "设置…"
+settings_tooltip = "会话看板设置"
+update = "更新"
+current = "当前使用"
+resolved_model = "{role} · {model}"
+
+[card]
+question = "待回答"
+working = "工作中"
+finished = "已完成"
+idle = "空闲"
+exited = "已退出"
+to_do = "待办"
+decide = "待决定"
+track = "跟踪"
+track_tooltip = "跟踪此会话，在看板上显示摘要"
+resume_tooltip = "在新标签页中恢复"
+go_tooltip = "前往会话"
+show_tooltip = "取消归档，重新显示此会话"
+hide_tooltip = "将此会话移至已归档分组"
+delete_tooltip = "删除：取消跟踪并移除卡片"
+stop_tooltip = "取消跟踪（会话仍保留在看板上）"
+not_tracked = "未跟踪"
+not_omp = "非 omp 会话：仅显示，不跟踪"
+restart = "重启"
+restart_tooltip = "此 omp 会话使用的看板扩展版本为 {extension}，当前看板版本为 {board}。请在会话中运行 /restart 加载新版本。"
+waiting_writer = "正在等待写入模型…"
+not_read = "尚未读取"
+column_status = "{status, select, fresh {已更新} stale {已过时} failed {失败} pending {待更新} other {{status}}}"
+column_meta = "{status} · {age}"
+column_origin = "{method} · {source}"
+preset = "方案"
+turn = "第 {count} 轮"
+writer = "写入模型"
+writer_state = "{state, select, idle {空闲} running {写入中} failed {失败} disabled {已禁用} other {{state}}}"
+retry_in = "{age}后重试"
+retrying = "正在重试"
+
+[toast]
+no_pane = "此会话没有对应的 Tern 窗格"
+go_failed = "无法前往「{title}」"
+no_resume = "「{title}」没有恢复命令"
+resume_failed = "无法恢复「{title}」"
+resuming = "正在恢复「{title}」"
+new_tab = "在「{target}」的新标签页中打开"
+only_omp = "只能跟踪 omp 会话"
+track_on_restart = "「{title}」重启后将开始跟踪"
+restart_body = "此 omp 会话使用的是旧版看板扩展，或尚未加载扩展。请在会话中运行 /restart。"
+tracking = "正在跟踪「{title}」"
+tracking_body = "写入模型处理完现有记录后，卡片会显示相应内容。"
+
+[confirm]
+cancel = "取消"
+keep_off_title = "关闭「保留已退出的会话」？"
+keep_off_delete = "这将删除 {count} 个已退出且受跟踪的会话的卡片和跟踪数据，不会影响运行中的会话。"
+keep_off_empty = "omp 退出后，对应的会话将从看板上移除。"
+delete_count = "删除 {count} 个"
+turn_off = "关闭"
+update_title = "将会话看板更新至 {version}？"
+update_body = "新版本将覆盖 {installed} 并重新加载看板，同时安装配套的 omp 扩展。运行中的 omp 会话仍会使用旧版扩展，直到你在会话中运行 /restart。"
+delete_title = "删除「{title}」？"
+delete_body = "卡片和跟踪数据将被移除。omp 会话本身会保留，恢复后默认不跟踪。"
+delete = "删除"
+stop_title = "取消跟踪「{title}」？"
+stop_body = "栏目和写入模型的历史记录将被移除。会话仍显示在看板上，但不再跟踪。"
+stop = "取消跟踪"
+
+[notice]
+no_feed_inventory = "本机没有 Tern 窗口报告智能体状态。未加载看板扩展的会话仅显示为工作中或空闲。"
+no_feed = "本机没有 Tern 窗口报告智能体状态，仅显示已加载 omp 看板扩展的会话。"
+restart = "{count, plural, other {还有 # 个 omp 会话使用旧版看板扩展（已标记为「重启」）。请在这些会话中运行 /restart 以加载 v{version}。}}"
+
+[view]
+empty_title = "暂无 omp 会话"
+empty_body = "加载 session-board 扩展的 omp 会话会显示在这里。在会话中运行 /board 即可跟踪它。"
+need_you = "会话看板 · {count} 个会话需要你"
+working = "会话看板 · {count} 个会话工作中"
+settings_title = "会话看板 · 设置"
+
+[window]
+open_failed = "无法打开会话看板"
+block_not_ready = "此主机上的看板区块尚未就绪。"
+board = "会话看板"
+need_you = "{count} 个会话需要你"
+
+[settings]
+title = "会话看板"
+
+[settings.about]
+version = "版本"
+folder = "看板目录"
+
+[settings.about.tracking]
+label = "如何跟踪会话"
+hint = "在 omp 会话中运行 /board，点击会话卡片上的「跟踪」，或开启「跟踪所有会话」。"
+
+[settings.actions]
+remove = "移除"
+duplicate = "复制"
+delete = "删除"
+add = "添加"
+check_now = "立即检查"
+install = "安装"
+link = "链接"
+
+[settings.column]
+label = "栏目名称"
+icon = "图标"
+method = "提取方式"
+command_template = "使用预设命令"
+prompt_template = "使用预设提示词"
+move_up = "上移"
+move_down = "下移"
+remove = "移除栏目"
+title = "{index} · {name}"
+add = "添加栏目"
+
+[settings.column.attention]
+label = "标记需要你处理的事项"
+hint = "一轮对话结束后，如果此栏目列出需要你处理的事项，会话就会移到「待决定」（需要选择、答复或批准）或「待办」（只有你能执行的步骤）。提示词栏目由写入模型判断归入哪组，其他栏目一律归入「待决定」。「需要你」仍由 Tern 决定，表示有对话框等你响应。"
+
+[settings.column.command]
+label = "命令"
+hint = "通过 sh -c 在会话目录中运行；源数据从标准输入传入。"
+
+[settings.column.height]
+label = "高度"
+hint = "栏目最多显示这么多行，超出部分可滚动查看，以便卡片大小保持不变。"
+
+[settings.column.limit]
+label = "保留数量"
+hint = "数据源保留的最近条目数（或会话记录行数）。"
+
+[settings.column.prompt]
+label = "提示词"
+hint = "说明写入模型应在此栏目中填写什么。"
+placeholder = "此栏目应显示什么内容？"
+
+[settings.column.source]
+label = "读取来源"
+hint = "此栏目从会话的哪个部分读取数据。"
+
+[settings.default]
+off = "关"
+on = "开"
+none = "无"
+history = "64K token"
+
+[settings.duration]
+days = "{count} 天"
+minutes = "{count} 分钟"
+
+[settings.empty]
+title = "尚无配置"
+
+[settings.empty.start]
+label = "启动一个 omp 会话"
+hint = "omp 扩展首次运行时会写入看板配置。"
+
+[settings.icons]
+pin = "图钉"
+message = "消息"
+commit = "提交"
+activity = "活动"
+bell = "铃铛"
+forward = "前进"
+warn = "警告"
+diff = "差异"
+list = "列表"
+note = "便笺"
+terminal = "终端"
+lightbulb = "灯泡"
+check = "对勾"
+help = "帮助"
+flame = "火焰"
+sparkle = "星光"
+branch = "分支"
+doc = "文档"
+
+[settings.lead]
+general = "设置如何跟踪会话，以及由哪个模型生成会话摘要。"
+columns = "设置已跟踪会话卡片显示的栏目，包括各栏目的数据来源和提取方式。"
+about = "看板从 omp 扩展写入的状态文件中读取数据。"
+updates = "检查并安装看板及其随附的 omp 扩展的新版本。"
+
+[settings.models]
+current = "当前"
+
+[settings.nav]
+updates = "更新"
+general = "常规"
+columns = "栏目"
+about = "关于"
+group = "看板"
+
+[settings.preset]
+column_count = "{count} 个栏目"
+name = "名称"
+delete = "删除方案"
+title = "方案"
+
+[settings.preset.active]
+label = "当前方案"
+hint = "已跟踪的会话会在下次心跳（每 30 秒一次）或运行时切换到此方案。"
+
+[settings.preset.new]
+label = "新建方案"
+hint = "复制当前方案并切换到副本。"
+
+[settings.retry]
+title = "写入模型重试"
+
+[settings.retry.backoff]
+label = "指数退避"
+hint = "每多重试一次，等待时间就翻倍，最长一小时。关闭后，每次重试的等待时间相同。"
+
+[settings.retry.count]
+label = "自动重试次数"
+hint = "更新失败后会自动重试指定次数；设为 0 则等到会话下次运行。更新成功后重新计数。"
+
+[settings.retry.delay]
+label = "首次重试前等待"
+hint = "如果服务提供方指定了重试时间（例如配额用尽时），写入模型会等到该时间再重试。"
+
+[settings.tracking]
+title = "跟踪"
+
+[settings.tracking.auto]
+label = "跟踪所有会话"
+hint = "新的 omp 会话无需运行 /board on 就会被跟踪，但仅存于内存的会话除外（omp --no-session 不会生成可用于恢复的会话文件）。仍可用 /board off 取消跟踪单个会话。"
+
+[settings.tracking.idle]
+label = "多久后从「已完成」转为「空闲」"
+hint = "运行结束后，如果你没查看会话，它会在「已完成」组中保留这么久。点击「前往」会立即标记为已查看。"
+
+[settings.tracking.keep_exited]
+label = "保留已退出的会话"
+hint = "omp 退出后，已跟踪的会话会留在「已退出」组，可点「恢复」继续。关闭此项会删除这些会话的跟踪记录。"
+
+[settings.tracking.retention]
+label = "已退出会话的保留期限"
+hint = "已跟踪的会话退出后，超过此期限就会删除其卡片和跟踪数据；omp 会话本身仍可恢复。设为 0 则一直保留。"
+
+[settings.units]
+days = "{count, plural, other {天}}"
+minutes = "分钟"
+tokens = "K token"
+times = "{count, plural, other {次}}"
+lines = "{count, plural, other {行}}"
+items = "{count, plural, other {项}}"
+
+[settings.updates]
+installed = "会话看板 {version}"
+releases = "正式版本"
+extension = "omp 扩展"
+link = "omp 加载扩展"
+
+[settings.updates.auto]
+label = "自动安装更新"
+hint = "关闭后，看板顶部会提示有更新，点击后才会安装。通过 Git 工作副本链接的看板不会被替换。"
+
+[settings.updates.channel]
+label = "更新到"
+hint = "正式版本：只安装已发布的版本。最新提交：安装 main 分支上的最新提交，无论是否已发布。"
+
+[settings.updates.every]
+label = "检查更新"
+hint = "看板向 GitHub 查询新版本的频率。"
+
+[settings.updates.install]
+label = "安装 {version}"
+hint = "替换当前副本并重新加载看板。正在运行的 omp 会话仍会使用旧版扩展，直到你在会话中运行 /restart。"
+
+[settings.writer]
+title = "写入模型"
+no_fallback_detail = "本次失败，稍后重试"
+
+[settings.writer.fallback]
+label = "备用模型"
+hint = "写入模型请求失败时（例如配额用尽或服务中断），omp 会改用备用模型，待写入模型恢复后再切回。"
+
+[settings.writer.fallback_selector]
+label = "备用模型选择器"
+hint = "可使用任意 omp 模型选择器或角色作为备用模型；留空表示不使用备用模型。"
+
+[settings.writer.history]
+label = "历史记录上限"
+hint = "omp 压缩上下文前，写入模型最多保留这么多自己的对话记录，每次更新都会重新发送。设为 0 则使用 omp 的默认上限，接近模型的整个上下文窗口。"
+
+[settings.writer.model]
+label = "模型"
+hint = "为没有单独指定模型（/board model）的已跟踪会话填写提示词栏目。"
+
+[settings.writer.selector]
+label = "模型选择器"
+hint = "可使用任意 omp 模型选择器或角色，并可指定思考级别，例如 @smol:high、provider/model。"
+
+[updates]
+updating = "正在更新到 {version}…"
+
+[updates.interval]
+hourly = "每小时"
+six_hours = "每 6 小时"
+daily = "每天"
+weekly = "每周"
+off = "关闭"
+
+[updates.channel]
+release = "正式版本"
+release_detail = "最新的 vX.Y.Z 正式版本"
+main = "最新提交"
+main_detail = "main 分支上的最新提交，包括尚未发布的提交"
+
+[updates.installed]
+version = "v{version}"
+commit = "v{version}（{commit}）"
+
+[updates.offer]
+label = "更新到 {version}"
+installing = "正在安装会话看板 {version}，安装完成后看板会重新加载。"
+available = "会话看板 {version} 已发布，当前安装的是 {installed}。"
+
+[updates.status]
+checking = "正在检查更新…"
+install_failed = "{when} 更新到 {version} 失败：{detail}"
+checkout = "{version} 已发布。当前副本从本地 Git 仓库（{path}）运行，请使用 {command} 更新。"
+available = "{version} 已发布，当前安装的是 {installed}。"
+check_failed = "{when} 检查更新失败：{detail}"
+updated = "{when} 已更新到 {version}。"
+checked = "已是最新版本 · {when} 检查过"
+unchecked = "尚未检查更新"
+off = "已关闭自动检查"
+
+[updates.error]
+unknown = "未知错误"
+start_failed = "{command} 未能启动：{detail}"
+timed_out = "{command} 运行超时"
+exited = "{command} 已退出，退出码为 {status}"
+reload = "Tern 未加载新副本"
+download = "下载失败：{detail}"
+no_commit = "下载的副本中没有提交记录：{detail}"
+no_plugin = "下载的副本中没有 {plugin} 插件"
+write = "无法写入 {file}"
+no_branch = "上游仓库没有 main 分支"
+
+[link]
+other_folder = "其他文件夹"
+
+[link.status]
+ours = "omp 从本插件的 omp-extension 文件夹加载扩展。插件更新时，扩展也会更新。更新后请在 omp 会话中运行 /restart。"
+off = "omp 中已安装本插件提供的扩展，但尚未启用。请运行 omp plugin enable omp-session-board，然后在 omp 会话中运行 /restart。"
+elsewhere = "omp 从 {path} 加载 omp-session-board，而非从本插件加载。本插件更新时，那里的扩展不会更新。"
+removed = "你已卸载本插件配置的扩展，看板不会自动重新安装。如需恢复，请点击「链接」。"
+failed = "配置 omp 扩展失败：{detail}"
+missing = "正在配置 omp 扩展…"
+unknown = "正在查看 omp 插件…"
+
+[link.error]
+link = "{detail}（请运行：{command}）"
+no_list = "{command} 未返回插件列表"
+resolve = "无法解析路径 {path}：{detail}"
+uninstall = "卸载 omp 自行安装的副本失败：{detail}"

@@ -253,7 +253,9 @@ describe("tracking", () => {
 		await h.tracker.enable(null);
 		let state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
-		expect(state.preset).toEqual({ id: "status", name: "Status card" });
+		// A built-in preset has no name of its own: frontends name it by id.
+		expect(state.preset).toEqual({ id: "status", name: "" });
+		expect(col(state, "goal").label).toBe("");
 		expect(state.columns.map(c => c.id)).toEqual(["goal", "decided", "done", "inProgress", "waitingOnMe", "next"]);
 		expect(col(state, "goal")).toMatchObject({ text: "Build the board", status: "fresh", coversTurn: 0 });
 		expect(h.persisted.at(-1)).toMatchObject({ enabled: true, modelOverride: null });

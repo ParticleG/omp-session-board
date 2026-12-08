@@ -53,7 +53,9 @@ function section(title: string, body: string): string {
 export function buildUpdatePrompt(input: UpdateInput): string {
 	const columns = input.columns
 		.map(c => {
-			const lines = [`### ${c.id} (${c.label})`, `Contains: ${c.prompt || c.label}`, `Now: ${c.current ?? "(empty)"}`];
+			// A built-in column has no label of its own: its id names it.
+			const name = c.label && c.label !== c.id ? ` (${c.label})` : "";
+			const lines = [`### ${c.id}${name}`, `Contains: ${c.prompt || c.label || c.id}`, `Now: ${c.current ?? "(empty)"}`];
 			if (c.attention) lines.push(ATTENTION_REPLY);
 			if (c.source) lines.push(`Source "${c.source.name}":\n${c.source.text.trim() || "(empty)"}`);
 			return lines.join("\n");

@@ -357,7 +357,7 @@ export default function sessionBoard(pi: Pi): void {
 					const s = t.state;
 					const w = s?.writer;
 					const line = t.enabled
-						? `tracking on · preset ${s?.preset?.name ?? "?"} · turn ${s?.turn ?? 0} · writer ${w?.state ?? "idle"} (${w?.resolved ?? t.model}, covers turn ${w?.coveredTurn ?? 0})${w?.lastError ? ` · last error: ${w.lastError}` : ""}`
+						? `tracking on · preset ${s?.preset ? s.preset.name || s.preset.id : "?"} · turn ${s?.turn ?? 0} · writer ${w?.state ?? "idle"} (${w?.resolved ?? t.model}, covers turn ${w?.coveredTurn ?? 0})${w?.lastError ? ` · last error: ${w.lastError}` : ""}`
 						: "tracking off";
 					ctx.ui.notify(`Session board: ${line}`, "info");
 					return;

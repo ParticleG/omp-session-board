@@ -1,6 +1,7 @@
 --!strict
 -- Tests for config.luau under the plain `luau` CLI: luau tests/config.test.luau
 
+require("./i18n_stub")
 local config = require("../config")
 
 local failures = 0
@@ -33,13 +34,39 @@ local function sample(): config.Config
 		},
 		templates = {
 			prompts = { { id = "risks", label = "Risks", prompt = "Risks so far." } },
-			commands = { { id = "diff", label = "diff", command = "git diff --stat" } },
+			commands = { { id = "diff", label = "Diff it", command = "git diff --stat" } },
 		},
 		futureKey = { kept = true },
 	}) :: config.Config
 end
 
 check("read rejects other schemas", config.read({ schema = "x" }) == nil)
+
+-- Built-in names: the English ones files before 0.5.0 spelled out read as none, and the read says so.
+do
+	local raw = {
+		schema = config.SCHEMA,
+		presets = {
+			{ id = "status", name = "Status card", columns = { { id = "goal", label = "Goal" }, { id = "mine", label = "Mine" } } },
+			{ id = "custom", name = "My preset", columns = { { id = "goal", label = "My goal" } } },
+		},
+		templates = { prompts = { { id = "risks", label = "Risks", prompt = "r" } }, commands = {} },
+	}
+	local read, dropped = config.read(raw)
+	local r = read :: config.Config
+	check("legacy built-in names are dropped and reported", dropped and r.presets[1].name == "" and r.presets[1].columns[1].label == ""
+		and r.prompts[1].label == "")
+	check("names of the user's own are kept", r.presets[1].columns[2].label == "Mine" and r.presets[2].name == "My preset"
+		and r.presets[2].columns[1].label == "My goal")
+	local again, dropped_again = config.read(config.encode(r))
+	check("the written file leaves built-in names out and reads clean", not dropped_again and (config.encode(r) :: any).presets[1].name == nil
+		and (config.encode(r) :: any).presets[1].columns[1].label == nil and (again :: config.Config).presets[1].columns[2].label == "Mine")
+	check("a built-in name comes from the catalogs by id", config.column_name("goal", "") == "columns.goal(default=goal)"
+		and config.preset_name("status", nil) == "presets.status(default=status)"
+		and config.template_name("prompts", "risks", "") == "templates.prompts.risks(default=risks)")
+	check("a label equal to the id (older backends) is a built-in name too", config.column_name("goal", "goal") == "columns.goal(default=goal)")
+	check("an own name shows as it is", config.column_name("goal", "My goal") == "My goal")
+end
 
 local c = sample()
 check("read fills column defaults", c.presets[1].columns[2].height == 3 and c.presets[1].columns[2].icon == "note")
@@ -77,8 +104,12 @@ check("remove", config.apply(c, "c:4:remove", true) and #c.presets[1].columns ==
 check("new preset copies the active one and becomes active", config.apply(c, "presetNew", true) and #c.presets == 2
 	and c.activePreset == c.presets[2].id and #c.presets[2].columns == 3)
 c.presets[2].columns[1].label = "Changed"
-check("the copy is independent", c.presets[1].columns[1].label == "Goal")
+check("the copy is independent", c.presets[1].columns[1].label == "")
+check("the copy is named after the original", c.presets[2].name == "presets.copy(name=presets.status(default=status))")
+check("a new column has a name of its own", c.presets[1].columns[3].label == "columns.new")
 check("rename the active preset", config.apply(c, "presetName", "Mine") and c.presets[2].name == "Mine")
+check("renaming a column to its built-in name keeps it built in", config.apply(c, "c:1:label", "columns.goal(default=goal)")
+	and c.presets[2].columns[1].label == "")
 check("switch preset", config.apply(c, "preset", "status") and c.activePreset == "status")
 check("unknown preset is refused", not config.apply(c, "preset", "nope"))
 check("delete the active preset", config.apply(c, "presetDelete", true) and #c.presets == 1 and c.activePreset == c.presets[1].id)

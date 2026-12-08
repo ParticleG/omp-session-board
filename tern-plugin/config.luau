@@ -2,31 +2,84 @@
 -- The board config (docs/contract.md) as the settings page edits it: reading
 -- the decoded file with defaults for what is missing, and applying one
 -- settings row change. Pure Luau, tested under the plain `luau` CLI.
+--
+-- Built-in names come from the catalogs by id: a column, preset or template
+-- whose `label` (`name` for presets) is empty is named `columns.<id>`,
+-- `presets.<id>`, `templates.prompts.<id>` or `templates.commands.<id>` in the
+-- reader's language. Files from before 0.5.0 spelled those names out in English;
+-- `read` drops them (LEGACY) and says so, and the host writes the file back.
+
+local i18n = require("./i18n")
 
 local config = {}
 
 config.SCHEMA = "omp-session-board/config@1"
 
-config.METHODS = {
-	{ value = "raw", label = "Raw", detail = "Show the source as it is" },
-	{ value = "command", label = "Command", detail = "Run a shell command on the source" },
-	{ value = "prompt", label = "Prompt", detail = "Have the writer model write it" },
-}
+local METHODS = { "raw", "command", "prompt" }
+local SOURCES = { "transcript", "user_messages", "assistant_messages", "last_assistant", "tool_calls", "git", "none" }
 
-config.SOURCES = {
-	{ value = "transcript", label = "Transcript", detail = "The conversation (prompt: what is new since the last update)" },
-	{ value = "user_messages", label = "Your messages", detail = "What you typed, verbatim" },
-	{ value = "assistant_messages", label = "Agent replies", detail = "The agent's latest replies" },
-	{ value = "last_assistant", label = "Last reply", detail = "The agent's latest reply" },
-	{ value = "tool_calls", label = "Tool calls", detail = "The latest tool calls" },
-	{ value = "git", label = "Git work", detail = "Commits and changed files since tracking started" },
-	{ value = "none", label = "Nothing", detail = "For commands that need no input" },
-}
+export type Option = { value: string, label: string, detail: string }
+
+local function options(kind: string, values: { string }): { Option }
+	local out: { Option } = {}
+	for _, v in values do
+		table.insert(out, { value = v, label = i18n.t(kind .. "." .. v .. ".label"), detail = i18n.t(kind .. "." .. v .. ".detail") })
+	end
+	return out
+end
+
+-- A column's methods and sources, named in the reader's language.
+function config.methods(): { Option }
+	return options("methods", METHODS)
+end
+
+function config.sources(): { Option }
+	return options("sources", SOURCES)
+end
 
 config.ICONS = {
 	"pin", "message", "commit", "activity", "bell", "forward", "warn", "diff", "list", "note", "terminal",
 	"lightbulb", "check", "help", "flame", "sparkle", "branch", "doc",
 }
+
+-- The English names files from before 0.5.0 wrote for built-in ids.
+local LEGACY = {
+	columns = {
+		goal = "Goal", decided = "Decided", done = "Done", inProgress = "In progress", waitingOnMe = "Waiting on me",
+		next = "Next", diffstat = "Diff", risks = "Risks",
+	},
+	presets = { status = "Status card", compact = "Compact", review = "Review" },
+	prompts = {
+		goal = "Goal", in_progress = "In progress", waiting_on_me = "Waiting on me", next = "Next",
+		decisions = "Decisions", risks = "Risks", summary = "Summary", questions = "Open questions",
+	},
+	commands = {
+		git_diff_stat = "git diff --stat", git_status = "git status --short", git_log = "git log (10)",
+		tail = "Last 20 lines of the source", grep_todo = "TODO lines of the source",
+	},
+} :: { [string]: { [string]: string } }
+
+-- `name` unless it is empty or the id itself (what backends before 0.5.0 fill in), else the built-in name.
+local function named(key: string, id: string, name: string?): string
+	if name and name ~= "" and name ~= id then
+		return name
+	end
+	return i18n.t(key .. "." .. id, { default = id })
+end
+
+-- The name a column shows: its own label, else its built-in name.
+function config.column_name(id: string, label: string?): string
+	return named("columns", id, label)
+end
+
+function config.preset_name(id: string, name: string?): string
+	return named("presets", id, name)
+end
+
+-- `kind`: "prompts" or "commands".
+function config.template_name(kind: string, id: string, label: string?): string
+	return named("templates." .. kind, id, label)
+end
 
 export type Column = {
 	id: string,
@@ -41,6 +94,7 @@ export type Column = {
 	attention: boolean,
 }
 
+-- `name` (presets) and `label` (the rest) are "" for a built-in name.
 export type Preset = { id: string, name: string, columns: { Column } }
 
 export type Config = {
@@ -83,13 +137,23 @@ local function history_tokens(n: number): number
 	return if t == 0 then 0 else math.max(config.MIN_HISTORY_TOKENS, t)
 end
 
-local function column_of(raw: any): Column?
+-- A built-in name the file spells out in English (LEGACY) reads as none.
+local function own(kind: string, id: string, name: any, dropped: { boolean }): string
+	local s = str(name, "")
+	if s ~= "" and LEGACY[kind][id] == s then
+		dropped[1] = true
+		return ""
+	end
+	return s
+end
+
+local function column_of(raw: any, dropped: { boolean }): Column?
 	if type(raw) ~= "table" or type(raw.id) ~= "string" then
 		return nil
 	end
 	return {
 		id = raw.id,
-		label = str(raw.label, raw.id),
+		label = own("columns", raw.id, raw.label, dropped),
 		icon = str(raw.icon, "note"),
 		method = str(raw.method, "prompt"),
 		source = str(raw.source, "transcript"),
@@ -108,34 +172,37 @@ local KNOWN = {
 }
 
 -- The decoded config file, or nil when there is none yet (the backend writes it).
-function config.read(raw: any): Config?
+-- The second result is true when the file spelled out built-in names (LEGACY):
+-- the caller writes it back without them.
+function config.read(raw: any): (Config?, boolean)
 	if type(raw) ~= "table" or raw.schema ~= config.SCHEMA then
-		return nil
+		return nil, false
 	end
+	local dropped = { false }
 	local presets: { Preset } = {}
 	for _, p in (if type(raw.presets) == "table" then raw.presets else {}) do
 		if type(p) == "table" and type(p.id) == "string" then
 			local cols: { Column } = {}
 			for _, c in (if type(p.columns) == "table" then p.columns else {}) do
-				local col = column_of(c)
+				local col = column_of(c, dropped)
 				if col then
 					table.insert(cols, col)
 				end
 			end
-			table.insert(presets, { id = p.id, name = str(p.name, p.id), columns = cols })
+			table.insert(presets, { id = p.id, name = own("presets", p.id, p.name, dropped), columns = cols })
 		end
 	end
 	local templates = if type(raw.templates) == "table" then raw.templates else {}
 	local prompts = {}
 	for _, t in (if type(templates.prompts) == "table" then templates.prompts else {}) do
 		if type(t) == "table" and type(t.id) == "string" and type(t.prompt) == "string" then
-			table.insert(prompts, { id = t.id, label = str(t.label, t.id), prompt = t.prompt })
+			table.insert(prompts, { id = t.id, label = own("prompts", t.id, t.label, dropped), prompt = t.prompt })
 		end
 	end
 	local commands = {}
 	for _, t in (if type(templates.commands) == "table" then templates.commands else {}) do
 		if type(t) == "table" and type(t.id) == "string" and type(t.command) == "string" then
-			table.insert(commands, { id = t.id, label = str(t.label, t.id), command = t.command })
+			table.insert(commands, { id = t.id, label = own("commands", t.id, t.label, dropped), command = t.command })
 		end
 	end
 	local extra: { [string]: any } = {}
@@ -160,7 +227,15 @@ function config.read(raw: any): Config?
 		prompts = prompts,
 		commands = commands,
 		extra = extra,
-	}
+	}, dropped[1]
+end
+
+-- `t` without its "" names: the file leaves built-in names out.
+local function without_empty(t: { [string]: any }, key: string): { [string]: any }
+	if t[key] == "" then
+		t[key] = nil
+	end
+	return t
 end
 
 -- The JSON value to write back.
@@ -172,12 +247,19 @@ function config.encode(c: Config, array: (({ any }) -> { any })?): { [string]: a
 	for _, p in c.presets do
 		local cols = {}
 		for _, col in p.columns do
-			table.insert(cols, {
+			table.insert(cols, without_empty({
 				id = col.id, label = col.label, icon = col.icon, method = col.method, source = col.source,
 				command = col.command, prompt = col.prompt, height = col.height, limit = col.limit, attention = col.attention,
-			})
+			}, "label"))
 		end
-		table.insert(presets, { id = p.id, name = p.name, columns = arr(cols) })
+		table.insert(presets, without_empty({ id = p.id, name = p.name, columns = arr(cols) }, "name"))
+	end
+	local prompts, commands = {}, {}
+	for _, t in c.prompts do
+		table.insert(prompts, without_empty({ id = t.id, label = t.label, prompt = t.prompt }, "label"))
+	end
+	for _, t in c.commands do
+		table.insert(commands, without_empty({ id = t.id, label = t.label, command = t.command }, "label"))
 	end
 	local out: { [string]: any } = {}
 	for k, v in c.extra do
@@ -196,7 +278,7 @@ function config.encode(c: Config, array: (({ any }) -> { any })?): { [string]: a
 	out.writerRetryExponential = c.writerRetryExponential
 	out.activePreset = c.activePreset
 	out.presets = arr(presets)
-	out.templates = { prompts = arr(c.prompts), commands = arr(c.commands) }
+	out.templates = { prompts = arr(prompts), commands = arr(commands) }
 	return out
 end
 
@@ -266,7 +348,8 @@ function config.apply(c: Config, row: string, value: any): boolean
 		if not p then
 			return false
 		end
-		p.name = value
+		-- The built-in name, as the settings page shows it, stays built in (and follows the language).
+		p.name = if value == config.preset_name(p.id, "") then "" else value
 	elseif row == "presetNew" then
 		local p = config.active(c)
 		local taken: { [string]: boolean } = {}
@@ -279,7 +362,8 @@ function config.apply(c: Config, row: string, value: any): boolean
 		for _, col in source do
 			table.insert(cols, table.clone(col))
 		end
-		table.insert(c.presets, { id = id, name = (if p then p.name .. " copy" else "Custom"), columns = cols })
+		local name = if p then i18n.t("presets.copy", { name = config.preset_name(p.id, p.name) }) else i18n.t("presets.custom")
+		table.insert(c.presets, { id = id, name = name, columns = cols })
 		c.activePreset = id
 	elseif row == "presetDelete" then
 		if #c.presets <= 1 then
@@ -302,7 +386,7 @@ function config.apply(c: Config, row: string, value: any): boolean
 			taken[col.id] = true
 		end
 		table.insert(p.columns, {
-			id = unique_id(taken, "col"), label = "New column", icon = "note", method = "prompt", source = "transcript",
+			id = unique_id(taken, "col"), label = i18n.t("columns.new"), icon = "note", method = "prompt", source = "transcript",
 			command = "", prompt = "", height = 3, limit = 20, attention = false,
 		})
 	else
@@ -314,7 +398,7 @@ function config.apply(c: Config, row: string, value: any): boolean
 			return false
 		end
 		if field == "label" and type(value) == "string" and value ~= "" then
-			col.label = value
+			col.label = if value == config.column_name(col.id, "") then "" else value
 		elseif field == "icon" and type(value) == "string" then
 			col.icon = value
 		elseif field == "method" and (value == "raw" or value == "command" or value == "prompt") then

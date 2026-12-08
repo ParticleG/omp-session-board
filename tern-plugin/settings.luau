@@ -6,6 +6,7 @@
 
 local board = require("./board")
 local config = require("./config")
+local i18n = require("./i18n")
 local release = require("./release")
 
 local ui = tern.ui
@@ -41,12 +42,14 @@ function settings.current(cfg: config.Config, row: string): string
 		return cfg.writerFallbackModel
 	elseif row == "presetName" then
 		local p = config.active(cfg)
-		return if p then p.name else ""
+		return if p then config.preset_name(p.id, p.name) else ""
 	end
 	local i, field = string.match(row, "^c:(%d+):(%a+)$")
 	local p = config.active(cfg)
 	local col = if p and i then p.columns[tonumber(i) :: number] else nil
-	if col and field then
+	if col and field == "label" then
+		return config.column_name(col.id, col.label)
+	elseif col and field then
 		local v = (col :: any)[field]
 		return if type(v) == "string" then v else ""
 	end
@@ -71,7 +74,7 @@ local function model_options(current: string, models: Models): { any }
 		end
 	end
 	if current ~= "" and not seen[current] then
-		table.insert(opts, 1, { value = current, label = current, detail = "current" })
+		table.insert(opts, 1, { value = current, label = current, detail = i18n.t("settings.models.current") })
 	end
 	return opts
 end
@@ -80,117 +83,131 @@ local function general(cfg: config.Config, models: Models): { any }
 	return {
 		{
 			id = "tracking",
-			title = "Tracking",
+			title = i18n.t("settings.tracking.title"),
 			page = "general",
 			rows = ({
 				{
 					id = "autoTrack",
-					label = "Track every session",
-					hint = "New omp sessions are tracked without /board on, except in-memory ones (omp --no-session: no session file to resume). /board off still opts one out.",
+					label = i18n.t("settings.tracking.auto.label"),
+					hint = i18n.t("settings.tracking.auto.hint"),
 					changed = cfg.autoTrack,
-					defaultLabel = "Off",
+					defaultLabel = i18n.t("settings.default.off"),
 					control = { k = "switch", on = cfg.autoTrack },
 				},
 				{
 					id = "keepExited",
-					label = "Keep exited sessions",
-					hint = "Tracked sessions stay in the Exited group after omp exits, with Resume. Off deletes them.",
+					label = i18n.t("settings.tracking.keep_exited.label"),
+					hint = i18n.t("settings.tracking.keep_exited.hint"),
 					changed = not cfg.keepExited,
-					defaultLabel = "On",
+					defaultLabel = i18n.t("settings.default.on"),
 					control = { k = "switch", on = cfg.keepExited },
 				},
 				{
 					id = "exitedDays",
-					label = "Delete exited sessions after",
-					hint = "An exited tracked session older than this loses its card and tracking data; the omp session stays and can still be resumed. 0 keeps them.",
+					label = i18n.t("settings.tracking.retention.label"),
+					hint = i18n.t("settings.tracking.retention.hint"),
 					changed = cfg.exitedRetentionDays ~= 7,
-					defaultLabel = "7 days",
-					control = { k = "number", value = cfg.exitedRetentionDays, min = 0, max = 365, step = 1, unit = "days" },
+					defaultLabel = i18n.t("settings.duration.days", { count = 7 }),
+					control = {
+						k = "number",
+						value = cfg.exitedRetentionDays,
+						min = 0,
+						max = 365,
+						step = 1,
+						unit = i18n.t("settings.units.days", { count = cfg.exitedRetentionDays }),
+					},
 				},
 				{
 					id = "idle",
-					label = "Done turns idle after",
-					hint = "A finished run you have not looked at stays in Done this long. Go marks it seen at once.",
+					label = i18n.t("settings.tracking.idle.label"),
+					hint = i18n.t("settings.tracking.idle.hint"),
 					changed = cfg.idleAfterMinutes ~= 30,
-					defaultLabel = "30 min",
-					control = { k = "number", value = cfg.idleAfterMinutes, min = 5, max = 240, step = 5, unit = "min" },
+					defaultLabel = i18n.t("settings.duration.minutes", { count = 30 }),
+					control = { k = "number", value = cfg.idleAfterMinutes, min = 5, max = 240, step = 5, unit = i18n.t("settings.units.minutes") },
 				},
 			} :: { any }),
 		},
 		{
 			id = "writer",
-			title = "Writer model",
+			title = i18n.t("settings.writer.title"),
 			page = "general",
 			rows = ({
 				{
 					id = "model",
-					label = "Model",
-					hint = "Writes the prompt columns of every tracked session that has no model of its own (/board model).",
+					label = i18n.t("settings.writer.model.label"),
+					hint = i18n.t("settings.writer.model.hint"),
 					changed = cfg.writerModel ~= "@smol",
 					defaultLabel = "@smol",
 					control = choice(cfg.writerModel, model_options(cfg.writerModel, models)),
 				},
 				{
 					id = "modelCustom",
-					label = "Selector",
-					hint = "Any omp model selector or role, with an optional thinking level: @smol:high, provider/model.",
+					label = i18n.t("settings.writer.selector.label"),
+					hint = i18n.t("settings.writer.selector.hint"),
 					control = { k = "text", value = cfg.writerModel, mono = true },
 				},
 				{
 					id = "fallback",
-					label = "Fallback model",
-					hint = "omp moves the writer to this model when the writer model fails a request (an exhausted quota, an outage), and back once it recovers.",
+					label = i18n.t("settings.writer.fallback.label"),
+					hint = i18n.t("settings.writer.fallback.hint"),
 					changed = cfg.writerFallbackModel ~= "",
-					defaultLabel = "None",
+					defaultLabel = i18n.t("settings.default.none"),
 					control = choice(if cfg.writerFallbackModel == "" then "none" else cfg.writerFallbackModel, (function()
 						local opts = model_options(cfg.writerFallbackModel, models)
-						table.insert(opts, 1, { value = "none", label = "None", detail = "Fail and retry later" })
+						table.insert(opts, 1, { value = "none", label = i18n.t("settings.default.none"), detail = i18n.t("settings.writer.no_fallback_detail") })
 						return opts
 					end)()),
 				},
 				{
 					id = "fallbackCustom",
-					label = "Fallback selector",
-					hint = "Any omp model selector or role for the fallback; empty for none.",
+					label = i18n.t("settings.writer.fallback_selector.label"),
+					hint = i18n.t("settings.writer.fallback_selector.hint"),
 					control = { k = "text", value = cfg.writerFallbackModel, mono = true },
 				},
 				{
 					id = "historyK",
-					label = "History limit",
-					hint = "The writer keeps this much of its own conversation before omp compacts it; every update sends it again. 0 leaves omp's default, close to the model's whole window.",
+					label = i18n.t("settings.writer.history.label"),
+					hint = i18n.t("settings.writer.history.hint"),
 					changed = cfg.writerHistoryTokens ~= config.HISTORY_TOKENS,
-					defaultLabel = "64K tokens",
-					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 1000, step = 8, unit = "K tokens" },
+					defaultLabel = i18n.t("settings.default.history"),
+					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 1000, step = 8, unit = i18n.t("settings.units.tokens") },
 				},
 			} :: { any }),
 		},
 		{
 			id = "retry",
-			title = "Writer retries",
+			title = i18n.t("settings.retry.title"),
 			page = "general",
 			rows = ({
 				{
 					id = "retries",
-					label = "Automatic retries",
-					hint = "A failed update is tried again this many times by itself; 0 waits for the session's next run. A success starts the count over.",
+					label = i18n.t("settings.retry.count.label"),
+					hint = i18n.t("settings.retry.count.hint"),
 					changed = cfg.writerRetries ~= 4,
-					defaultLabel = "4",
-					control = { k = "number", value = cfg.writerRetries, min = 0, max = 20, step = 1, unit = "times" },
+					defaultLabel = i18n.number(4),
+					control = {
+						k = "number",
+						value = cfg.writerRetries,
+						min = 0,
+						max = 20,
+						step = 1,
+						unit = i18n.t("settings.units.times", { count = cfg.writerRetries }),
+					},
 				},
 				{
 					id = "retryMinutes",
-					label = "First retry after",
-					hint = "When the provider names a time (an exhausted quota), the writer waits for that instead.",
+					label = i18n.t("settings.retry.delay.label"),
+					hint = i18n.t("settings.retry.delay.hint"),
 					changed = cfg.writerRetryMinutes ~= 5,
-					defaultLabel = "5 min",
-					control = { k = "number", value = cfg.writerRetryMinutes, min = 1, max = 240, step = 1, unit = "min" },
+					defaultLabel = i18n.t("settings.duration.minutes", { count = 5 }),
+					control = { k = "number", value = cfg.writerRetryMinutes, min = 1, max = 240, step = 1, unit = i18n.t("settings.units.minutes") },
 				},
 				{
 					id = "retryExp",
-					label = "Exponential backoff",
-					hint = "Doubles the wait for each further retry, up to an hour. Off waits the same each time.",
+					label = i18n.t("settings.retry.backoff.label"),
+					hint = i18n.t("settings.retry.backoff.hint"),
 					changed = not cfg.writerRetryExponential,
-					defaultLabel = "On",
+					defaultLabel = i18n.t("settings.default.on"),
 					control = { k = "switch", on = cfg.writerRetryExponential },
 				},
 			} :: { any }),
@@ -202,71 +219,92 @@ local function column_rows(cfg: config.Config, i: number, col: config.Column, n:
 	local prefix = "c:" .. i .. ":"
 	local icons: { any } = {}
 	for _, name in config.ICONS do
-		table.insert(icons, { value = name, label = name })
+		table.insert(icons, { value = name, label = i18n.t("settings.icons." .. name) })
 	end
 	local rows: { any } = {
-		{ id = prefix .. "label", label = "Label", control = { k = "text", value = col.label } },
-		{ id = prefix .. "icon", label = "Icon", control = choice(col.icon, icons) },
+		{ id = prefix .. "label", label = i18n.t("settings.column.label"), control = { k = "text", value = config.column_name(col.id, col.label) } },
+		{ id = prefix .. "icon", label = i18n.t("settings.column.icon"), control = choice(col.icon, icons) },
 		{
 			id = prefix .. "source",
-			label = "Reads",
-			hint = "Which part of the session the column works from.",
-			control = choice(col.source, config.SOURCES),
+			label = i18n.t("settings.column.source.label"),
+			hint = i18n.t("settings.column.source.hint"),
+			control = choice(col.source, config.sources()),
 		},
-		{ id = prefix .. "method", label = "Extract with", control = choice(col.method, config.METHODS, "segmented") },
+		{ id = prefix .. "method", label = i18n.t("settings.column.method"), control = choice(col.method, config.methods(), "segmented") },
 	}
 	if col.method == "command" then
 		local opts = {}
 		for _, t in cfg.commands do
-			table.insert(opts, { value = t.id, label = t.label, detail = t.command })
+			table.insert(opts, { value = t.id, label = config.template_name("commands", t.id, t.label), detail = t.command })
 		end
 		table.insert(rows, {
 			id = prefix .. "command",
-			label = "Command",
-			hint = "Runs with sh -c in the session's folder; the source arrives on stdin.",
+			label = i18n.t("settings.column.command.label"),
+			hint = i18n.t("settings.column.command.hint"),
 			control = { k = "text", value = col.command, mono = true, placeholder = "git diff --stat" },
 		})
-		table.insert(rows, { id = prefix .. "commandTemplate", label = "Use a preset command", control = choice("", opts) })
+		table.insert(rows, { id = prefix .. "commandTemplate", label = i18n.t("settings.column.command_template"), control = choice("", opts) })
 	elseif col.method == "prompt" then
 		local opts = {}
 		for _, t in cfg.prompts do
-			table.insert(opts, { value = t.id, label = t.label, detail = t.prompt })
+			table.insert(opts, { value = t.id, label = config.template_name("prompts", t.id, t.label), detail = t.prompt })
 		end
 		table.insert(rows, {
 			id = prefix .. "prompt",
-			label = "Prompt",
-			hint = "What the writer model puts in this column.",
-			control = { k = "text", value = col.prompt, placeholder = "What should this column say?" },
+			label = i18n.t("settings.column.prompt.label"),
+			hint = i18n.t("settings.column.prompt.hint"),
+			control = { k = "text", value = col.prompt, placeholder = i18n.t("settings.column.prompt.placeholder") },
 		})
-		table.insert(rows, { id = prefix .. "promptTemplate", label = "Use a preset prompt", control = choice("", opts) })
+		table.insert(rows, { id = prefix .. "promptTemplate", label = i18n.t("settings.column.prompt_template"), control = choice("", opts) })
 	end
 	table.insert(rows, {
 		id = prefix .. "height",
-		label = "Height",
-		hint = "Lines shown before the column scrolls, so every card keeps its size.",
-		control = { k = "number", value = col.height, min = 1, max = 20, unit = "lines" },
+		label = i18n.t("settings.column.height.label"),
+		hint = i18n.t("settings.column.height.hint"),
+		control = { k = "number", value = col.height, min = 1, max = 20, unit = i18n.t("settings.units.lines", { count = col.height }) },
 	})
 	if col.method ~= "prompt" then
 		table.insert(rows, {
 			id = prefix .. "limit",
-			label = "Keep",
-			hint = "Most recent items (or transcript lines) the source keeps.",
-			control = { k = "number", value = col.limit, min = 1, max = 200, step = if col.limit >= 20 then 10 else 1, unit = "items" },
+			label = i18n.t("settings.column.limit.label"),
+			hint = i18n.t("settings.column.limit.hint"),
+			control = {
+				k = "number",
+				value = col.limit,
+				min = 1,
+				max = 200,
+				step = if col.limit >= 20 then 10 else 1,
+				unit = i18n.t("settings.units.items", { count = col.limit }),
+			},
 		})
 	end
 	table.insert(rows, {
 		id = prefix .. "attention",
-		label = "Marks what waits on you",
-		hint = "After a turn ends, what this column names for you moves the session to Decide (a choice, answer or approval) or To do (a step only you can take); a prompt column's writer tells which, any other column counts as Decide. Need you stays Tern's: a dialog waits on you.",
+		label = i18n.t("settings.column.attention.label"),
+		hint = i18n.t("settings.column.attention.hint"),
 		control = { k = "switch", on = col.attention },
 	})
 	if i > 1 then
-		table.insert(rows, { id = prefix .. "up", label = "Move up", control = { k = "action", act = "row", label = "Move up" } })
+		local label = i18n.t("settings.column.move_up")
+		table.insert(rows, {
+			id = prefix .. "up",
+			label = label,
+			control = { k = "action", act = "row", label = label },
+		})
 	end
 	if i < n then
-		table.insert(rows, { id = prefix .. "down", label = "Move down", control = { k = "action", act = "row", label = "Move down" } })
+		local label = i18n.t("settings.column.move_down")
+		table.insert(rows, {
+			id = prefix .. "down",
+			label = label,
+			control = { k = "action", act = "row", label = label },
+		})
 	end
-	table.insert(rows, { id = prefix .. "remove", label = "Remove column", control = { k = "action", act = "row", label = "Remove" } })
+	table.insert(rows, {
+		id = prefix .. "remove",
+		label = i18n.t("settings.column.remove"),
+		control = { k = "action", act = "row", label = i18n.t("settings.actions.remove") },
+	})
 	return rows
 end
 
@@ -274,31 +312,44 @@ local function columns(cfg: config.Config): { any }
 	local preset = config.active(cfg)
 	local presets = {}
 	for _, p in cfg.presets do
-		table.insert(presets, { value = p.id, label = p.name, detail = #p.columns .. " columns" })
+		table.insert(presets, {
+			value = p.id,
+			label = config.preset_name(p.id, p.name),
+			detail = i18n.t("settings.preset.column_count", { count = #p.columns }),
+		})
 	end
 	local preset_rows: { any } = {
 		{
 			id = "preset",
-			label = "Active preset",
-			hint = "Tracked sessions switch to it at their next heartbeat (30 s) or run.",
+			label = i18n.t("settings.preset.active.label"),
+			hint = i18n.t("settings.preset.active.hint"),
 			control = choice(cfg.activePreset, presets),
 		},
-		{ id = "presetName", label = "Name", control = { k = "text", value = if preset then preset.name else "" } },
-		{ id = "presetNew", label = "New preset", hint = "A copy of this one, made active.", control = { k = "action", act = "row", label = "Duplicate" } },
+		{
+			id = "presetName",
+			label = i18n.t("settings.preset.name"),
+			control = { k = "text", value = if preset then config.preset_name(preset.id, preset.name) else "" },
+		},
+		{
+			id = "presetNew",
+			label = i18n.t("settings.preset.new.label"),
+			hint = i18n.t("settings.preset.new.hint"),
+			control = { k = "action", act = "row", label = i18n.t("settings.actions.duplicate") },
+		},
 	}
 	if #cfg.presets > 1 then
 		table.insert(preset_rows, {
 			id = "presetDelete",
-			label = "Delete preset",
-			control = { k = "action", act = "row", label = "Delete" },
+			label = i18n.t("settings.preset.delete"),
+			control = { k = "action", act = "row", label = i18n.t("settings.actions.delete") },
 		})
 	end
-	local sections: { any } = { { id = "preset", title = "Preset", page = "columns", rows = preset_rows } }
+	local sections: { any } = { { id = "preset", title = i18n.t("settings.preset.title"), page = "columns", rows = preset_rows } }
 	if preset then
 		for i, col in preset.columns do
 			table.insert(sections, {
 				id = "col-" .. i,
-				title = string.format("%d · %s", i, col.label),
+				title = i18n.t("settings.column.title", { index = i, name = config.column_name(col.id, col.label) }),
 				page = "columns",
 				rows = column_rows(cfg, i, col, #preset.columns),
 			})
@@ -307,75 +358,75 @@ local function columns(cfg: config.Config): { any }
 	table.insert(sections, {
 		id = "add",
 		page = "columns",
-		rows = { { id = "colAdd", label = "Add a column", control = { k = "action", act = "row", label = "Add" } } },
+		rows = { { id = "colAdd", label = i18n.t("settings.column.add"), control = { k = "action", act = "row", label = i18n.t("settings.actions.add") } } },
 	})
 	return sections
 end
 
 local function updates(info: release.Info, now: number): { any }
 	local intervals: { any } = {}
-	for _, i in release.INTERVALS do
+	for _, i in release.intervals() do
 		table.insert(intervals, { value = i.id, label = i.label })
 	end
 	local rows: { any } = {
 		{
 			id = "u:check",
-			label = "Session Board " .. release.installed(info),
+			label = i18n.t("settings.updates.installed", { version = release.installed(info) }),
 			hint = release.status(info, now),
-			control = { k = "action", act = "row", label = "Check now" },
+			control = { k = "action", act = "row", label = i18n.t("settings.actions.check_now") },
 		},
 	}
 	local p = info.pending
 	if p and not info.checkout and not info.installing then
 		table.insert(rows, {
 			id = "u:install",
-			label = "Install " .. p.label,
-			hint = "Replaces this copy and reloads the board. Running omp sessions keep the old extension until you run /restart in them.",
-			control = { k = "action", act = "row", label = "Install" },
+			label = i18n.t("settings.updates.install.label", { version = p.label }),
+			hint = i18n.t("settings.updates.install.hint"),
+			control = { k = "action", act = "row", label = i18n.t("settings.actions.install") },
 		})
 	end
 	for _, r in {
 		{
 			id = "u:every",
-			label = "Check for updates",
-			hint = "How often the board asks GitHub for a newer version.",
+			label = i18n.t("settings.updates.every.label"),
+			hint = i18n.t("settings.updates.every.hint"),
 			changed = info.prefs.every ~= release.DEFAULT_INTERVAL,
 			defaultLabel = release.interval(release.DEFAULT_INTERVAL).label,
 			control = choice(info.prefs.every, intervals),
 		},
 		{
 			id = "u:channel",
-			label = "Update to",
-			hint = "Releases: only published versions. Latest commit: whatever is newest on main, released or not.",
+			label = i18n.t("settings.updates.channel.label"),
+			hint = i18n.t("settings.updates.channel.hint"),
 			changed = info.prefs.channel ~= "release",
-			defaultLabel = "Releases",
-			control = choice(info.prefs.channel, release.CHANNELS, "segmented"),
+			defaultLabel = i18n.t("settings.updates.releases"),
+			control = choice(info.prefs.channel, release.channels(), "segmented"),
 		},
 		{
 			id = "u:auto",
-			label = "Install updates automatically",
-			hint = "Off: the board's head offers each update and installs it when you click. A copy linked from a git checkout is never replaced.",
+			label = i18n.t("settings.updates.auto.label"),
+			hint = i18n.t("settings.updates.auto.hint"),
 			changed = info.prefs.auto,
-			defaultLabel = "Off",
+			defaultLabel = i18n.t("settings.default.off"),
 			control = { k = "switch", on = info.prefs.auto },
 		},
 	} :: { any } do
 		table.insert(rows, r)
 	end
 	return {
-		{ id = "updates", title = "Updates", page = "updates", rows = rows },
+		{ id = "updates", title = i18n.t("settings.nav.updates"), page = "updates", rows = rows },
 		{
 			id = "omp",
-			title = "omp extension",
+			title = i18n.t("settings.updates.extension"),
 			page = "updates",
 			rows = {
 				{
 					id = "u:link",
-					label = "omp loads the extension",
+					label = i18n.t("settings.updates.link"),
 					hint = release.omp_status(info.omp),
 					control = if info.omp.state == "ours" or info.omp.state == "missing" or info.omp.state == "unknown"
 						then { k = "keys", keys = {} }
-						else { k = "action", act = "row", label = "Link" },
+						else { k = "action", act = "row", label = i18n.t("settings.actions.link") },
 				},
 			},
 		},
@@ -386,15 +437,15 @@ local function about(dir: string): { any }
 	return {
 		{
 			id = "about",
-			title = "Session Board",
+			title = i18n.t("settings.title"),
 			page = "about",
 			rows = {
-				{ id = "version", label = "Version", hint = "v" .. board.VERSION, control = { k = "keys", keys = {} } },
-				{ id = "data", label = "Board folder", hint = dir, control = { k = "keys", keys = {} } },
+				{ id = "version", label = i18n.t("settings.about.version"), hint = "v" .. board.VERSION, control = { k = "keys", keys = {} } },
+				{ id = "data", label = i18n.t("settings.about.folder"), hint = dir, control = { k = "keys", keys = {} } },
 				{
 					id = "how",
-					label = "Tracking a session",
-					hint = "Run /board in an omp session, press Track on its card, or turn on Track every session.",
+					label = i18n.t("settings.about.tracking.label"),
+					hint = i18n.t("settings.about.tracking.hint"),
 					control = { k = "keys", keys = {} },
 				},
 			},
@@ -403,10 +454,10 @@ local function about(dir: string): { any }
 end
 
 local LEADS: { [string]: string } = {
-	general = "How sessions get on the board and which model summarises them.",
-	columns = "The columns a tracked session's card shows: where each reads from and how it is extracted.",
-	about = "The board reads the state files the omp extension writes.",
-	updates = "New versions of the board and of the omp extension it ships.",
+	general = "settings.lead.general",
+	columns = "settings.lead.columns",
+	about = "settings.lead.about",
+	updates = "settings.lead.updates",
 }
 
 function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number): Node
@@ -418,13 +469,13 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 		sections = {
 			{
 				id = "none",
-				title = "No config yet",
+				title = i18n.t("settings.empty.title"),
 				page = st.page,
 				rows = {
 					{
 						id = "wait",
-						label = "Start an omp session",
-						hint = "The omp extension writes the board config when it first runs.",
+						label = i18n.t("settings.empty.start.label"),
+						hint = i18n.t("settings.empty.start.hint"),
 						control = { k = "keys", keys = {} },
 					},
 				},
@@ -468,17 +519,18 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 		-- The prefs caret is a UTF-16 offset; drafts here hold BMP text, one unit per code point.
 		editing = { row = editing.row, draft = editing.draft, cursor = editing.cursor }
 	end
+	local group = i18n.t("settings.nav.group")
 	return ui.node("prefs", {
 		key = "prefs",
-		title = "Session Board",
+		title = i18n.t("settings.title"),
 		pages = {
-			{ id = "general", label = "General", icon = "sliders", group = "Board" },
-			{ id = "columns", label = "Columns", icon = "columns", group = "Board" },
-			{ id = "about", label = "About", icon = "info", group = "Board" },
-			{ id = "updates", label = "Updates", icon = "download", group = "Board" },
+			{ id = "general", label = i18n.t("settings.nav.general"), icon = "sliders", group = group },
+			{ id = "columns", label = i18n.t("settings.nav.columns"), icon = "columns", group = group },
+			{ id = "about", label = i18n.t("settings.nav.about"), icon = "info", group = group },
+			{ id = "updates", label = i18n.t("settings.nav.updates"), icon = "download", group = group },
 		},
 		page = st.page,
-		lead = LEADS[st.page],
+		lead = if LEADS[st.page] then i18n.t(LEADS[st.page]) else nil,
 		focus = st.focus,
 		query = st.query,
 		cursor = if st.query ~= "" and editing == nil then utf8.len(st.query) or #st.query else nil,

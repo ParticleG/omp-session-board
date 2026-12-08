@@ -1,9 +1,10 @@
 --!strict
 -- The board model: decoded session state files (docs/contract.md), the board
--- config and the user's board preferences in; groups of cards out. Pure Luau
--- with no `tern` access, so tests run under the plain `luau` CLI.
+-- config and the user's board preferences in; groups of cards out. Pure Luau:
+-- its words come through i18n.luau, so tests run under the plain `luau` CLI.
 
 local agents = require("./agents")
+local i18n = require("./i18n")
 
 local board = {}
 
@@ -26,15 +27,17 @@ export type GroupId = "need" | "decide" | "act" | "working" | "done" | "idle" | 
 -- session's attention column says what its last reply left for the user,
 -- something to choose, answer or approve ("decide") or only a step the user
 -- takes themselves ("act"). The writer tells which.
+-- Each group's name comes from the catalogs: `groups.<id>.title` heads the
+-- group, `groups.<id>.legend` names it in the head's legend and bar.
 board.GROUPS = {
-	{ id = "need", label = "need you", title = "Need you", tone = "error", token = "error", open = true },
-	{ id = "decide", label = "decide", title = "Decide", tone = "warning", token = "warning", open = true },
-	{ id = "act", label = "to do", title = "To do", tone = "info", token = "info", open = true },
-	{ id = "working", label = "working", title = "Working", tone = "accent", token = "accent", open = true },
-	{ id = "done", label = "done", title = "Done", tone = "success", token = "success", open = true },
-	{ id = "idle", label = "idle", title = "Idle", tone = "muted", token = "muted", open = false },
-	{ id = "exited", label = "exited", title = "Exited", tone = "muted", token = "dim", open = false },
-	{ id = "archived", label = "archived", title = "Archived", tone = "muted", token = "dim", open = false },
+	{ id = "need", tone = "error", token = "error", open = true },
+	{ id = "decide", tone = "warning", token = "warning", open = true },
+	{ id = "act", tone = "info", token = "info", open = true },
+	{ id = "working", tone = "accent", token = "accent", open = true },
+	{ id = "done", tone = "success", token = "success", open = true },
+	{ id = "idle", tone = "muted", token = "muted", open = false },
+	{ id = "exited", tone = "muted", token = "dim", open = false },
+	{ id = "archived", tone = "muted", token = "dim", open = false },
 }
 
 export type Item = { text: string, detail: string?, icon: string?, at: string? }
@@ -76,7 +79,9 @@ export type Session = {
 	message: string?,
 	question: string?,
 	turn: number,
+	-- The preset's own name ("" or nil for a built-in one) and its id: config.preset_name names it.
 	preset: string?,
+	preset_id: string?,
 	columns: { Column },
 	writer_state: string,
 	writer_model: string,
@@ -155,20 +160,6 @@ function board.epoch(iso: string?): number?
 	end
 	local days = days_from_civil(tonumber(y) :: number, tonumber(mo) :: number, tonumber(d) :: number)
 	return days * 86400 + (tonumber(h) :: number) * 3600 + (tonumber(mi) :: number) * 60 + (tonumber(s) :: number)
-end
-
--- "now", "42s", "5m", "3h", "2d" for an age in seconds.
-function board.age(seconds: number): string
-	if seconds < 5 then
-		return "now"
-	elseif seconds < 60 then
-		return math.floor(seconds) .. "s"
-	elseif seconds < 3600 then
-		return math.floor(seconds / 60) .. "m"
-	elseif seconds < 86400 then
-		return math.floor(seconds / 3600) .. "h"
-	end
-	return math.floor(seconds / 86400) .. "d"
 end
 
 local function str(v: any): string?
@@ -251,6 +242,7 @@ function board.parse(raw: any): Session?
 		question = str(activity.question),
 		turn = num(raw.turn, 0),
 		preset = str(tbl(raw.preset).name),
+		preset_id = str(tbl(raw.preset).id),
 		columns = columns,
 		writer_state = str(writer.state) or "idle",
 		writer_model = str(writer.model) or "",
@@ -272,7 +264,7 @@ end
 
 -- A build of the board as people read it: "v0.4.0", with its commit when known.
 function board.build_label(version: string?, commit: string?): string
-	local label = if version then "v" .. version else "an older build"
+	local label = if version then "v" .. version else i18n.t("build.older")
 	return if version and commit then label .. " (" .. string.sub(commit, 1, 7) .. ")" else label
 end
 
@@ -343,7 +335,7 @@ function board.group(s: Session, prefs: Prefs, settings: Settings, now: number):
 	end
 	local attention: string?, ask: string? = nil, nil
 	if s.activity == "waiting" then
-		attention = s.question or "Waiting for you"
+		attention = s.question or i18n.t("session.waiting_for_you")
 	elseif s.tracking then
 		attention, ask = board.attention(s)
 	end
@@ -409,7 +401,14 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 	for _, g in board.GROUPS do
 		local cards = by[g.id]
 		table.sort(cards, before)
-		local group: Group = { id = g.id :: GroupId, title = g.title, label = g.label, tone = g.tone, token = g.token, cards = cards }
+		local group: Group = {
+			id = g.id :: GroupId,
+			title = i18n.t("groups." .. g.id .. ".title"),
+			label = i18n.t("groups." .. g.id .. ".legend"),
+			tone = g.tone,
+			token = g.token,
+			cards = cards,
+		}
 		table.insert(groups, group)
 	end
 	return { groups = groups, counts = counts, total = total, remove = remove }
@@ -530,7 +529,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				id = omp or ("pane:" .. r.pane),
 				kind = "agent",
 				omp_id = omp,
-				title = r.title or base or ("Agent " .. r.pane),
+				title = r.title or base or i18n.t("session.agent_title", { pane = r.pane }),
 				cwd = r.cwd or "",
 				pane = r.pane,
 				tracking = false,
@@ -544,6 +543,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				question = if activity == "waiting" then message else nil,
 				turn = 0,
 				preset = nil,
+				preset_id = nil,
 				columns = {},
 				writer_state = "idle",
 				writer_model = "",

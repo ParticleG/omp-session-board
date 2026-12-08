@@ -11,6 +11,7 @@
 -- asks the daemon (`tern inspect`) and shows omp panes as working or idle.
 
 local agents = require("./agents")
+local i18n = require("./i18n")
 
 local KIND = tern.plugin.id .. ".board"
 local OPEN = "plugin." .. tern.plugin.id .. ".open"
@@ -28,11 +29,20 @@ local function open(cx: WindowCx)
 		end
 	end
 	if cx:new_block(KIND, nil, "beside", { focus = false, dir = "right", ratio = 0.4 }) == nil then
-		cx:toast("error", "Session Board did not open", "The plugin's board block is not ready on this host.")
+		cx:toast("error", i18n.t("window.open_failed"), i18n.t("window.block_not_ready"))
 	end
 end
 
-tern.command({ id = "open", title = "Session Board", icon = "layout", keys = { "ctrl+alt+shift+b" }, run = open })
+local function register_open(keys: { string }?)
+	local title = i18n.t("window.board")
+	tern.command({ id = "open", title = title, group = title, icon = "layout", keys = keys, run = open })
+end
+register_open({ "ctrl+alt+shift+b" })
+tern.on("locale", function()
+	-- Replacing the row preserves the chord registered at startup.
+	register_open(nil)
+	tern.chrome.refresh()
+end)
 
 -- ---- the agent feed ----
 
@@ -168,5 +178,5 @@ tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
 	if need == 0 then
 		return nil
 	end
-	return { { text = need .. " need you", icon = "bell", tone = "warning", command = OPEN } }
+	return { { text = i18n.t("window.need_you", { count = need }), icon = "bell", tone = "warning", command = OPEN } }
 end)

@@ -1,0 +1,502 @@
+# Session Board messages, English (the fallback for every language).
+# Keys are grouped by where they show; zh-Hans.toml has exactly the same keys
+# (omp-extension/test/catalog.test.ts checks it).
+
+[manifest]
+name = "Session Board"
+description = "Every omp session in one panel, grouped by who needs you; tracked ones show goal, your decisions, git work and what comes next."
+
+[manifest.blocks.board]
+title = "Session Board"
+
+# Built-in columns, presets and templates, by id: config.luau names one by its
+# id when it has no name of its own.
+[columns]
+goal = "Goal"
+decided = "Decided"
+done = "Done"
+inProgress = "In progress"
+waitingOnMe = "Waiting on me"
+next = "Next"
+diffstat = "Diff"
+risks = "Risks"
+new = "New column"
+
+[presets]
+status = "Status card"
+compact = "Compact"
+review = "Review"
+copy = "{name} copy"
+custom = "Custom"
+
+[templates.prompts]
+goal = "Goal"
+in_progress = "In progress"
+waiting_on_me = "Waiting on me"
+next = "Next"
+decisions = "Decisions"
+risks = "Risks"
+summary = "Summary"
+questions = "Open questions"
+
+[templates.commands]
+git_diff_stat = "git diff --stat"
+git_status = "git status --short"
+git_log = "git log (10)"
+tail = "Last 20 lines of the source"
+grep_todo = "TODO lines of the source"
+
+[methods.raw]
+label = "Raw"
+detail = "Show the source as it is"
+
+[methods.command]
+label = "Command"
+detail = "Run a shell command on the source"
+
+[methods.prompt]
+label = "Prompt"
+detail = "Have the writer model write it"
+
+[sources.transcript]
+label = "Transcript"
+detail = "The conversation (prompt: what is new since the last update)"
+
+[sources.user_messages]
+label = "Your messages"
+detail = "What you typed, verbatim"
+
+[sources.assistant_messages]
+label = "Agent replies"
+detail = "The agent's latest replies"
+
+[sources.last_assistant]
+label = "Last reply"
+detail = "The agent's latest reply"
+
+[sources.tool_calls]
+label = "Tool calls"
+detail = "The latest tool calls"
+
+[sources.git]
+label = "Git work"
+detail = "Commits and changed files since tracking started"
+
+[sources.none]
+label = "Nothing"
+detail = "For commands that need no input"
+
+# Groups: `title` heads the group, `legend` names it in the head.
+[groups.need]
+title = "Need you"
+legend = "need you"
+
+[groups.decide]
+title = "Decide"
+legend = "decide"
+
+[groups.act]
+title = "To do"
+legend = "to do"
+
+[groups.working]
+title = "Working"
+legend = "working"
+
+[groups.done]
+title = "Done"
+legend = "done"
+
+[groups.idle]
+title = "Idle"
+legend = "idle"
+
+[groups.exited]
+title = "Exited"
+legend = "exited"
+
+[groups.archived]
+title = "Archived"
+legend = "archived"
+
+[build]
+older = "an older build"
+
+[session]
+waiting_for_you = "Waiting for you"
+agent_title = "Agent {pane}"
+
+[time]
+now = "now"
+seconds = "{count}s"
+just_now = "just now"
+ago = "{age} ago"
+
+[head]
+agents = "Agents"
+no_agents = "No agents"
+show_group = "{count} {group}: show the group"
+writer_model = "Writer model"
+writer_tooltip = "Model that writes the columns of tracked sessions"
+settings_menu = "Settings…"
+settings_tooltip = "Session Board settings"
+update = "Update"
+current = "current"
+resolved_model = "{role} · {model}"
+
+[card]
+question = "Question"
+working = "Working"
+finished = "Finished"
+idle = "Idle"
+exited = "Exited"
+to_do = "To do"
+decide = "Decide"
+track = "Track"
+track_tooltip = "Track this session: summarise it on the board"
+resume_tooltip = "Resume in a new tab"
+go_tooltip = "Go to the session"
+show_tooltip = "Show it again"
+hide_tooltip = "Hide it in Archived"
+delete_tooltip = "Delete: stop tracking and remove the card"
+stop_tooltip = "Stop tracking (keeps the session listed)"
+not_tracked = "Not tracked"
+not_omp = "Not an omp session: shown, not tracked"
+restart = "restart"
+restart_tooltip = "This omp runs {extension} of the board extension, this board {board}: run /restart in it to load it."
+waiting_writer = "Waiting for the writer…"
+not_read = "Not read yet"
+column_status = "{status}"
+column_meta = "{status} · {age}"
+column_origin = "{method} · {source}"
+preset = "preset"
+turn = "turn {count}"
+writer = "writer"
+writer_state = "{state}"
+retry_in = "retry in {age}"
+retrying = "retrying"
+
+[toast]
+no_pane = "This session has no Tern pane"
+go_failed = "Could not go to {title}"
+no_resume = "No resume command for {title}"
+resume_failed = "Could not resume {title}"
+resuming = "Resuming {title}"
+new_tab = "In a new tab of {target}"
+only_omp = "Only omp sessions can be tracked"
+track_on_restart = "Tracking starts when {title} restarts"
+restart_body = "This omp runs an older build of the board extension, or none: run /restart in it."
+tracking = "Tracking {title}"
+tracking_body = "Its card fills in as the writer catches up."
+
+[confirm]
+cancel = "Cancel"
+keep_off_title = "Turn off Keep exited sessions?"
+keep_off_delete = "{count, plural, one {This deletes the exited tracked session's card and tracking data.} other {This deletes # exited tracked sessions' cards and tracking data.}} Running sessions are not affected."
+keep_off_empty = "Exited sessions will leave the board when their omp exits."
+delete_count = "Delete {count}"
+turn_off = "Turn off"
+update_title = "Update Session Board to {version}?"
+update_body = "Installs it over {installed} and reloads the board; the omp extension comes with it. Running omp sessions keep the old extension until you run /restart in them."
+delete_title = "Delete {title}?"
+delete_body = "Its card and tracking data are removed. The omp session itself stays; resuming it starts untracked."
+delete = "Delete"
+stop_title = "Stop tracking {title}?"
+stop_body = "Its columns and the writer's history are removed; the session stays on the board, untracked."
+stop = "Stop tracking"
+
+[notice]
+no_feed_inventory = "No Tern window on this machine reports agent states: sessions without the board extension show as working or idle only."
+no_feed = "Only sessions with the omp board extension show: no Tern window on this machine reports agent states."
+restart = "{count, plural, one {# omp session still runs an older board extension (marked restart): run /restart in it to load v{version}.} other {# omp sessions still run an older board extension (marked restart): run /restart in them to load v{version}.}}"
+
+[view]
+empty_title = "No omp sessions yet"
+empty_body = "Sessions show up here once omp runs with the session-board extension. Run /board in one to track it."
+need_you = "Session Board · {count} need you"
+working = "Session Board · {count} working"
+settings_title = "Session Board · Settings"
+
+[window]
+open_failed = "Session Board did not open"
+block_not_ready = "The plugin's board block is not ready on this host."
+board = "Session Board"
+need_you = "{count} need you"
+
+[settings]
+title = "Session Board"
+
+[settings.about]
+version = "Version"
+folder = "Board folder"
+
+[settings.about.tracking]
+label = "Tracking a session"
+hint = "Run /board in an omp session, press Track on its card, or turn on Track every session."
+
+[settings.actions]
+remove = "Remove"
+duplicate = "Duplicate"
+delete = "Delete"
+add = "Add"
+check_now = "Check now"
+install = "Install"
+link = "Link"
+
+[settings.column]
+label = "Label"
+icon = "Icon"
+method = "Extract with"
+command_template = "Use a preset command"
+prompt_template = "Use a preset prompt"
+move_up = "Move up"
+move_down = "Move down"
+remove = "Remove column"
+title = "{index} · {name}"
+add = "Add a column"
+
+[settings.column.attention]
+label = "Marks what waits on you"
+hint = "After a turn ends, what this column names for you moves the session to Decide (a choice, answer or approval) or To do (a step only you can take); a prompt column's writer tells which, any other column counts as Decide. Need you stays Tern's: a dialog waits on you."
+
+[settings.column.command]
+label = "Command"
+hint = "Runs with sh -c in the session's folder; the source arrives on stdin."
+
+[settings.column.height]
+label = "Height"
+hint = "Lines shown before the column scrolls, so every card keeps its size."
+
+[settings.column.limit]
+label = "Keep"
+hint = "Most recent items (or transcript lines) the source keeps."
+
+[settings.column.prompt]
+label = "Prompt"
+hint = "What the writer model puts in this column."
+placeholder = "What should this column say?"
+
+[settings.column.source]
+label = "Reads"
+hint = "Which part of the session the column works from."
+
+[settings.default]
+off = "Off"
+on = "On"
+none = "None"
+history = "64K tokens"
+
+[settings.duration]
+days = "{count, plural, one {# day} other {# days}}"
+minutes = "{count} min"
+
+[settings.empty]
+title = "No config yet"
+
+[settings.empty.start]
+label = "Start an omp session"
+hint = "The omp extension writes the board config when it first runs."
+
+[settings.icons]
+pin = "pin"
+message = "message"
+commit = "commit"
+activity = "activity"
+bell = "bell"
+forward = "forward"
+warn = "warn"
+diff = "diff"
+list = "list"
+note = "note"
+terminal = "terminal"
+lightbulb = "lightbulb"
+check = "check"
+help = "help"
+flame = "flame"
+sparkle = "sparkle"
+branch = "branch"
+doc = "doc"
+
+[settings.lead]
+general = "How sessions get on the board and which model summarises them."
+columns = "The columns a tracked session's card shows: where each reads from and how it is extracted."
+about = "The board reads the state files the omp extension writes."
+updates = "New versions of the board and of the omp extension it ships."
+
+[settings.models]
+current = "current"
+
+[settings.nav]
+updates = "Updates"
+general = "General"
+columns = "Columns"
+about = "About"
+group = "Board"
+
+[settings.preset]
+column_count = "{count, plural, one {# column} other {# columns}}"
+name = "Name"
+delete = "Delete preset"
+title = "Preset"
+
+[settings.preset.active]
+label = "Active preset"
+hint = "Tracked sessions switch to it at their next heartbeat (30 s) or run."
+
+[settings.preset.new]
+label = "New preset"
+hint = "A copy of this one, made active."
+
+[settings.retry]
+title = "Writer retries"
+
+[settings.retry.backoff]
+label = "Exponential backoff"
+hint = "Doubles the wait for each further retry, up to an hour. Off waits the same each time."
+
+[settings.retry.count]
+label = "Automatic retries"
+hint = "A failed update is tried again this many times by itself; 0 waits for the session's next run. A success starts the count over."
+
+[settings.retry.delay]
+label = "First retry after"
+hint = "When the provider names a time (an exhausted quota), the writer waits for that instead."
+
+[settings.tracking]
+title = "Tracking"
+
+[settings.tracking.auto]
+label = "Track every session"
+hint = "New omp sessions are tracked without /board on, except in-memory ones (omp --no-session: no session file to resume). /board off still opts one out."
+
+[settings.tracking.idle]
+label = "Done turns idle after"
+hint = "A finished run you have not looked at stays in Done this long. Go marks it seen at once."
+
+[settings.tracking.keep_exited]
+label = "Keep exited sessions"
+hint = "Tracked sessions stay in the Exited group after omp exits, with Resume. Off deletes them."
+
+[settings.tracking.retention]
+label = "Delete exited sessions after"
+hint = "An exited tracked session older than this loses its card and tracking data; the omp session stays and can still be resumed. 0 keeps them."
+
+[settings.units]
+days = "{count, plural, one {day} other {days}}"
+minutes = "min"
+tokens = "K tokens"
+times = "{count, plural, one {time} other {times}}"
+lines = "{count, plural, one {line} other {lines}}"
+items = "{count, plural, one {item} other {items}}"
+
+[settings.updates]
+installed = "Session Board {version}"
+releases = "Releases"
+extension = "omp extension"
+link = "omp loads the extension"
+
+[settings.updates.auto]
+label = "Install updates automatically"
+hint = "Off: the board's head offers each update and installs it when you click. A copy linked from a git checkout is never replaced."
+
+[settings.updates.channel]
+label = "Update to"
+hint = "Releases: only published versions. Latest commit: whatever is newest on main, released or not."
+
+[settings.updates.every]
+label = "Check for updates"
+hint = "How often the board asks GitHub for a newer version."
+
+[settings.updates.install]
+label = "Install {version}"
+hint = "Replaces this copy and reloads the board. Running omp sessions keep the old extension until you run /restart in them."
+
+[settings.writer]
+title = "Writer model"
+no_fallback_detail = "Fail and retry later"
+
+[settings.writer.fallback]
+label = "Fallback model"
+hint = "omp moves the writer to this model when the writer model fails a request (an exhausted quota, an outage), and back once it recovers."
+
+[settings.writer.fallback_selector]
+label = "Fallback selector"
+hint = "Any omp model selector or role for the fallback; empty for none."
+
+[settings.writer.history]
+label = "History limit"
+hint = "The writer keeps this much of its own conversation before omp compacts it; every update sends it again. 0 leaves omp's default, close to the model's whole window."
+
+[settings.writer.model]
+label = "Model"
+hint = "Writes the prompt columns of every tracked session that has no model of its own (/board model)."
+
+[settings.writer.selector]
+label = "Selector"
+hint = "Any omp model selector or role, with an optional thinking level: @smol:high, provider/model."
+
+[updates]
+updating = "Updating to {version}…"
+
+[updates.interval]
+hourly = "Hourly"
+six_hours = "Every 6 hours"
+daily = "Daily"
+weekly = "Weekly"
+off = "Off"
+
+[updates.channel]
+release = "Releases"
+release_detail = "The newest vX.Y.Z release"
+main = "Latest commit"
+main_detail = "The newest commit on main, released or not"
+
+[updates.installed]
+version = "v{version}"
+commit = "v{version} ({commit})"
+
+[updates.offer]
+label = "Update to {version}"
+installing = "Installing Session Board {version}; the board reloads when it is done."
+available = "Session Board {version} is out; you have {installed}."
+
+[updates.status]
+checking = "Checking for updates…"
+install_failed = "The update to {version} failed {when}: {detail}"
+checkout = "{version} is out. This copy runs from a git checkout ({path}): update it with {command}."
+available = "{version} is out; you have {installed}."
+check_failed = "Couldn't check for updates {when}: {detail}"
+updated = "Updated to {version} {when}."
+checked = "Up to date · checked {when}"
+unchecked = "Not checked yet"
+off = "Automatic checks are off"
+
+[updates.error]
+unknown = "unknown error"
+start_failed = "{command} did not start: {detail}"
+timed_out = "{command} took too long"
+exited = "{command} exited with {status}"
+reload = "Tern did not load the new copy"
+download = "downloading it failed: {detail}"
+no_commit = "the download has no commit: {detail}"
+no_plugin = "the download holds no {plugin} plugin"
+write = "could not write {file}"
+no_branch = "the upstream has no main branch"
+
+[link]
+other_folder = "another folder"
+
+[link.status]
+ours = "omp loads the extension from this plugin's omp-extension folder; updates reach it there. Run /restart in omp sessions after one."
+off = "omp has the extension from this plugin but it is turned off: omp plugin enable omp-session-board, then /restart omp sessions."
+elsewhere = "omp loads omp-session-board from {path}, not from this plugin: updates here do not reach it."
+removed = "You uninstalled the extension this plugin set up; the board leaves it that way. Link sets it up again."
+failed = "Setting up the omp extension failed: {detail}"
+missing = "Setting up the omp extension…"
+unknown = "Looking at omp's plugins…"
+
+[link.error]
+link = "{detail} (run: {command})"
+no_list = "{command} gave no plugin list"
+resolve = "could not resolve {path}: {detail}"
+uninstall = "uninstalling omp's own copy failed: {detail}"

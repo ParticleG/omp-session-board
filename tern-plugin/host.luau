@@ -10,6 +10,7 @@ local agents = require("./agents")
 local board = require("./board")
 local config = require("./config")
 local extension = require("./extension")
+local i18n = require("./i18n")
 local release = require("./release")
 local settings = require("./settings")
 local update = require("./update")
@@ -84,6 +85,8 @@ local inspecting = false
 local watching: { [string]: number } = {}
 local last_check: number? = nil
 local refresh: () -> ()
+local save_config: (migration: boolean?) -> ()
+local migration_pending = false
 local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
 local ticking = false
 
@@ -209,7 +212,11 @@ local function load()
 		list = board.with_agents(list, rows, omp_of, now, feed_fresh)
 	end
 	sessions = list
-	cfg = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
+	local current, dropped = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
+	cfg = current
+	if dropped and not migration_pending then
+		save_config(true)
+	end
 	local m = read_json(MODELS_FILE, MAX_CONFIG_BYTES)
 	local roles, names = {}, {}
 	if type(m) == "table" then
@@ -372,12 +379,20 @@ local function request(id: string, action: string)
 	})
 end
 
-local function save_config()
+save_config = function(migration: boolean?)
 	local c = cfg
 	if c then
-		write_json(CONFIG_FILE, config.encode(c, tern.json.array), function()
-			refresh()
+		write_json(CONFIG_FILE, config.encode(c, tern.json.array), function(ok)
+			if migration then
+				migration_pending = false
+			end
+			if ok or not migration then
+				refresh()
+			end
 		end)
+		if migration then
+			migration_pending = true
+		end
 	end
 end
 
@@ -423,13 +438,13 @@ end
 local function go(cx: BlockCx, s: board.Session)
 	local pane = s.pane
 	if not pane then
-		toast(cx, "error", "This session has no Tern pane")
+		toast(cx, "error", i18n.t("toast.no_pane"))
 		return
 	end
 	mark_seen(s)
 	tern_cli({ "focus", tostring(math.floor(pane)) }, function(r)
 		if r.status ~= 0 then
-			toast(cx, "error", "Could not go to " .. s.title, (string.gsub(r.stderr, "%s+$", "")))
+			toast(cx, "error", i18n.t("toast.go_failed", { title = s.title }), (string.gsub(r.stderr, "%s+$", "")))
 		end
 	end)
 end
@@ -437,7 +452,7 @@ end
 -- Opens a tab in the board's own Tern session running the session's resume command.
 local function resume(cx: BlockCx, s: board.Session)
 	if #s.resume_argv == 0 then
-		toast(cx, "error", "No resume command for " .. s.title)
+		toast(cx, "error", i18n.t("toast.no_resume", { title = s.title }))
 		return
 	end
 	local p = prefs()
@@ -469,9 +484,9 @@ local function resume(cx: BlockCx, s: board.Session)
 		end
 		tern_cli(args, function(r2)
 			if r2.status ~= 0 then
-				toast(cx, "error", "Could not resume " .. s.title, (string.gsub(r2.stderr, "%s+$", "")))
+				toast(cx, "error", i18n.t("toast.resume_failed", { title = s.title }), (string.gsub(r2.stderr, "%s+$", "")))
 			else
-				toast(cx, "success", "Resuming " .. s.title, if target then "In a new tab of " .. target else nil)
+				toast(cx, "success", i18n.t("toast.resuming", { title = s.title }), if target then i18n.t("toast.new_tab", { target = target }) else nil)
 			end
 		end)
 	end)
@@ -540,13 +555,11 @@ local function apply_setting(state: BlockState, row: string, value: any)
 		state.confirm = {
 			act = "keep_off",
 			value = "",
-			title = "Turn off Keep exited sessions?",
-			sub = if n > 0
-				then if n == 1
-					then "This deletes the exited tracked session's card and tracking data. Running sessions are not affected."
-					else string.format("This deletes %d exited tracked sessions' cards and tracking data. Running sessions are not affected.", n)
-				else "Exited sessions will leave the board when their omp exits.",
-			action = if n > 0 then "Delete " .. n else "Turn off",
+			labels = function()
+				return i18n.t("confirm.keep_off_title"),
+					if n > 0 then i18n.t("confirm.keep_off_delete", { count = n }) else i18n.t("confirm.keep_off_empty"),
+					if n > 0 then i18n.t("confirm.delete_count", { count = n }) else i18n.t("confirm.turn_off")
+			end,
 		}
 		return
 	end
@@ -599,9 +612,10 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 			state.confirm = {
 				act = "update",
 				value = p.ref,
-				title = "Update Session Board to " .. p.label .. "?",
-				sub = "Installs it over " .. release.installed(info) .. " and reloads the board; the omp extension comes with it. Running omp sessions keep the old extension until you run /restart in them.",
-				action = "Update",
+				labels = function()
+					return i18n.t("confirm.update_title", { version = p.label }),
+						i18n.t("confirm.update_body", { installed = release.installed(info) }), i18n.t("head.update")
+				end,
 			}
 		end
 		return
@@ -628,25 +642,27 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 	elseif act == "track" then
 		local id = s.omp_id
 		if not id then
-			toast(cx, "error", "Only omp sessions can be tracked")
+			toast(cx, "error", i18n.t("toast.only_omp"))
 		elseif s.kind == "agent" then
 			-- No state file: this omp runs without the board's extension (started before it was
 			-- installed or updated). The request waits in the control folder until it starts.
 			request(id, "track")
-			toast(cx, "info", "Tracking starts when " .. s.title .. " restarts", "This omp runs an older build of the board extension, or none: run /restart in it.")
+			toast(cx, "info", i18n.t("toast.track_on_restart", { title = s.title }), i18n.t("toast.restart_body"))
 		else
 			request(id, "track")
-			toast(cx, "info", "Tracking " .. s.title, "Its card fills in as the writer catches up.")
+			toast(cx, "info", i18n.t("toast.tracking", { title = s.title }), i18n.t("toast.tracking_body"))
 		end
 	elseif act == "stop" or act == "delete" then
+		local title = s.title
 		state.confirm = {
 			act = "untrack",
 			value = s.id,
-			title = (if act == "delete" then "Delete " else "Stop tracking ") .. s.title .. "?",
-			sub = if act == "delete"
-				then "Its card and tracking data are removed. The omp session itself stays; resuming it starts untracked."
-				else "Its columns and the writer's history are removed; the session stays on the board, untracked.",
-			action = if act == "delete" then "Delete" else "Stop tracking",
+			labels = function()
+				if act == "delete" then
+					return i18n.t("confirm.delete_title", { title = title }), i18n.t("confirm.delete_body"), i18n.t("confirm.delete")
+				end
+				return i18n.t("confirm.stop_title", { title = title }), i18n.t("confirm.stop_body"), i18n.t("confirm.stop")
+			end,
 		}
 	end
 	refresh()
@@ -704,15 +720,15 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		found = found or o.id == current
 	end
 	if not found then
-		table.insert(options, 1, { id = current, label = current, detail = "current" })
+		table.insert(options, 1, { id = current, label = current, detail = i18n.t("head.current") })
 	end
 	local short = if resolved then string.match(resolved, "([^/]+)$") else nil
 	local now = os.time()
 	local notices: { string } = {}
 	if not feed_fresh then
 		table.insert(notices, if inventory
-			then "No Tern window on this machine reports agent states: sessions without the board extension show as working or idle only."
-			else "Only sessions with the omp board extension show: no Tern window on this machine reports agent states.")
+			then i18n.t("notice.no_feed_inventory")
+			else i18n.t("notice.no_feed"))
 	end
 	local outdated = 0
 	for _, s in sessions do
@@ -721,14 +737,7 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		end
 	end
 	if outdated > 0 then
-		table.insert(notices, string.format(
-			"%d omp session%s still run%s an older board extension (marked restart): run /restart in %s to load v%s.",
-			outdated,
-			if outdated == 1 then "" else "s",
-			if outdated == 1 then "s" else "",
-			if outdated == 1 then "it" else "them",
-			board.VERSION
-		))
+		table.insert(notices, i18n.t("notice.restart", { count = outdated, version = board.VERSION }))
 	end
 	local link = extension.state()
 	if link.state == "failed" then
@@ -736,7 +745,7 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 	end
 	return {
 		model = current,
-		model_label = if short and cx.cols >= NARROW_COLS then current .. " · " .. short else current,
+		model_label = if short and cx.cols >= NARROW_COLS then i18n.t("head.resolved_model", { role = current, model = short }) else current,
 		model_options = options,
 		wide = cx.cols >= NARROW_COLS,
 		notices = notices,
@@ -745,6 +754,14 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		now = now,
 	}
 end
+
+-- Group names and fallback session titles are resolved while loading. Tern
+-- renders the open blocks itself after this event, using the refreshed model.
+tern.on("locale", function()
+	if next(blocks) then
+		load()
+	end
+end)
 
 tern.block.define("board", {
 	font = "sans",
@@ -775,7 +792,7 @@ tern.block.define("board", {
 		return state
 	end,
 	title = function(state: BlockState): string?
-		return if state.mode == "settings" then "Session Board · Settings" else view.title(model)
+		return if state.mode == "settings" then i18n.t("view.settings_title") else view.title(model)
 	end,
 	view = function(state: BlockState, cx: BlockCx): BlockView
 		local dock: Node? = if state.confirm then view.confirm(state.confirm) else nil

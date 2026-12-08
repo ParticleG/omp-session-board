@@ -58,7 +58,7 @@ A tracked session adds:
 | Field | Meaning |
 | --- | --- |
 | `turn` | Agent runs completed since tracking started. |
-| `preset` | `{id, name}` of the board preset its columns follow. |
+| `preset` | `{id, name}` of the board preset its columns follow; `name` is `""` for a built-in preset (see [Names](#names)). |
 | `messages` | The user's own messages, verbatim (outer whitespace trimmed), recorded when submitted. Slash commands and `!`/`$` lines are not recorded. The newest 200 are kept; `dropped` counts the rest. |
 | `columns` | The preset's columns, in order (below). |
 | `writer` | The column writer: configured `model`, `resolved` model (the fallback's after omp switched to it), `state`, `coveredTurn`, last run time and error, `lastDelta` (the transcript range of the last successful update), `retries` (automatic retries scheduled since the last success) and `retryAt` (when the next one runs; `null` when the writer waits for the next run). |
@@ -108,14 +108,23 @@ is missing and re-reads it when it changes; a field it cannot read takes its def
 | `writerRetryMinutes` | `5` | Minutes before the first automatic retry. A provider-named wait (`retry-after-ms=` in the error) is used instead, at least a minute. |
 | `writerRetryExponential` | `true` | Doubles the wait for each further retry, up to an hour. |
 | `activePreset` | `status` | The preset tracked sessions follow. They switch at their next heartbeat or run. |
-| `presets` | Status card, Compact, Review | `[{id, name, columns}]` |
+| `presets` | `status`, `compact`, `review` | `[{id, name, columns}]` |
 | `templates` | | `{prompts: [{id, label, prompt}], commands: [{id, label, command}]}` offered by settings editors. |
+
+### Names
+
+Built-in presets, columns and templates have no name in the files: their `name` or `label` is `""` or absent, and a
+frontend names them by `id` in its reader's language. The Session Board's catalogs (`tern-plugin/locales`) hold
+them as `presets.<id>`, `columns.<id>`, `templates.prompts.<id>` and `templates.commands.<id>`. A name the user
+gives is stored and shown as it is. A label equal to the `id` counts as none: backends before 0.5.0 filled it in,
+and their files spelled out the English names, which the Session Board drops from `config.json` on its first read.
 
 A column definition is `{id, label, icon, method, source, command, prompt, height, limit, attention}`:
 
 | Field | Meaning |
 | --- | --- |
 | `id` | `^[A-Za-z][A-Za-z0-9_-]{0,39}$`, unique in its preset; a column keeps its value across preset edits while `id`, `method` and `source` stay. |
+| `label` | The column's own name; `""` or absent for a built-in column, named by `id`. |
 | `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then; when the session's folder became a repository only later, or the session was forked from one in another folder, since the backend first saw that repository; a session outside a git repository leaves out the columns that read it), `none`. |
 | `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
 | `height` | Lines a frontend shows before the column scrolls. |

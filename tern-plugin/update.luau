@@ -15,6 +15,7 @@
 
 local board = require("./board")
 local extension = require("./extension")
+local i18n = require("./i18n")
 local release = require("./release")
 
 local M = {}
@@ -35,6 +36,7 @@ local FIRST_CHECK_MS = 30 * 1000 -- after a load, past Tern's own startup work
 local TICK_MS = 10 * 60 * 1000 -- how often a due check is looked for
 local FINISH_MS = 15 * 1000 -- after `tern plugin install` succeeds, how long the reload gets
 local INSTALL_STALE_S = 10 * 60 -- an install never finished by then failed
+local START_FAILED = -2 -- tern.process.run uses -1 for signals and nonnegative exit codes.
 
 type State = { checked_at: number?, pending: release.Pending?, outcome: release.Outcome? }
 type Installing = { label: string, ref: string, sha: string?, at: number }
@@ -153,10 +155,12 @@ local function first_line(text: string): string?
 end
 
 local function why(r: ProcessResult, what: string): string
-	if r.timed_out then
-		return what .. " took too long"
+	if r.status == START_FAILED then
+		return i18n.t("updates.error.start_failed", { command = string.match(what, "^%S+"), detail = r.stderr })
+	elseif r.timed_out then
+		return i18n.t("updates.error.timed_out", { command = what })
 	end
-	return first_line(r.stderr) or first_line(r.stdout) or (what .. " exited with " .. r.status)
+	return first_line(r.stderr) or first_line(r.stdout) or i18n.t("updates.error.exited", { command = what, status = r.status })
 end
 
 local function run(argv: { string }, timeout_ms: number, done: (ProcessResult) -> ())
@@ -166,17 +170,19 @@ local function run(argv: { string }, timeout_ms: number, done: (ProcessResult) -
 		end)
 	end)
 	if not ok then
-		done({ status = -2, stdout = "", stderr = argv[1] .. " did not start: " .. tostring(err), timed_out = false })
+		done({ status = START_FAILED, stdout = "", stderr = tostring(err), timed_out = false })
 	end
 end
 
-local function failed(label: string, detail: string)
+local function failed(label: string, detail: string, operation: string, result: ProcessResult?)
 	kv_set(KV_INSTALLING, nil)
 	pcall(tern.fs.remove, STAGE)
 	local st = state()
 	st.outcome = { ok = false, at = os.time(), reason = "install_failed", detail = detail, version = label }
 	save(st)
-	tern.log.warn("session-board: the update to " .. label .. " failed: " .. detail)
+	-- The board keeps the localized detail; logs identify the failed step and raw diagnostics.
+	local diagnostic = if result then first_line(result.stderr) or first_line(result.stdout) or tostring(result.status) else nil
+	tern.log.warn("session-board: the update to " .. label .. " failed: " .. operation .. (if diagnostic then ": " .. diagnostic else ""))
 	changed()
 end
 
@@ -195,7 +201,7 @@ function M.finish()
 		pcall(tern.fs.remove, STAGE)
 		changed()
 	elseif os.time() - inst.at > INSTALL_STALE_S then
-		failed(inst.label, "Tern did not load the new copy")
+		failed(inst.label, i18n.t("updates.error.reload"), "Tern did not load the new copy")
 	end
 end
 
@@ -215,7 +221,7 @@ function M.install()
 	local clone = { "git", "clone", "--quiet", "--depth", "1", "--single-branch", "--branch", ref, UPSTREAM, src }
 	run(clone, 180000, function(r)
 		if r.status ~= 0 then
-			failed(label, "downloading it failed: " .. why(r, "git clone"))
+			failed(label, i18n.t("updates.error.download", { detail = why(r, "git clone") }), "git clone", r)
 			return
 		end
 		run({ "git", "-C", src, "rev-parse", "HEAD" }, 10000, function(r2)
@@ -224,22 +230,22 @@ function M.install()
 			local ok, manifest = pcall(tern.fs.read, dir .. "/plugin.toml", 64 * 1024)
 			local id = if ok then string.match(manifest, '\nid%s*=%s*"([^"]+)"') else nil
 			if sha == nil then
-				failed(label, "the download has no commit: " .. why(r2, "git rev-parse"))
+				failed(label, i18n.t("updates.error.no_commit", { detail = why(r2, "git rev-parse") }), "git rev-parse HEAD", r2)
 				return
 			elseif id ~= tern.plugin.id then
-				failed(label, "the download holds no " .. tern.plugin.id .. " plugin")
+				failed(label, i18n.t("updates.error.no_plugin", { plugin = tern.plugin.id }), "missing plugin " .. tern.plugin.id)
 				return
 			end
 			local wrote = pcall(tern.fs.write, dir .. "/" .. INSTALLED_FILE, tern.json.encode({ sha = sha, ref = ref }) .. "\n")
 			if not wrote then
-				failed(label, "could not write " .. INSTALLED_FILE)
+				failed(label, i18n.t("updates.error.write", { file = INSTALLED_FILE }), "could not write " .. INSTALLED_FILE)
 				return
 			end
 			kv_set(KV_INSTALLING, { label = label, ref = ref, sha = sha, at = os.time() })
 			-- Replaces this copy and reloads the plugin: this VM may not see the end.
 			run({ "tern", "plugin", "install", "--force", dir }, 180000, function(r3)
 				if r3.status ~= 0 then
-					failed(label, why(r3, "tern plugin install"))
+					failed(label, why(r3, "tern plugin install"), "tern plugin install", r3)
 					return
 				end
 				tern.timer(FINISH_MS, function()
@@ -276,7 +282,7 @@ function M.check(then_install: boolean)
 		if main then
 			local tip, p = release.from_head(r.stdout, installed_sha())
 			if tip == nil then
-				st.outcome = { ok = false, at = now, reason = "check_failed", detail = "the upstream has no main branch" }
+				st.outcome = { ok = false, at = now, reason = "check_failed", detail = i18n.t("updates.error.no_branch") }
 				save(st)
 				changed()
 				return

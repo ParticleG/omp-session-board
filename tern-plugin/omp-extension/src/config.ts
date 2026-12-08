@@ -25,6 +25,7 @@ export type ColumnSource = (typeof COLUMN_SOURCES)[number];
 export interface ColumnDef {
 	/** Stable key: the column's identity in state files and the writer's reply. */
 	id: string;
+	/** The column's own name; "" for a built-in one, which frontends name by `id` in the reader's language. */
 	label: string;
 	icon: string;
 	method: ColumnMethod;
@@ -43,10 +44,12 @@ export interface ColumnDef {
 
 export interface Preset {
 	id: string;
+	/** The preset's own name; "" for a built-in one, named by `id`. */
 	name: string;
 	columns: ColumnDef[];
 }
 
+/** Built-in templates have no label: frontends name them by `id`. */
 export interface PromptTemplate {
 	id: string;
 	label: string;
@@ -89,50 +92,50 @@ export interface BoardConfig {
 export const PROMPT_TEMPLATES: PromptTemplate[] = [
 	{
 		id: "goal",
-		label: "Goal",
+		label: "",
 		prompt: "The session's objective in one sentence, plus its acceptance criteria when the human stated them.",
 	},
 	{
 		id: "in_progress",
-		label: "In progress",
+		label: "",
 		prompt: 'What the agent is doing right now, or "idle" when it has stopped.',
 	},
 	{
 		id: "waiting_on_me",
-		label: "Waiting on me",
+		label: "",
 		prompt:
 			'Decisions, answers or steps the agent left to the human, quoting its open question when it asked one; "none" when nothing is pending.',
 	},
-	{ id: "next", label: "Next", prompt: "What the agent intends to do next." },
+	{ id: "next", label: "", prompt: "What the agent intends to do next." },
 	{
 		id: "decisions",
-		label: "Decisions",
+		label: "",
 		prompt:
 			"Every decision the human made in this session, one per line, newest first, each with the reason when one was given.",
 	},
 	{
 		id: "risks",
-		label: "Risks",
+		label: "",
 		prompt: 'Risks, open problems or unverified claims in the work so far; "none" when there are none.',
 	},
-	{ id: "summary", label: "Summary", prompt: "Two or three sentences on what this session has done so far." },
+	{ id: "summary", label: "", prompt: "Two or three sentences on what this session has done so far." },
 	{
 		id: "questions",
-		label: "Open questions",
+		label: "",
 		prompt: 'Questions still open between the human and the agent; "none" when there are none.',
 	},
 ];
 
 export const COMMAND_TEMPLATES: CommandTemplate[] = [
-	{ id: "git_diff_stat", label: "git diff --stat", command: "git diff --stat" },
-	{ id: "git_status", label: "git status --short", command: "git status --short" },
-	{ id: "git_log", label: "git log (10)", command: "git log --oneline -n 10" },
-	{ id: "tail", label: "Last 20 lines of the source", command: "tail -n 20" },
-	{ id: "grep_todo", label: "TODO lines of the source", command: "grep -i 'todo' || true" },
+	{ id: "git_diff_stat", label: "", command: "git diff --stat" },
+	{ id: "git_status", label: "", command: "git status --short" },
+	{ id: "git_log", label: "", command: "git log --oneline -n 10" },
+	{ id: "tail", label: "", command: "tail -n 20" },
+	{ id: "grep_todo", label: "", command: "grep -i 'todo' || true" },
 ];
 
-function column(partial: Partial<ColumnDef> & Pick<ColumnDef, "id" | "label" | "method" | "source">): ColumnDef {
-	return { icon: "note", command: "", prompt: "", height: 3, limit: 20, attention: false, ...partial };
+function column(partial: Partial<ColumnDef> & Pick<ColumnDef, "id" | "method" | "source">): ColumnDef {
+	return { label: "", icon: "note", command: "", prompt: "", height: 3, limit: 20, attention: false, ...partial };
 }
 
 function templatePrompt(id: string): string {
@@ -142,64 +145,47 @@ function templatePrompt(id: string): string {
 export const DEFAULT_PRESETS: Preset[] = [
 	{
 		id: "status",
-		name: "Status card",
+		name: "",
 		columns: [
-			column({ id: "goal", label: "Goal", icon: "pin", method: "prompt", source: "transcript", prompt: templatePrompt("goal") }),
-			column({ id: "decided", label: "Decided", icon: "message", method: "raw", source: "user_messages", height: 4, limit: 50 }),
-			column({ id: "done", label: "Done", icon: "commit", method: "raw", source: "git", height: 5, limit: 40 }),
-			column({
-				id: "inProgress",
-				label: "In progress",
-				icon: "activity",
-				method: "prompt",
-				source: "transcript",
-				prompt: templatePrompt("in_progress"),
-			}),
+			column({ id: "goal", icon: "pin", method: "prompt", source: "transcript", prompt: templatePrompt("goal") }),
+			column({ id: "decided", icon: "message", method: "raw", source: "user_messages", height: 4, limit: 50 }),
+			column({ id: "done", icon: "commit", method: "raw", source: "git", height: 5, limit: 40 }),
+			column({ id: "inProgress", icon: "activity", method: "prompt", source: "transcript", prompt: templatePrompt("in_progress") }),
 			column({
 				id: "waitingOnMe",
-				label: "Waiting on me",
 				icon: "bell",
 				method: "prompt",
 				source: "transcript",
 				prompt: templatePrompt("waiting_on_me"),
 				attention: true,
 			}),
-			column({ id: "next", label: "Next", icon: "forward", method: "prompt", source: "transcript", prompt: templatePrompt("next") }),
+			column({ id: "next", icon: "forward", method: "prompt", source: "transcript", prompt: templatePrompt("next") }),
 		],
 	},
 	{
 		id: "compact",
-		name: "Compact",
+		name: "",
 		columns: [
-			column({ id: "goal", label: "Goal", icon: "pin", method: "prompt", source: "transcript", prompt: templatePrompt("goal") }),
+			column({ id: "goal", icon: "pin", method: "prompt", source: "transcript", prompt: templatePrompt("goal") }),
 			column({
 				id: "waitingOnMe",
-				label: "Waiting on me",
 				icon: "bell",
 				method: "prompt",
 				source: "transcript",
 				prompt: templatePrompt("waiting_on_me"),
 				attention: true,
 			}),
-			column({ id: "next", label: "Next", icon: "forward", method: "prompt", source: "transcript", prompt: templatePrompt("next") }),
+			column({ id: "next", icon: "forward", method: "prompt", source: "transcript", prompt: templatePrompt("next") }),
 		],
 	},
 	{
 		id: "review",
-		name: "Review",
+		name: "",
 		columns: [
-			column({ id: "goal", label: "Goal", icon: "pin", method: "prompt", source: "transcript", prompt: templatePrompt("goal") }),
-			column({
-				id: "diffstat",
-				label: "Diff",
-				icon: "diff",
-				method: "command",
-				source: "none",
-				command: "git diff --stat",
-				height: 6,
-			}),
-			column({ id: "risks", label: "Risks", icon: "warn", method: "prompt", source: "transcript", prompt: templatePrompt("risks") }),
-			column({ id: "decided", label: "Decided", icon: "message", method: "raw", source: "user_messages", height: 4, limit: 50 }),
+			column({ id: "goal", icon: "pin", method: "prompt", source: "transcript", prompt: templatePrompt("goal") }),
+			column({ id: "diffstat", icon: "diff", method: "command", source: "none", command: "git diff --stat", height: 6 }),
+			column({ id: "risks", icon: "warn", method: "prompt", source: "transcript", prompt: templatePrompt("risks") }),
+			column({ id: "decided", icon: "message", method: "raw", source: "user_messages", height: 4, limit: 50 }),
 		],
 	},
 ];
@@ -243,7 +229,7 @@ export function parseColumn(value: unknown): ColumnDef | null {
 	if (!isRecord(value) || typeof value.id !== "string" || !ID_RE.test(value.id)) return null;
 	return {
 		id: value.id,
-		label: str(value.label, value.id),
+		label: str(value.label, ""),
 		icon: str(value.icon, "note"),
 		method: oneOf(value.method, COLUMN_METHODS, "prompt"),
 		source: oneOf(value.source, COLUMN_SOURCES, "transcript"),
@@ -266,7 +252,7 @@ function parsePreset(value: unknown): Preset | null {
 			columns.push(col);
 		}
 	}
-	return { id: value.id, name: str(value.name, value.id), columns };
+	return { id: value.id, name: str(value.name, ""), columns };
 }
 
 function parseList<T>(value: unknown, parse: (v: unknown) => T | null): T[] {
@@ -280,12 +266,12 @@ export function parseConfig(value: unknown): BoardConfig {
 	const templates = isRecord(value.templates) ? value.templates : {};
 	const prompts = parseList(templates.prompts, v =>
 		isRecord(v) && typeof v.id === "string" && typeof v.prompt === "string"
-			? { id: v.id, label: str(v.label, v.id), prompt: v.prompt }
+			? { id: v.id, label: str(v.label, ""), prompt: v.prompt }
 			: null,
 	);
 	const commands = parseList(templates.commands, v =>
 		isRecord(v) && typeof v.id === "string" && typeof v.command === "string"
-			? { id: v.id, label: str(v.label, v.id), command: v.command }
+			? { id: v.id, label: str(v.label, ""), command: v.command }
 			: null,
 	);
 	const config: BoardConfig = {

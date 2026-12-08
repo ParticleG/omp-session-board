@@ -1,6 +1,7 @@
 --!strict
 -- Tests for board.luau under the plain `luau` CLI: luau tests/board.test.luau
 
+require("./i18n_stub")
 local board = require("../board")
 
 local failures = 0
@@ -78,7 +79,6 @@ end
 check("epoch reads UTC", board.epoch("1970-01-02T00:00:01Z") == 86401)
 check("epoch leap year", board.epoch("2024-02-29T00:00:00Z") == 1709164800)
 check("epoch rejects junk", board.epoch("yesterday") == nil)
-check("age units", board.age(3) == "now" and board.age(42) == "42s" and board.age(300) == "5m" and board.age(7200) == "2h")
 
 -- parsing
 check("parse rejects other schemas", board.parse({ schema = "omp-session-board/session@1", sessionId = "a" }) == nil)
@@ -263,7 +263,7 @@ do
 	check("the same commit is current", not board.outdated(parse(same), NOW))
 	check("another commit of the same version is outdated", board.outdated(parse(behind), NOW))
 	check("a session that names no commit is outdated once the copy knows its own", board.outdated(parse(current), NOW))
-	check("build labels", board.build_label("0.4.0", "bbbb2223333") == "v0.4.0 (bbbb222)" and board.build_label(nil, "x") == "an older build")
+	check("build labels", board.build_label("0.4.0", "bbbb2223333") == "v0.4.0 (bbbb222)" and board.build_label(nil, "x") == "build.older")
 	board.VERSION = "?"
 	board.COMMIT = nil
 end

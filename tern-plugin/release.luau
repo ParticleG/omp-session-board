@@ -4,27 +4,29 @@
 -- about it. update.luau runs git and `tern plugin install`; extension.luau has
 -- omp load the extension this plugin ships.
 
-local board = require("./board")
+local i18n = require("./i18n")
 
 local release = {}
 
 export type Interval = { id: string, label: string, hours: number? }
 
-release.INTERVALS = {
-	{ id = "1h", label = "Hourly", hours = 1 },
-	{ id = "6h", label = "Every 6 hours", hours = 6 },
-	{ id = "1d", label = "Daily", hours = 24 },
-	{ id = "1w", label = "Weekly", hours = 24 * 7 },
-	{ id = "off", label = "Off", hours = nil },
-} :: { Interval }
+local intervals = {
+	{ id = "1h", key = "updates.interval.hourly", hours = 1 },
+	{ id = "6h", key = "updates.interval.six_hours", hours = 6 },
+	{ id = "1d", key = "updates.interval.daily", hours = 24 },
+	{ id = "1w", key = "updates.interval.weekly", hours = 24 * 7 },
+	{ id = "off", key = "updates.interval.off", hours = nil },
+} :: { { id: string, key: string, hours: number? } }
 release.DEFAULT_INTERVAL = "6h"
 
 -- "release": the newest version tag (vX.Y.Z), the one each GitHub release
 -- carries; "main": the newest commit on main, released or not.
-release.CHANNELS = {
-	{ value = "release", label = "Releases", detail = "The newest vX.Y.Z release" },
-	{ value = "main", label = "Latest commit", detail = "The newest commit on main, released or not" },
-}
+function release.channels(): { { value: string, label: string, detail: string } }
+	return {
+		{ value = "release", label = i18n.t("updates.channel.release"), detail = i18n.t("updates.channel.release_detail") },
+		{ value = "main", label = i18n.t("updates.channel.main"), detail = i18n.t("updates.channel.main_detail") },
+	}
+end
 
 -- The user's update settings (tern.kv `updates`).
 export type Prefs = { every: string, channel: string, auto: boolean }
@@ -61,20 +63,36 @@ export type Info = {
 	omp: OmpLink,
 }
 
-function release.interval(id: string): Interval
-	for _, i in release.INTERVALS do
+local function interval_for(id: string): { id: string, key: string, hours: number? }
+	for _, i in intervals do
 		if i.id == id then
 			return i
 		end
 	end
-	return release.interval(release.DEFAULT_INTERVAL)
+	return interval_for(release.DEFAULT_INTERVAL)
+end
+
+local function localized_interval(i: { id: string, key: string, hours: number? }): Interval
+	return { id = i.id, label = i18n.t(i.key), hours = i.hours }
+end
+
+function release.interval(id: string): Interval
+	return localized_interval(interval_for(id))
+end
+
+function release.intervals(): { Interval }
+	local choices: { Interval } = {}
+	for _, i in intervals do
+		table.insert(choices, localized_interval(i))
+	end
+	return choices
 end
 
 function release.prefs(raw: any): Prefs
 	local t: { [string]: any } = if type(raw) == "table" then raw else {}
 	local every = if type(t.every) == "string" then t.every else release.DEFAULT_INTERVAL
 	return {
-		every = release.interval(every).id,
+		every = interval_for(every).id,
 		channel = if t.channel == "main" then "main" else "release",
 		auto = t.auto == true,
 	}
@@ -137,7 +155,7 @@ end
 
 -- Whether an automatic check is due.
 function release.due(prefs: Prefs, checked: number?, now: number): boolean
-	local hours = release.interval(prefs.every).hours
+	local hours = interval_for(prefs.every).hours
 	if hours == nil then
 		return false
 	end
@@ -146,8 +164,10 @@ end
 
 -- The installed copy as the board names it: "v0.4.0", with its commit when known.
 function release.installed(info: Info): string
-	local v = "v" .. info.version
-	return if info.sha then v .. " (" .. string.sub(info.sha, 1, 7) .. ")" else v
+	if info.sha then
+		return i18n.t("updates.installed.commit", { version = info.version, commit = string.sub(info.sha, 1, 7) })
+	end
+	return i18n.t("updates.installed.version", { version = info.version })
 end
 
 export type Offer = { label: string, busy: boolean, title: string }
@@ -156,17 +176,17 @@ export type Offer = { label: string, busy: boolean, title: string }
 function release.offer(info: Info): Offer?
 	if info.installing then
 		return {
-			label = "Updating to " .. info.installing .. "…",
+			label = i18n.t("updates.updating", { version = info.installing }),
 			busy = true,
-			title = "Installing Session Board " .. info.installing .. "; the board reloads when it is done.",
+			title = i18n.t("updates.offer.installing", { version = info.installing }),
 		}
 	end
 	local p = info.pending
 	if p and not info.checkout then
 		return {
-			label = "Update to " .. p.label,
+			label = i18n.t("updates.offer.label", { version = p.label }),
 			busy = false,
-			title = "Session Board " .. p.label .. " is out; you have " .. release.installed(info) .. ".",
+			title = i18n.t("updates.offer.available", { version = p.label, installed = release.installed(info) }),
 		}
 	end
 	return nil
@@ -174,54 +194,54 @@ end
 
 -- The Updates page's status line.
 function release.status(info: Info, now: number): string
-	local function ago(t: number): string
-		local age = board.age(math.max(0, now - t))
-		return if age == "now" then "just now" else age .. " ago"
-	end
 	if info.installing then
-		return "Updating to " .. info.installing .. "…"
+		return i18n.t("updates.updating", { version = info.installing })
 	elseif info.checking then
-		return "Checking for updates…"
+		return i18n.t("updates.status.checking")
 	end
 	local o = info.outcome
 	if o and o.reason == "install_failed" then
-		return "The update to " .. (o.version or "?") .. " failed " .. ago(o.at) .. ": " .. (o.detail or "unknown error")
+		return i18n.t("updates.status.install_failed", {
+			version = o.version or "?", when = i18n.ago(o.at, now), detail = o.detail or i18n.t("updates.error.unknown"),
+		})
 	end
 	local p = info.pending
 	if p then
 		if info.checkout then
-			return p.label .. " is out. This copy runs from a git checkout (" .. info.checkout .. "): update it with git pull."
+			return i18n.t("updates.status.checkout", { version = p.label, path = info.checkout, command = "git pull" })
 		end
-		return p.label .. " is out; you have " .. release.installed(info) .. "."
+		return i18n.t("updates.status.available", { version = p.label, installed = release.installed(info) })
 	end
 	if o and o.reason == "check_failed" then
-		return "Couldn't check for updates " .. ago(o.at) .. ": " .. (o.detail or "unknown error")
+		return i18n.t("updates.status.check_failed", {
+			when = i18n.ago(o.at, now), detail = o.detail or i18n.t("updates.error.unknown"),
+		})
 	elseif o and o.reason == "updated" then
-		return "Updated to " .. (o.version or release.installed(info)) .. " " .. ago(o.at) .. "."
+		return i18n.t("updates.status.updated", { version = o.version or release.installed(info), when = i18n.ago(o.at, now) })
 	end
 	if info.checked_at then
-		return "Up to date · checked " .. ago(info.checked_at :: number)
+		return i18n.t("updates.status.checked", { when = i18n.ago(info.checked_at, now) })
 	end
-	return if release.interval(info.prefs.every).hours then "Not checked yet" else "Automatic checks are off"
+	return if interval_for(info.prefs.every).hours then i18n.t("updates.status.unchecked") else i18n.t("updates.status.off")
 end
 
 -- What the omp extension row says.
 function release.omp_status(link: OmpLink): string
 	local s = link.state
 	if s == "ours" then
-		return "omp loads the extension from this plugin's omp-extension folder; updates reach it there. Run /restart in omp sessions after one."
+		return i18n.t("link.status.ours")
 	elseif s == "off" then
-		return "omp has the extension from this plugin but it is turned off: omp plugin enable omp-session-board, then /restart omp sessions."
+		return i18n.t("link.status.off")
 	elseif s == "elsewhere" then
-		return "omp loads omp-session-board from " .. (link.path or "another folder") .. ", not from this plugin: updates here do not reach it."
+		return i18n.t("link.status.elsewhere", { path = link.path or i18n.t("link.other_folder") })
 	elseif s == "removed" then
-		return "You uninstalled the extension this plugin set up; the board leaves it that way. Link sets it up again."
+		return i18n.t("link.status.removed")
 	elseif s == "failed" then
-		return "Setting up the omp extension failed: " .. (link.detail or "unknown error")
+		return i18n.t("link.status.failed", { detail = link.detail or i18n.t("updates.error.unknown") })
 	elseif s == "missing" then
-		return "Setting up the omp extension…"
+		return i18n.t("link.status.missing")
 	end
-	return "Looking at omp's plugins…"
+	return i18n.t("link.status.unknown")
 end
 
 return release
