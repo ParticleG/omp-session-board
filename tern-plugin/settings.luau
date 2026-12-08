@@ -330,7 +330,7 @@ local function updates(info: release.Info, now: number): { any }
 		table.insert(rows, {
 			id = "u:install",
 			label = "Install " .. p.label,
-			hint = "Replaces this copy and reloads the board. Running omp sessions keep the old extension until you restart them.",
+			hint = "Replaces this copy and reloads the board. Running omp sessions keep the old extension until you run /restart in them.",
 			control = { k = "action", act = "row", label = "Install" },
 		})
 	end

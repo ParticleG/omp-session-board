@@ -104,14 +104,31 @@ function M.prefs(): release.Prefs
 	return release.prefs(kv_get(KV_PREFS))
 end
 
--- The commit this copy came from: its checkout's HEAD, else what the updater wrote.
+-- Where a copy records the commit it was installed from: the updater writes
+-- installed.json into each copy it installs, Tern writes .tern-origin.json when
+-- it installs from git (the README's install). The omp extension reads the same.
+local COMMIT_FILES = { { file = INSTALLED_FILE, key = "sha" }, { file = ".tern-origin.json", key = "commit" } }
+
+-- The commit this copy was installed from, as its files say; nil for a checkout
+-- or a copy installed from a folder by hand.
+function M.installed_commit(): string?
+	for _, c in COMMIT_FILES do
+		local ok, text = pcall(tern.fs.read, c.file, 64 * 1024)
+		local decoded, doc = pcall(tern.json.decode, if ok then text else "")
+		local sha = if decoded and type(doc) == "table" then str(doc[c.key]) else nil
+		if sha and string.match(sha, "^%x+$") then
+			return sha
+		end
+	end
+	return nil
+end
+
+-- The commit this copy came from: its checkout's HEAD, else what its files say.
 local function installed_sha(): string?
 	if checkout then
 		return checkout_sha
 	end
-	local ok, text = pcall(tern.fs.read, INSTALLED_FILE, 64 * 1024)
-	local decoded, doc = pcall(tern.json.decode, if ok then text else "")
-	return if decoded and type(doc) == "table" then str(doc.sha) else nil
+	return M.installed_commit()
 end
 
 function M.info(): release.Info

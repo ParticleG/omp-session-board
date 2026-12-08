@@ -5,6 +5,7 @@
 
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { type Build, readBuild, restartNotice } from "./build";
 import { ConfigFile, defaultConfig } from "./config";
 import { MODELS_SCHEMA } from "./contract";
 import type { Entry } from "./delta";
@@ -19,33 +20,8 @@ const HEARTBEAT_MS = 30_000;
 /** Roles offered in the board's model picker when they resolve to a model. */
 const ROLES = ["smol", "tiny", "default", "slow", "advisor", "commit", "plan", "task"];
 
-/** This extension's version, from its package.json: the board tells sessions running an older one. */
-function extensionVersion(): string {
-	try {
-		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "..", "package.json"), "utf8"));
-		const version = isRecord(parsed) ? parsed.version : undefined;
-		return typeof version === "string" ? version : "unknown";
-	} catch {
-		return "unknown";
-	}
-}
-
-/**
- * The commit the Tern plugin around this extension was installed from: its
- * updater writes installed.json beside plugin.toml. Null for other copies (a
- * checkout, a plain `tern plugin install`).
- */
-function extensionCommit(): string | null {
-	try {
-		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "..", "..", "installed.json"), "utf8"));
-		const sha = isRecord(parsed) ? parsed.sha : undefined;
-		return typeof sha === "string" && /^[0-9a-f]+$/.test(sha) ? sha : null;
-	} catch {
-		return null;
-	}
-}
-const VERSION = extensionVersion();
-const COMMIT = extensionCommit();
+/** The build this omp loaded; the board marks sessions on another one, and omp says so once the folder changes. */
+const LOADED: Build | null = readBuild(path.join(import.meta.dir, ".."));
 
 // The slice of omp's extension API this extension uses (docs: omp://extensions.md).
 interface SessionManagerView {
@@ -67,7 +43,10 @@ interface Ctx {
 	sessionManager: SessionManagerView;
 	models: { resolve(spec: string): unknown; list(): unknown[] };
 	modelRegistry: unknown;
-	ui: { notify(message: string, level?: "info" | "warning" | "error"): void };
+	ui: {
+		notify(message: string, level?: "info" | "warning" | "error"): void;
+		setStatus(key: string, text: string | undefined): void;
+	};
 	setInterval(fn: () => unknown, ms: number): unknown;
 	clearTimer(handle: unknown): void;
 }
@@ -175,6 +154,7 @@ export default function sessionBoard(pi: Pi): void {
 	let heartbeat: { ctx: Ctx; handle: unknown } | null = null;
 	let watcher: fs.FSWatcher | null = null;
 	let runOpen = false;
+	let restartShown = false;
 
 	const log = (message: string) => pi.logger.warn(`[session-board] ${message}`);
 
@@ -214,10 +194,20 @@ export default function sessionBoard(pi: Pi): void {
 			cwd,
 			sessionFile: sm.getSessionFile() ?? null,
 			pid: process.pid,
-			version: VERSION,
-			commit: COMMIT,
+			version: LOADED?.version ?? "unknown",
+			commit: LOADED?.commit ?? null,
 			pane: ternPane(),
 		};
+	}
+
+	/** After an update replaced the extension's folder: says once that /restart loads it. */
+	function checkBuild(ctx: Ctx): void {
+		if (restartShown || !LOADED) return;
+		const notice = restartNotice(LOADED, readBuild(path.join(import.meta.dir, "..")));
+		if (!notice) return;
+		restartShown = true;
+		ctx.ui.notify(notice, "info");
+		ctx.ui.setStatus("session-board", "board update: /restart");
 	}
 
 	function watchControl(sessionId: string): void {
@@ -263,7 +253,13 @@ export default function sessionBoard(pi: Pi): void {
 		);
 		tracker = t;
 		await t.start();
-		heartbeat = { ctx, handle: ctx.setInterval(() => tracker?.heartbeat(), HEARTBEAT_MS) };
+		heartbeat = {
+			ctx,
+			handle: ctx.setInterval(() => {
+				checkBuild(ctx);
+				return tracker?.heartbeat();
+			}, HEARTBEAT_MS),
+		};
 		watchControl(meta.sessionId);
 		void publishModels(ctx);
 	}

@@ -209,9 +209,9 @@ end
 function release.omp_status(link: OmpLink): string
 	local s = link.state
 	if s == "ours" then
-		return "omp loads the extension from this plugin's omp-extension folder; updates reach it there. Restart omp sessions after one."
+		return "omp loads the extension from this plugin's omp-extension folder; updates reach it there. Run /restart in omp sessions after one."
 	elseif s == "off" then
-		return "omp has the extension from this plugin but it is turned off: omp plugin enable omp-session-board, then restart omp sessions."
+		return "omp has the extension from this plugin but it is turned off: omp plugin enable omp-session-board, then /restart omp sessions."
 	elseif s == "elsewhere" then
 		return "omp loads omp-session-board from " .. (link.path or "another folder") .. ", not from this plugin: updates here do not reach it."
 	elseif s == "removed" then

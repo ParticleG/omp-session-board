@@ -27,8 +27,8 @@ tern plugin install github.com/ParticleG/omp-session-board/tern-plugin
 
 A few seconds after it loads, the plugin runs `omp plugin link` on its `omp-extension/` folder, so omp loads the
 extension as its plugin `omp-session-board` from there (Settings › Updates says how that went). An earlier
-`omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first, so omp loads one copy. Restart
-omp sessions to load the extension. Open the board with **Session Board** in the palette (`Ctrl+Alt+Shift+B`
+`omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first, so omp loads one copy. Run
+`/restart` in running omp sessions to load the extension. Open the board with **Session Board** in the palette (`Ctrl+Alt+Shift+B`
 where the plugin is installed); a remote client opens it from the palette's block list and needs nothing installed.
 
 Upgrading from 0.3.x, which has no updater yet: run the install once more with `--force`
@@ -48,7 +48,9 @@ to `tern plugin install --force`, which replaces the plugin and reloads the boar
 it. With **Install updates automatically** on, the board installs each update as soon as it finds it.
 
 Running omp sessions keep the extension they started with: cards of sessions on an older build show **restart**,
-and the head counts them. Exit such a session and run `omp --resume <id>` to load the new one.
+and the head counts them; once an update lands, omp itself says so in each such session and shows **board update:
+/restart** in its status line. Run `/restart` there: omp restarts with the same flags, resuming the session and its
+running subagents, and loads the new extension.
 
 A copy linked from a git checkout (`tern plugin link`) is checked but never replaced; update it with `git pull`.
 

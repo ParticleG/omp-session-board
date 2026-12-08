@@ -16,18 +16,14 @@ local update = require("./update")
 local view = require("./view")
 
 -- One build for the head, settings and restart marks: the manifest's version, and the commit
--- installed.json names when the updater installed this copy (relative paths resolve in the plugin dir).
+-- this copy was installed from (relative paths resolve in the plugin dir).
 do
 	local ok, manifest = pcall(tern.fs.read, "plugin.toml", 64 * 1024)
 	local version = if ok then string.match(manifest, '\nversion%s*=%s*"([^"]+)"') else nil
 	if version then
 		board.VERSION = version
 	end
-	local read, installed = pcall(tern.fs.read, "installed.json", 64 * 1024)
-	local decoded, doc = pcall(tern.json.decode, if read then installed else "")
-	if decoded and type(doc) == "table" and type(doc.sha) == "string" then
-		board.COMMIT = doc.sha
-	end
+	board.COMMIT = update.installed_commit()
 end
 
 local TICK_MS = 2000
@@ -268,6 +264,7 @@ end
 -- What the board shows, as plain data, for scripts that compare it with the state files.
 local function export()
 	local groups = {}
+	local now = os.time()
 	for _, g in model.groups do
 		local cards = tern.json.array()
 		for _, c in g.cards do
@@ -290,6 +287,7 @@ local function export()
 				ask = c.ask or tern.json.null,
 				turn = s.turn,
 				columns = cols,
+				restart = board.outdated(s, now),
 			})
 		end
 		groups[g.id] = cards
@@ -602,7 +600,7 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 				act = "update",
 				value = p.ref,
 				title = "Update Session Board to " .. p.label .. "?",
-				sub = "Installs it over " .. release.installed(info) .. " and reloads the board; the omp extension comes with it. Running omp sessions keep the old extension until you restart them.",
+				sub = "Installs it over " .. release.installed(info) .. " and reloads the board; the omp extension comes with it. Running omp sessions keep the old extension until you run /restart in them.",
 				action = "Update",
 			}
 		end
@@ -635,7 +633,7 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 			-- No state file: this omp runs without the board's extension (started before it was
 			-- installed or updated). The request waits in the control folder until it starts.
 			request(id, "track")
-			toast(cx, "info", "Tracking starts when " .. s.title .. " restarts", "This omp runs an older build of the board extension; exit it and run omp --resume " .. id .. ".")
+			toast(cx, "info", "Tracking starts when " .. s.title .. " restarts", "This omp runs an older build of the board extension, or none: run /restart in it.")
 		else
 			request(id, "track")
 			toast(cx, "info", "Tracking " .. s.title, "Its card fills in as the writer catches up.")
@@ -724,10 +722,11 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 	end
 	if outdated > 0 then
 		table.insert(notices, string.format(
-			"%d omp session%s still run%s an older board extension (marked restart): exit and run omp --resume to load v%s.",
+			"%d omp session%s still run%s an older board extension (marked restart): run /restart in %s to load v%s.",
 			outdated,
 			if outdated == 1 then "" else "s",
 			if outdated == 1 then "s" else "",
+			if outdated == 1 then "it" else "them",
 			board.VERSION
 		))
 	end
