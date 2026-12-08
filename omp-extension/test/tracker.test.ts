@@ -593,9 +593,9 @@ describe("board requests and exit", () => {
 		let state = await h.read();
 		expect(state.columns.map(c => c.id)).toEqual(["goal", "decided", "inProgress", "waitingOnMe", "next"]);
 		expect(schemaErrors(state)).toEqual([]);
-		// A heartbeat does not lay the columns out again.
+		// A heartbeat does not lay the columns out again (that would re-read them, a later `updatedAt`).
 		await h.tracker.heartbeat();
-		expect((await h.read()).columns.map(c => c.id)).not.toContain("done");
+		expect((await h.read()).columns).toEqual(state.columns);
 
 		git(dir, "init", "-q", "-b", "main");
 		await h.tracker.onRunEnd();
