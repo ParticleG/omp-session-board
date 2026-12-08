@@ -29,7 +29,23 @@ function extensionVersion(): string {
 		return "unknown";
 	}
 }
+
+/**
+ * The commit the Tern plugin around this extension was installed from: its
+ * updater writes installed.json beside plugin.toml. Null for other copies (a
+ * checkout, a plain `tern plugin install`).
+ */
+function extensionCommit(): string | null {
+	try {
+		const parsed: unknown = JSON.parse(fs.readFileSync(path.join(import.meta.dir, "..", "..", "installed.json"), "utf8"));
+		const sha = isRecord(parsed) ? parsed.sha : undefined;
+		return typeof sha === "string" && /^[0-9a-f]+$/.test(sha) ? sha : null;
+	} catch {
+		return null;
+	}
+}
 const VERSION = extensionVersion();
+const COMMIT = extensionCommit();
 
 // The slice of omp's extension API this extension uses (docs: omp://extensions.md).
 interface SessionManagerView {
@@ -199,6 +215,7 @@ export default function sessionBoard(pi: Pi): void {
 			sessionFile: sm.getSessionFile() ?? null,
 			pid: process.pid,
 			version: VERSION,
+			commit: COMMIT,
 			pane: ternPane(),
 		};
 	}

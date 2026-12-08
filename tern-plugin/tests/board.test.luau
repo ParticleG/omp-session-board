@@ -254,7 +254,18 @@ do
 	check("a session on another build is outdated", board.outdated(parse(older), NOW) and parse(older).backend_version == "0.3.1")
 	check("a session whose extension names no version is outdated", board.outdated(parse(before), NOW))
 	check("an exited session needs no restart", not board.outdated(parse(gone), NOW))
+	-- An update from main keeps the version: a copy that knows its commit compares commits.
+	board.COMMIT = "aaaa111"
+	local same = raw("same", {})
+	same.backend = { kind = "omp", pid = 3, version = "0.4.0", commit = "aaaa111" }
+	local behind = raw("behind", {})
+	behind.backend = { kind = "omp", pid = 4, version = "0.4.0", commit = "bbbb222" }
+	check("the same commit is current", not board.outdated(parse(same), NOW))
+	check("another commit of the same version is outdated", board.outdated(parse(behind), NOW))
+	check("a session that names no commit is outdated once the copy knows its own", board.outdated(parse(current), NOW))
+	check("build labels", board.build_label("0.4.0", "bbbb2223333") == "v0.4.0 (bbbb222)" and board.build_label(nil, "x") == "an older build")
 	board.VERSION = "?"
+	board.COMMIT = nil
 end
 
 -- helpers

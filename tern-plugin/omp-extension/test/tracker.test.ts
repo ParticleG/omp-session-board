@@ -109,7 +109,7 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 			retryDelaysMs: [0, 0],
 			sessionFile: () => self.ompFile,
 		},
-		{ sessionId: ID, title: "demo", cwd, sessionFile: ompFile, pid: 1, pane: 7, version: "1.2.3" },
+		{ sessionId: ID, title: "demo", cwd, sessionFile: ompFile, pid: 1, pane: 7, version: "1.2.3", commit: "0a1b2c" },
 		restored,
 	);
 	const self: Harness = {
@@ -154,7 +154,7 @@ describe("presence", () => {
 			columns: [],
 			activity: { state: "idle" },
 			tern: { pane: 7 },
-			backend: { kind: "omp", pid: 1, version: "1.2.3" },
+			backend: { kind: "omp", pid: 1, version: "1.2.3", commit: "0a1b2c" },
 		});
 
 		await h.tracker.onInput("please do X");

@@ -9,8 +9,10 @@ local board = {}
 
 board.SCHEMA = "omp-session-board/session@2"
 board.CONFIG_SCHEMA = "omp-session-board/config@1"
--- The plugin's version, as its plugin.toml says; host.luau sets it at load.
+-- The plugin's version, as its plugin.toml says, and the commit its updater
+-- installed it from (installed.json; nil for other copies); host.luau sets them at load.
 board.VERSION = "?"
+board.COMMIT = nil :: string?
 -- A live backend refreshes heartbeatAt every 30 s; past this it died without exiting.
 board.HEARTBEAT_STALE_S = 120
 -- An untracked session's file left by a crash is not shown and is cleaned up after this.
@@ -92,6 +94,8 @@ export type Session = {
 	-- The board extension's version the session's omp runs (`backend.version`); nil
 	-- for an extension before 0.4.0 and for agents without a state file.
 	backend_version: string?,
+	-- The commit that extension's plugin was installed from (`backend.commit`), when the updater installed it.
+	backend_commit: string?,
 }
 
 export type Prefs = {
@@ -258,6 +262,7 @@ function board.parse(raw: any): Session?
 		session_file = str(raw.sessionFile),
 		missing = false,
 		backend_version = str(tbl(raw.backend).version),
+		backend_commit = str(tbl(raw.backend).commit),
 	}
 end
 
@@ -265,10 +270,20 @@ function board.exited(s: Session, now: number): boolean
 	return not s.live or s.heartbeat == nil or now - s.heartbeat > board.HEARTBEAT_STALE_S
 end
 
+-- A build of the board as people read it: "v0.4.0", with its commit when known.
+function board.build_label(version: string?, commit: string?): string
+	local label = if version then "v" .. version else "an older build"
+	return if version and commit then label .. " (" .. string.sub(commit, 1, 7) .. ")" else label
+end
+
 -- Whether a running omp session runs another build of the board extension than
--- this plugin ships: it loads the new one only when it restarts.
+-- this plugin ships: it loads the new one only when it restarts. Commits count
+-- when this copy knows its own (an update from main keeps the version).
 function board.outdated(s: Session, now: number): boolean
-	return s.kind == "board" and not board.exited(s, now) and s.backend_version ~= board.VERSION
+	if s.kind ~= "board" or board.exited(s, now) then
+		return false
+	end
+	return s.backend_version ~= board.VERSION or (board.COMMIT ~= nil and s.backend_commit ~= board.COMMIT)
 end
 
 -- Words a writer uses to say nothing waits on the user, as the whole answer or

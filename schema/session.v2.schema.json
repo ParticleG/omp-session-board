@@ -38,7 +38,8 @@
 			"properties": {
 				"kind": { "type": "string", "minLength": 1 },
 				"pid": { "type": "integer" },
-				"version": { "type": "string", "minLength": 1 }
+				"version": { "type": "string", "minLength": 1 },
+				"commit": { "type": "string", "pattern": "^[0-9a-f]+$" }
 			}
 		},
 		"tern": {

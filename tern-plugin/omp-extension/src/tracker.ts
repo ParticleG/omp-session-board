@@ -66,8 +66,9 @@ export interface SessionMeta {
 	cwd: string;
 	sessionFile: string | null;
 	pid: number;
-	/** The extension's version, which the state file names for the board. */
+	/** The extension's version, and the commit its plugin was installed from when known: the state file names them for the board. */
 	version: string;
+	commit?: string | null;
 	pane: number | null;
 }
 
@@ -648,6 +649,11 @@ export class Tracker {
 
 	// ---- persistence ----
 
+	#backend(): SessionState["backend"] {
+		const { pid, version, commit } = this.#meta;
+		return commit ? { kind: "omp", pid, version, commit } : { kind: "omp", pid, version };
+	}
+
 	async #load(): Promise<SessionState> {
 		const existing = await readState(this.#deps.paths, this.#meta.sessionId);
 		const state =
@@ -657,8 +663,7 @@ export class Tracker {
 				title: this.#meta.title,
 				cwd: this.#meta.cwd,
 				sessionFile: this.#meta.sessionFile,
-				pid: this.#meta.pid,
-				version: this.#meta.version,
+				backend: this.#backend(),
 				pane: this.#meta.pane,
 				model: this.model,
 				now: this.#deps.now(),
@@ -666,7 +671,7 @@ export class Tracker {
 		state.title = this.#meta.title;
 		state.cwd = this.#meta.cwd;
 		state.sessionFile = this.#meta.sessionFile;
-		state.backend = { kind: "omp", pid: this.#meta.pid, version: this.#meta.version };
+		state.backend = this.#backend();
 		state.tern.pane = this.#meta.pane;
 		state.resume = { argv: ["omp", "--resume", this.#meta.sessionId], cwd: this.#meta.cwd };
 		state.writer.model = this.model;

@@ -31,6 +31,10 @@ extension as its plugin `omp-session-board` from there (Settings › Updates say
 omp sessions to load the extension. Open the board with **Session Board** in the palette (`Ctrl+Alt+Shift+B`
 where the plugin is installed); a remote client opens it from the palette's block list and needs nothing installed.
 
+Upgrading from 0.3.x, which has no updater yet: run the install once more with `--force`
+(`tern plugin install --force github.com/ParticleG/omp-session-board/tern-plugin`); the new plugin then moves omp's
+own copy over to the link by itself.
+
 To turn the extension off, `omp plugin disable omp-session-board`; the board leaves it that way. To remove
 everything: `omp plugin uninstall omp-session-board`, then `tern plugin remove session-board`.
 

@@ -123,7 +123,7 @@ function M.setup(asked: boolean)
 		end
 		local found = entry :: { path: string, enabled: boolean }
 		-- Whether omp's entry is a link, and where it and this folder lead.
-		local script = 'if [ -L "$1" ]; then echo link; else echo dir; fi; realpath -e -- "$1"; realpath -e -- "$2"'
+		local script = 'if [ -L "$1" ]; then echo link; else echo dir; fi; (cd -P -- "$1" && pwd -P); (cd -P -- "$2" && pwd -P)'
 		run({ "sh", "-c", script, "sh", found.path, DIR }, function(r2)
 			local kind, there, here = string.match(r2.stdout, "^(%a+)\n([^\n]*)\n([^\n]*)")
 			if kind == nil then

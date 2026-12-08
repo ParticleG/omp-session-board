@@ -15,12 +15,18 @@ local settings = require("./settings")
 local update = require("./update")
 local view = require("./view")
 
--- One version for the head and settings: the manifest's (relative paths resolve in the plugin dir).
+-- One build for the head, settings and restart marks: the manifest's version, and the commit
+-- installed.json names when the updater installed this copy (relative paths resolve in the plugin dir).
 do
 	local ok, manifest = pcall(tern.fs.read, "plugin.toml", 64 * 1024)
 	local version = if ok then string.match(manifest, '\nversion%s*=%s*"([^"]+)"') else nil
 	if version then
 		board.VERSION = version
+	end
+	local read, installed = pcall(tern.fs.read, "installed.json", 64 * 1024)
+	local decoded, doc = pcall(tern.json.decode, if read then installed else "")
+	if decoded and type(doc) == "table" and type(doc.sha) == "string" then
+		board.COMMIT = doc.sha
 	end
 end
 

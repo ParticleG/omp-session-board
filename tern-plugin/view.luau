@@ -259,9 +259,9 @@ local function head(c: board.Card, info: HeadInfo): Node
 			key = "old",
 			wrap = "none",
 			title = string.format(
-				"This omp runs %s of the board extension, this board v%s: exit it and run omp --resume %s to load it.",
-				if s.backend_version then "v" .. s.backend_version else "an older build",
-				board.VERSION,
+				"This omp runs %s of the board extension, this board %s: exit it and run omp --resume %s to load it.",
+				board.build_label(s.backend_version, s.backend_commit),
+				board.build_label(board.VERSION, board.COMMIT),
 				s.omp_id or s.id
 			),
 		}))
