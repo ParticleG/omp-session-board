@@ -7,7 +7,7 @@
 
 import * as fs from "node:fs";
 import { runCommand, type CommandRunner } from "./command";
-import { activePreset, type BoardConfig, type ColumnDef, retryWaitMs } from "./config";
+import { activePreset, type BoardConfig, type ColumnDef, type Preset, retryWaitMs } from "./config";
 import {
 	applyColumns,
 	applyPreset,
@@ -185,7 +185,7 @@ export class Tracker {
 		state.writer.model = this.model;
 		if (state.writer.state === "disabled") state.writer.state = "idle";
 		if (fresh) this.#messagesSent = null;
-		applyPreset(state, activePreset(this.#deps.config()));
+		applyPreset(state, this.#preset());
 		await this.#refreshDeterministic();
 		this.#touch();
 		await this.#save();
@@ -341,11 +341,21 @@ export class Tracker {
 
 	// ---- columns ----
 
+	/**
+	 * The active preset as this session lays it out: outside a git repository
+	 * the columns that read `git` have nothing to show and are left out.
+	 */
+	#preset(): Preset {
+		const preset = activePreset(this.#deps.config());
+		if (this.#persisted?.baseline.repo !== null) return preset;
+		return { ...preset, columns: preset.columns.filter(c => c.source !== "git") };
+	}
+
 	/** Lays the columns out as the active preset says; true when they changed. */
 	#syncPreset(): boolean {
 		const state = this.#state;
 		if (!state) return false;
-		const preset = activePreset(this.#deps.config());
+		const preset = this.#preset();
 		if (!presetChanged(state, preset)) return false;
 		applyPreset(state, preset);
 		return true;
@@ -447,6 +457,8 @@ export class Tracker {
 			this.#persisted = persisted;
 			this.#deps.persist(persisted);
 			this.#deps.log(`git baseline taken again in ${repo}`);
+			// The columns that read git come back, pending until read below.
+			this.#syncPreset();
 		}
 		this.#git = await collectDone(persisted.baseline, now, git);
 		const defs = this.#defs();

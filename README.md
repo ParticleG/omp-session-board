@@ -78,7 +78,7 @@ actions ask first in a strip at the bottom (Enter confirms, Esc cancels).
 A tracked card opens to its columns. Each column is a folding section with its status (`fresh`, `stale` while the
 writer catches up, `failed`, `pending`) and age, and scrolls inside the height set for it, so cards keep their size
 as the content changes. Lists (your messages, git work, tool calls) draw as rows, writer text as Markdown, command
-output as code.
+output as code. A session outside a git repository has no git columns; they appear once its folder becomes one.
 
 ## Tracking
 

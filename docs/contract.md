@@ -78,7 +78,7 @@ file from an older backend, which lacks the field).
 | `pending` | Never written yet. |
 | `fresh` | Written or confirmed for the latest run (`coversTurn` equals `turn`); for raw and command columns, read at the end of the latest run. |
 | `stale` | A prompt column the writer has not caught up with yet (it runs asynchronously). |
-| `failed` | A prompt column behind while the writer's last attempt failed (`writer.lastError`), or a command that failed, or a git source outside a repository (`error`). |
+| `failed` | A prompt column behind while the writer's last attempt failed (`writer.lastError`), or a command that failed, or git that could not be read (`error`). |
 
 Raw columns are read when tracking starts and at the end of every run, before the run settles; raw columns on
 `user_messages` also update as the user types. Command columns run at the same moments, in the background. Prompt
@@ -116,7 +116,7 @@ A column definition is `{id, label, icon, method, source, command, prompt, heigh
 | Field | Meaning |
 | --- | --- |
 | `id` | `^[A-Za-z][A-Za-z0-9_-]{0,39}$`, unique in its preset; a column keeps its value across preset edits while `id`, `method` and `source` stay. |
-| `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then; when the session's folder became a repository only later, or the session was forked from one in another folder, since the backend first saw that repository), `none`. |
+| `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then; when the session's folder became a repository only later, or the session was forked from one in another folder, since the backend first saw that repository; a session outside a git repository leaves out the columns that read it), `none`. |
 | `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
 | `height` | Lines a frontend shows before the column scrolls. |
 | `limit` | Most recent items (or transcript lines) a raw or command source keeps. |

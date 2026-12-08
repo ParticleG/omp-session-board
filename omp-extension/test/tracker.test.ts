@@ -585,6 +585,27 @@ describe("board requests and exit", () => {
 		}
 	});
 
+	test("outside a git repository the columns that read git are left out, until the folder becomes one", async () => {
+		const dir = tempDir("sb-plain");
+		const h = harness(dir);
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		let state = await h.read();
+		expect(state.columns.map(c => c.id)).toEqual(["goal", "decided", "inProgress", "waitingOnMe", "next"]);
+		expect(schemaErrors(state)).toEqual([]);
+		// A heartbeat does not lay the columns out again.
+		await h.tracker.heartbeat();
+		expect((await h.read()).columns.map(c => c.id)).not.toContain("done");
+
+		git(dir, "init", "-q", "-b", "main");
+		await h.tracker.onRunEnd();
+		state = await h.read();
+		expect(col(state, "done")).toMatchObject({ status: "fresh", error: null });
+		git(dir, "commit", "-q", "--allow-empty", "-m", "later");
+		await h.tracker.onRunEnd();
+		expect(col(await h.read(), "done").items?.map(i => i.text)).toEqual(["later"]);
+	});
+
 	test("on exit a tracked session stays as exited only when the board keeps exited sessions", async () => {
 		const kept = harness(repo());
 		await kept.tracker.start();
