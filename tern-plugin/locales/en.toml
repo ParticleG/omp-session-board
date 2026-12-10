@@ -223,11 +223,15 @@ block_not_ready = "The plugin's board block is not ready on this host."
 board = "Session Board"
 need_you = "{count} need you"
 
+# Each catalog names its own language, for the language menu.
+[language]
+native = "English"
+english = "English"
+
 [settings]
 title = "Session Board"
 
 [settings.about]
-version = "Version"
 folder = "Board folder"
 
 [settings.about.tracking]
@@ -249,11 +253,17 @@ icon = "Icon"
 method = "Extract with"
 command_template = "Use a preset command"
 prompt_template = "Use a preset prompt"
-move_up = "Move up"
-move_down = "Move down"
 remove = "Remove column"
-title = "{index} · {name}"
 add = "Add a column"
+content = "Content"
+board = "On the card"
+
+[settings.column.position]
+label = "Position"
+hint = "Where the column sits on the card, counted from the top."
+
+[settings.column.add_row]
+hint = "Adds a prompt column at the end and opens it."
 
 [settings.column.attention]
 label = "Marks what waits on you"
@@ -318,8 +328,10 @@ branch = "branch"
 doc = "doc"
 
 [settings.lead]
-general = "How sessions get on the board and which model summarises them."
-columns = "The columns a tracked session's card shows: where each reads from and how it is extracted."
+general = "The board's language, which sessions it tracks and how long it keeps them."
+writer = "The model that writes the prompt columns of tracked sessions, and what happens when it fails."
+preset = "The columns a tracked session's card shows. Pick a column in the list on the left to edit it."
+column = "Where this column reads from, how it is extracted and how it shows on the card."
 about = "The board reads the state files the omp extension writes."
 updates = "New versions of the board and of the omp extension it ships."
 
@@ -327,11 +339,28 @@ updates = "New versions of the board and of the omp extension it ships."
 current = "current"
 
 [settings.nav]
-updates = "Updates"
+board = "Board"
+plugin = "Plugin"
 general = "General"
-columns = "Columns"
+writer = "Writer model"
+preset = "Preset"
+columns_group = "Columns · {preset}"
+updates = "Updates"
 about = "About"
-group = "Board"
+
+[settings.interface]
+title = "Interface"
+
+[settings.language]
+label = "Language"
+hint = "The board's own language. Following Tern uses Tern's language when the board has it, else English."
+follow = "Follow Tern ({language})"
+
+[settings.groups]
+title = "Groups"
+
+[settings.exited]
+title = "Exited sessions"
 
 [settings.preset]
 column_count = "{count, plural, one {# column} other {# columns}}"
@@ -348,7 +377,7 @@ label = "New preset"
 hint = "A copy of this one, made active."
 
 [settings.retry]
-title = "Writer retries"
+title = "Retries"
 
 [settings.retry.backoff]
 label = "Exponential backoff"
@@ -412,7 +441,8 @@ label = "Install {version}"
 hint = "Replaces this copy and reloads the board. Running omp sessions keep the old extension until you run /restart in them."
 
 [settings.writer]
-title = "Writer model"
+model_title = "Model"
+fallback_title = "Fallback"
 no_fallback_detail = "Fail and retry later"
 
 [settings.writer.fallback]

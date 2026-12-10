@@ -116,33 +116,40 @@ resume; `/board on` still tracks one. `/board off` still opts a session out. Tra
 
 ## Settings
 
-The gear opens Tern-style preferences, with search:
+The gear opens Tern-style preferences, with search. The nav has three groups:
 
-- **General**: track every session; keep exited sessions (turning it off asks, then deletes the exited tracked
-  cards); how many days an exited tracked session stays before its card and tracking data are deleted (7 by
-  default, archived ones included; 0 keeps them; the omp session itself stays resumable); how long a finished run
-  stays in Done; the writer model, from the roles and models omp resolves or any selector you type, its fallback
-  model and how much of its own history it keeps; automatic retries of a failed update (how many, the first wait,
-  exponential backoff).
-- **Updates**: the installed version and the last check (**Check now**), an update to install, how often to check,
-  releases or the latest commit, automatic installs, and whether omp loads the extension from this plugin
-  (**Link** sets it up again).
-- **Columns**: the active preset; rename, duplicate or delete presets; per column its label, icon, what it reads
-  (transcript, your messages, agent replies, last reply, tool calls, git work, nothing), how it is extracted (raw,
-  a command fed the source on stdin, or a prompt for the writer model, each with presets to start from), its height,
-  how many items it keeps, and whether it marks what waits on you; move, add and remove columns.
+- **Board**
+  - **General**: the board's language (follow Tern, or one the board ships); track every session; how long a
+    finished run stays in Done; keep exited sessions (turning it off asks, then deletes the exited tracked cards)
+    and how many days an exited tracked session stays before its card and tracking data are deleted (7 by default,
+    archived ones included; 0 keeps them; the omp session itself stays resumable).
+  - **Writer model**: the model, from the roles and models omp resolves or any selector you type, and how much of
+    its own history it keeps; its fallback model; automatic retries of a failed update (how many, the first wait,
+    exponential backoff).
+- **Columns · *the active preset***
+  - **Preset**: which preset tracked sessions follow; rename, duplicate or delete it; add a column (its page opens).
+  - **One page per column**, in card order: its label, icon, what it reads (transcript, your messages, agent
+    replies, last reply, tool calls, git work, nothing), how it is extracted (raw, a command fed the source on
+    stdin, or a prompt for the writer model, each with presets to start from), how many items it keeps; on the
+    card, its height, whether it marks what waits on you and its position; remove it.
+- **Plugin**
+  - **Updates**: the installed version and the last check (**Check now**), an update to install, how often to
+    check, releases or the latest commit, automatic installs, and whether omp loads the extension from this plugin
+    (**Link** sets it up again).
+  - **About**: the board folder, and how to track a session.
 
 Three presets ship: **Status card** (Goal, Decided, Done, In progress, Waiting on me, Next), **Compact** (Goal,
 Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).
 
 ## Languages
 
-The board speaks Tern's language: English and Simplified Chinese ship (`tern-plugin/locales/en.toml` and
-`zh-Hans.toml`), and Tern redraws the board when its language changes. Built-in presets, columns and templates are
-named in that language (the files keep only their ids); a name you give one stays as you typed it. Prompt columns
-are written in the language you write to the agent in. A board opened from a remote client speaks the host's
-language, since the host draws it. The omp extension's own messages (`/board`, the restart notice) stay English, as
-omp's are.
+The board speaks Tern's language unless you pick one in Settings › General › Language: English and Simplified
+Chinese ship (`tern-plugin/locales/en.toml` and `zh-Hans.toml`), and the board redraws when either changes. The pick
+is kept in the plugin's data (`tern.kv`), not in `config.json`; the board block's name in Tern's own palette and
+block list follows Tern. Built-in presets, columns and templates are named in the board's language (the files
+keep only their ids); a name you give one stays as you typed it. Prompt columns are written in the language you
+write to the agent in. A board opened from a remote client speaks the host's language, since the host draws it.
+The omp extension's own messages (`/board`, the restart notice) stay English, as omp's are.
 
 To add a language, copy `en.toml` to `locales/<tag>.toml`, using the tag Tern reports (`zh-Hans`, not `zh-CN`), and
 translate it; a test checks that every catalog has the same keys and arguments.

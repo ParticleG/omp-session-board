@@ -22,15 +22,22 @@ end
 
 i18n.use({
 	t = t,
-	ago = function(unix_secs: number, opts: { now: number?, form: string? }?): string
+	ago = function(unix_secs: number, opts: { now: number?, form: string?, locale: string? }?): string
 		local now = if opts and opts.now then opts.now else os.time()
-		return "ago:" .. tostring(now - unix_secs)
+		local tail = if opts and opts.locale then "@" .. opts.locale else ""
+		return "ago:" .. tostring(now - unix_secs) .. tail
 	end,
 	number = function(n: number): string
 		return tostring(n)
 	end,
 	list = function(items: { string }): string
 		return table.concat(items, ", ")
+	end,
+	locale = function(): string
+		return "en"
+	end,
+	locales = function(): { string }
+		return { "en", "zh-Hans" }
 	end,
 })
 

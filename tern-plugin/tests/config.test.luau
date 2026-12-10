@@ -101,8 +101,11 @@ check("unknown column index is refused", not config.apply(c, "c:9:label", "x"))
 
 check("add a column", config.apply(c, "colAdd", true) and #c.presets[1].columns == 3 and c.presets[1].columns[3].id == "col")
 check("add another gets a unique id", config.apply(c, "colAdd", true) and c.presets[1].columns[4].id == "col2")
-check("move up", config.apply(c, "c:4:up", true) and c.presets[1].columns[3].id == "col2")
-check("move down", config.apply(c, "c:3:down", true) and c.presets[1].columns[4].id == "col2")
+check("move a column to a position", config.apply(c, "c:4:position", 3) and c.presets[1].columns[3].id == "col2")
+check("move it back", config.apply(c, "c:3:position", 4) and c.presets[1].columns[4].id == "col2")
+check("a position past the ends clamps", config.apply(c, "c:4:position", 99) == false
+	and config.apply(c, "c:4:position", -3) and c.presets[1].columns[1].id == "col2"
+	and config.apply(c, "c:1:position", 4) and c.presets[1].columns[4].id == "col2")
 check("remove", config.apply(c, "c:4:remove", true) and #c.presets[1].columns == 3)
 
 check("new preset copies the active one and becomes active", config.apply(c, "presetNew", true) and #c.presets == 2

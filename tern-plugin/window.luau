@@ -46,6 +46,19 @@ tern.on("locale", function()
 	tern.chrome.refresh()
 end)
 
+-- The board's own language (Settings › General › Language), which the host half keeps in tern.kv.
+local language: string? = nil
+local function follow_language()
+	local ok, tag = pcall(tern.kv.get, "language")
+	local picked = i18n.set_language(if ok then tag else nil)
+	if picked ~= language then
+		language = picked
+		register_open(nil)
+		tern.chrome.refresh()
+	end
+end
+follow_language()
+
 -- ---- the agent feed ----
 
 local memory: agents.Memory = {}
@@ -162,6 +175,7 @@ tern.timer(200, loop)
 -- The board block writes what it shows; the count comes from there.
 local function poll()
 	tern.timer(3000, poll)
+	follow_language()
 	local ok, raw = pcall(function()
 		return tern.json.decode(tern.fs.read(tern.plugin.data .. "/rendered.json", 4 * 1024 * 1024))
 	end)

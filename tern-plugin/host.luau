@@ -538,6 +538,18 @@ local function run_confirm(state: BlockState)
 end
 
 local function apply_setting(state: BlockState, row: string, value: any)
+	if row == "language" then
+		-- The board's own language, kept in tern.kv for both halves; "tern" (or Reset) follows Tern.
+		local picked = i18n.set_language(if value == "tern" then nil else value)
+		local ok, err = pcall(function()
+			tern.kv.set("language", picked)
+		end)
+		if not ok then
+			tern.log.error("session-board: saving the language failed:", err)
+		end
+		refresh()
+		return
+	end
 	if string.sub(row, 1, 2) == "u:" then
 		local defaults: { [string]: any } = { ["u:every"] = release.DEFAULT_INTERVAL, ["u:channel"] = "release", ["u:auto"] = false }
 		if value == nil then
@@ -583,6 +595,14 @@ local function apply_setting(state: BlockState, row: string, value: any)
 		end
 	end
 	if config.apply(c, row, value) then
+		if row == "colAdd" then
+			-- Open the new column's page.
+			local p = config.active(c)
+			local last = if p then p.columns[#p.columns] else nil
+			if last then
+				state.set.page = settings.column_page(last)
+			end
+		end
 		save_config()
 	end
 end
@@ -798,7 +818,8 @@ tern.block.define("board", {
 		local dock: Node? = if state.confirm then view.confirm(state.confirm) else nil
 		if state.mode == "settings" then
 			return {
-				main = tern.ui.col({ settings.view(cfg, models, state.set, DIR, update.info(), os.time()) }),
+				-- The prefs page fills the block, its nav and divider down to the bottom, only as `main` itself.
+				main = settings.view(cfg, models, state.set, DIR, update.info(), os.time()),
 				dock = dock,
 			}
 		end
@@ -851,4 +872,10 @@ do
 		cfg = c
 		save_config(true)
 	end
+end
+
+-- The board's own language, when the user picked one.
+do
+	local ok, tag = pcall(tern.kv.get, "language")
+	i18n.set_language(if ok then tag else nil)
 end

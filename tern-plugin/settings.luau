@@ -4,7 +4,6 @@
 -- (draft and caret), as the prefs kind expects; everything else answers
 -- clicks. Changes go through config.apply.
 
-local board = require("./board")
 local config = require("./config")
 local i18n = require("./i18n")
 local release = require("./release")
@@ -79,13 +78,36 @@ local function model_options(current: string, models: Models): { any }
 	return opts
 end
 
-local function general(cfg: config.Config, models: Models): { any }
+-- The language row: follow Tern (named by the language the board shows then), or one the board ships.
+local function language_row(): any
+	local follow = i18n.t("settings.language.follow", { language = i18n.t("language.native", { locale = i18n.tern_locale() }) })
+	local options: { any } = { { value = "tern", label = follow } }
+	for _, tag in i18n.languages() do
+		table.insert(options, {
+			value = tag,
+			label = i18n.t("language.native", { locale = tag }),
+			detail = i18n.t("language.english", { locale = tag }) .. " · " .. tag,
+		})
+	end
+	local picked = i18n.language()
 	return {
+		id = "language",
+		label = i18n.t("settings.language.label"),
+		hint = i18n.t("settings.language.hint"),
+		changed = picked ~= nil,
+		defaultLabel = follow,
+		control = choice(picked or "tern", options),
+	}
+end
+
+local function general(cfg: config.Config): { any }
+	return {
+		{ id = "interface", title = i18n.t("settings.interface.title"), page = "general", rows = { language_row() } },
 		{
 			id = "tracking",
 			title = i18n.t("settings.tracking.title"),
 			page = "general",
-			rows = ({
+			rows = {
 				{
 					id = "autoTrack",
 					label = i18n.t("settings.tracking.auto.label"),
@@ -94,6 +116,28 @@ local function general(cfg: config.Config, models: Models): { any }
 					defaultLabel = i18n.t("settings.default.off"),
 					control = { k = "switch", on = cfg.autoTrack },
 				},
+			},
+		},
+		{
+			id = "groups",
+			title = i18n.t("settings.groups.title"),
+			page = "general",
+			rows = {
+				{
+					id = "idle",
+					label = i18n.t("settings.tracking.idle.label"),
+					hint = i18n.t("settings.tracking.idle.hint"),
+					changed = cfg.idleAfterMinutes ~= 30,
+					defaultLabel = i18n.t("settings.duration.minutes", { count = 30 }),
+					control = { k = "number", value = cfg.idleAfterMinutes, min = 5, max = 240, step = 5, unit = i18n.t("settings.units.minutes") },
+				},
+			},
+		},
+		{
+			id = "exited",
+			title = i18n.t("settings.exited.title"),
+			page = "general",
+			rows = ({
 				{
 					id = "keepExited",
 					label = i18n.t("settings.tracking.keep_exited.label"),
@@ -117,20 +161,17 @@ local function general(cfg: config.Config, models: Models): { any }
 						unit = i18n.t("settings.units.days", { count = cfg.exitedRetentionDays }),
 					},
 				},
-				{
-					id = "idle",
-					label = i18n.t("settings.tracking.idle.label"),
-					hint = i18n.t("settings.tracking.idle.hint"),
-					changed = cfg.idleAfterMinutes ~= 30,
-					defaultLabel = i18n.t("settings.duration.minutes", { count = 30 }),
-					control = { k = "number", value = cfg.idleAfterMinutes, min = 5, max = 240, step = 5, unit = i18n.t("settings.units.minutes") },
-				},
 			} :: { any }),
 		},
+	}
+end
+
+local function writer(cfg: config.Config, models: Models): { any }
+	return {
 		{
 			id = "writer",
-			title = i18n.t("settings.writer.title"),
-			page = "general",
+			title = i18n.t("settings.writer.model_title"),
+			page = "writer",
 			rows = ({
 				{
 					id = "model",
@@ -146,6 +187,21 @@ local function general(cfg: config.Config, models: Models): { any }
 					hint = i18n.t("settings.writer.selector.hint"),
 					control = { k = "text", value = cfg.writerModel, mono = true },
 				},
+				{
+					id = "historyK",
+					label = i18n.t("settings.writer.history.label"),
+					hint = i18n.t("settings.writer.history.hint"),
+					changed = cfg.writerHistoryTokens ~= config.HISTORY_TOKENS,
+					defaultLabel = i18n.t("settings.default.history"),
+					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 1000, step = 8, unit = i18n.t("settings.units.tokens") },
+				},
+			} :: { any }),
+		},
+		{
+			id = "fallback",
+			title = i18n.t("settings.writer.fallback_title"),
+			page = "writer",
+			rows = ({
 				{
 					id = "fallback",
 					label = i18n.t("settings.writer.fallback.label"),
@@ -164,20 +220,12 @@ local function general(cfg: config.Config, models: Models): { any }
 					hint = i18n.t("settings.writer.fallback_selector.hint"),
 					control = { k = "text", value = cfg.writerFallbackModel, mono = true },
 				},
-				{
-					id = "historyK",
-					label = i18n.t("settings.writer.history.label"),
-					hint = i18n.t("settings.writer.history.hint"),
-					changed = cfg.writerHistoryTokens ~= config.HISTORY_TOKENS,
-					defaultLabel = i18n.t("settings.default.history"),
-					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 1000, step = 8, unit = i18n.t("settings.units.tokens") },
-				},
 			} :: { any }),
 		},
 		{
 			id = "retry",
 			title = i18n.t("settings.retry.title"),
-			page = "general",
+			page = "writer",
 			rows = ({
 				{
 					id = "retries",
@@ -215,13 +263,20 @@ local function general(cfg: config.Config, models: Models): { any }
 	}
 end
 
-local function column_rows(cfg: config.Config, i: number, col: config.Column, n: number): { any }
+-- A column's page id: by its id, so the page stays on the column when it moves.
+function settings.column_page(col: config.Column): string
+	return "col:" .. col.id
+end
+
+-- Column `i` of `n` on its own page: what it reads and how, then how it shows on the card.
+local function column_sections(cfg: config.Config, i: number, col: config.Column, n: number): { any }
 	local prefix = "c:" .. i .. ":"
+	local page = settings.column_page(col)
 	local icons: { any } = {}
 	for _, name in config.ICONS do
 		table.insert(icons, { value = name, label = i18n.t("settings.icons." .. name) })
 	end
-	local rows: { any } = {
+	local content: { any } = {
 		{ id = prefix .. "label", label = i18n.t("settings.column.label"), control = { k = "text", value = config.column_name(col.id, col.label) } },
 		{ id = prefix .. "icon", label = i18n.t("settings.column.icon"), control = choice(col.icon, icons) },
 		{
@@ -237,34 +292,28 @@ local function column_rows(cfg: config.Config, i: number, col: config.Column, n:
 		for _, t in cfg.commands do
 			table.insert(opts, { value = t.id, label = config.template_name("commands", t.id, t.label), detail = t.command })
 		end
-		table.insert(rows, {
+		table.insert(content, {
 			id = prefix .. "command",
 			label = i18n.t("settings.column.command.label"),
 			hint = i18n.t("settings.column.command.hint"),
 			control = { k = "text", value = col.command, mono = true, placeholder = "git diff --stat" },
 		})
-		table.insert(rows, { id = prefix .. "commandTemplate", label = i18n.t("settings.column.command_template"), control = choice("", opts) })
+		table.insert(content, { id = prefix .. "commandTemplate", label = i18n.t("settings.column.command_template"), control = choice("", opts) })
 	elseif col.method == "prompt" then
 		local opts = {}
 		for _, t in cfg.prompts do
 			table.insert(opts, { value = t.id, label = config.template_name("prompts", t.id, t.label), detail = t.prompt })
 		end
-		table.insert(rows, {
+		table.insert(content, {
 			id = prefix .. "prompt",
 			label = i18n.t("settings.column.prompt.label"),
 			hint = i18n.t("settings.column.prompt.hint"),
 			control = { k = "text", value = col.prompt, placeholder = i18n.t("settings.column.prompt.placeholder") },
 		})
-		table.insert(rows, { id = prefix .. "promptTemplate", label = i18n.t("settings.column.prompt_template"), control = choice("", opts) })
+		table.insert(content, { id = prefix .. "promptTemplate", label = i18n.t("settings.column.prompt_template"), control = choice("", opts) })
 	end
-	table.insert(rows, {
-		id = prefix .. "height",
-		label = i18n.t("settings.column.height.label"),
-		hint = i18n.t("settings.column.height.hint"),
-		control = { k = "number", value = col.height, min = 1, max = 20, unit = i18n.t("settings.units.lines", { count = col.height }) },
-	})
 	if col.method ~= "prompt" then
-		table.insert(rows, {
+		table.insert(content, {
 			id = prefix .. "limit",
 			label = i18n.t("settings.column.limit.label"),
 			hint = i18n.t("settings.column.limit.hint"),
@@ -278,37 +327,39 @@ local function column_rows(cfg: config.Config, i: number, col: config.Column, n:
 			},
 		})
 	end
-	table.insert(rows, {
-		id = prefix .. "attention",
-		label = i18n.t("settings.column.attention.label"),
-		hint = i18n.t("settings.column.attention.hint"),
-		control = { k = "switch", on = col.attention },
-	})
-	if i > 1 then
-		local label = i18n.t("settings.column.move_up")
-		table.insert(rows, {
-			id = prefix .. "up",
-			label = label,
-			control = { k = "action", act = "row", label = label },
-		})
-	end
-	if i < n then
-		local label = i18n.t("settings.column.move_down")
-		table.insert(rows, {
-			id = prefix .. "down",
-			label = label,
-			control = { k = "action", act = "row", label = label },
-		})
-	end
-	table.insert(rows, {
-		id = prefix .. "remove",
-		label = i18n.t("settings.column.remove"),
-		control = { k = "action", act = "row", label = i18n.t("settings.actions.remove") },
-	})
-	return rows
+	local card: { any } = {
+		{
+			id = prefix .. "height",
+			label = i18n.t("settings.column.height.label"),
+			hint = i18n.t("settings.column.height.hint"),
+			control = { k = "number", value = col.height, min = 1, max = 20, unit = i18n.t("settings.units.lines", { count = col.height }) },
+		},
+		{
+			id = prefix .. "attention",
+			label = i18n.t("settings.column.attention.label"),
+			hint = i18n.t("settings.column.attention.hint"),
+			control = { k = "switch", on = col.attention },
+		},
+		{
+			id = prefix .. "position",
+			label = i18n.t("settings.column.position.label"),
+			hint = i18n.t("settings.column.position.hint"),
+			control = { k = "number", value = i, min = 1, max = n, step = 1, unit = "/ " .. n },
+		},
+		{
+			id = prefix .. "remove",
+			label = i18n.t("settings.column.remove"),
+			control = { k = "action", act = "row", label = i18n.t("settings.actions.remove") },
+		},
+	}
+	return {
+		{ id = "col-" .. col.id .. "-content", title = i18n.t("settings.column.content"), page = page, rows = content },
+		{ id = "col-" .. col.id .. "-card", title = i18n.t("settings.column.board"), page = page, rows = card },
+	}
 end
 
-local function columns(cfg: config.Config): { any }
+-- The preset page: which preset tracked sessions follow, its name and copies, and adding a column.
+local function preset_sections(cfg: config.Config): { any }
 	local preset = config.active(cfg)
 	local presets = {}
 	for _, p in cfg.presets do
@@ -318,7 +369,7 @@ local function columns(cfg: config.Config): { any }
 			detail = i18n.t("settings.preset.column_count", { count = #p.columns }),
 		})
 	end
-	local preset_rows: { any } = {
+	local rows: { any } = {
 		{
 			id = "preset",
 			label = i18n.t("settings.preset.active.label"),
@@ -338,29 +389,41 @@ local function columns(cfg: config.Config): { any }
 		},
 	}
 	if #cfg.presets > 1 then
-		table.insert(preset_rows, {
+		table.insert(rows, {
 			id = "presetDelete",
 			label = i18n.t("settings.preset.delete"),
 			control = { k = "action", act = "row", label = i18n.t("settings.actions.delete") },
 		})
 	end
-	local sections: { any } = { { id = "preset", title = i18n.t("settings.preset.title"), page = "columns", rows = preset_rows } }
+	return {
+		{ id = "preset", title = i18n.t("settings.preset.title"), page = "preset", rows = rows },
+		{
+			id = "add",
+			page = "preset",
+			rows = {
+				{
+					id = "colAdd",
+					label = i18n.t("settings.column.add"),
+					hint = i18n.t("settings.column.add_row.hint"),
+					control = { k = "action", act = "row", label = i18n.t("settings.actions.add") },
+				},
+			},
+		},
+	}
+end
+
+-- Every column page of the active preset, in order.
+local function columns_sections(cfg: config.Config): { any }
+	local out: { any } = {}
+	local preset = config.active(cfg)
 	if preset then
 		for i, col in preset.columns do
-			table.insert(sections, {
-				id = "col-" .. i,
-				title = i18n.t("settings.column.title", { index = i, name = config.column_name(col.id, col.label) }),
-				page = "columns",
-				rows = column_rows(cfg, i, col, #preset.columns),
-			})
+			for _, s in column_sections(cfg, i, col, #preset.columns) do
+				table.insert(out, s)
+			end
 		end
 	end
-	table.insert(sections, {
-		id = "add",
-		page = "columns",
-		rows = { { id = "colAdd", label = i18n.t("settings.column.add"), control = { k = "action", act = "row", label = i18n.t("settings.actions.add") } } },
-	})
-	return sections
+	return out
 end
 
 local function updates(info: release.Info, now: number): { any }
@@ -440,7 +503,6 @@ local function about(dir: string): { any }
 			title = i18n.t("settings.title"),
 			page = "about",
 			rows = {
-				{ id = "version", label = i18n.t("settings.about.version"), hint = "v" .. board.VERSION, control = { k = "keys", keys = {} } },
 				{ id = "data", label = i18n.t("settings.about.folder"), hint = dir, control = { k = "keys", keys = {} } },
 				{
 					id = "how",
@@ -455,47 +517,76 @@ end
 
 local LEADS: { [string]: string } = {
 	general = "settings.lead.general",
-	columns = "settings.lead.columns",
+	writer = "settings.lead.writer",
+	preset = "settings.lead.preset",
 	about = "settings.lead.about",
 	updates = "settings.lead.updates",
 }
 
-function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number): Node
-	local sections: { any }
-	if st.page == "updates" and st.query == "" then
-		-- Updates do not need the board config.
-		sections = updates(upd, now)
-	elseif cfg == nil then
-		sections = {
+local function empty_section(page: string): any
+	return {
+		id = "none",
+		title = i18n.t("settings.empty.title"),
+		page = page,
+		rows = {
 			{
-				id = "none",
-				title = i18n.t("settings.empty.title"),
-				page = st.page,
-				rows = {
-					{
-						id = "wait",
-						label = i18n.t("settings.empty.start.label"),
-						hint = i18n.t("settings.empty.start.hint"),
-						control = { k = "keys", keys = {} },
-					},
-				},
+				id = "wait",
+				label = i18n.t("settings.empty.start.label"),
+				hint = i18n.t("settings.empty.start.hint"),
+				control = { k = "keys", keys = {} },
 			},
-		}
-	elseif st.query ~= "" then
+		},
+	}
+end
+
+-- The page to show: `page` when it exists, else the preset page for a column that is gone, else General.
+local function resolve(cfg: config.Config?, page: string): string
+	if page == "general" or page == "writer" or page == "updates" or page == "about" then
+		return page
+	end
+	local preset = if cfg then config.active(cfg) else nil
+	if not preset then
+		return "general"
+	elseif page == "preset" then
+		return page
+	end
+	for _, col in preset.columns do
+		if settings.column_page(col) == page then
+			return page
+		end
+	end
+	return if string.sub(page, 1, 4) == "col:" then "preset" else "general"
+end
+
+-- Every section of every page, in nav order.
+local function all_sections(cfg: config.Config?, models: Models, dir: string, upd: release.Info, now: number): { any }
+	local all: { any } = {}
+	local function add(list: { any })
+		for _, s in list do
+			table.insert(all, s)
+		end
+	end
+	if cfg then
+		add(general(cfg))
+		add(writer(cfg, models))
+		add(preset_sections(cfg))
+		add(columns_sections(cfg))
+	else
+		add({ { id = "interface", title = i18n.t("settings.interface.title"), page = "general", rows = { language_row() } } })
+	end
+	add(updates(upd, now))
+	add(about(dir))
+	return all
+end
+
+function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number): Node
+	st.page = resolve(cfg, st.page)
+	local page = st.page
+	local sections: { any } = {}
+	if st.query ~= "" then
 		-- Search spans every page: the prefs kind groups the hits by each section's page.
 		local q = string.lower(st.query)
-		sections = {}
-		local all = table.clone(general(cfg, models))
-		for _, s in columns(cfg) do
-			table.insert(all, s)
-		end
-		for _, s in about(dir) do
-			table.insert(all, s)
-		end
-		for _, s in updates(upd, now) do
-			table.insert(all, s)
-		end
-		for _, s in all do
+		for _, s in all_sections(cfg, models, dir, upd, now) do
 			local rows = {}
 			for _, r in s.rows do
 				local hay = string.lower((r.label or "") .. " " .. (r.hint or "") .. " " .. (s.title or ""))
@@ -507,30 +598,45 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 				table.insert(sections, { id = s.id, title = s.title, page = s.page, rows = rows })
 			end
 		end
-	elseif st.page == "columns" then
-		sections = columns(cfg)
-	elseif st.page == "about" then
-		sections = about(dir)
 	else
-		sections = general(cfg, models)
+		for _, s in all_sections(cfg, models, dir, upd, now) do
+			if s.page == page then
+				table.insert(sections, s)
+			end
+		end
+		if cfg == nil and page ~= "updates" and page ~= "about" then
+			table.insert(sections, empty_section(page))
+		end
 	end
 	local editing: any = st.editing
 	if editing and editing.draft ~= nil then
 		-- The prefs caret is a UTF-16 offset; drafts here hold BMP text, one unit per code point.
 		editing = { row = editing.row, draft = editing.draft, cursor = editing.cursor }
 	end
-	local group = i18n.t("settings.nav.group")
+	local board_group = i18n.t("settings.nav.board")
+	local plugin_group = i18n.t("settings.nav.plugin")
+	local pages: { any } = {
+		{ id = "general", label = i18n.t("settings.nav.general"), icon = "sliders", group = board_group },
+		{ id = "writer", label = i18n.t("settings.nav.writer"), icon = "sparkle", group = board_group },
+	}
+	local preset = if cfg then config.active(cfg) else nil
+	if preset then
+		-- The active preset's columns, each a page of its own, under the preset's name.
+		local group = i18n.t("settings.nav.columns_group", { preset = config.preset_name(preset.id, preset.name) })
+		table.insert(pages, { id = "preset", label = i18n.t("settings.nav.preset"), icon = "columns", group = group })
+		for _, col in preset.columns do
+			table.insert(pages, { id = settings.column_page(col), label = config.column_name(col.id, col.label), icon = col.icon, group = group })
+		end
+	end
+	table.insert(pages, { id = "updates", label = i18n.t("settings.nav.updates"), icon = "download", group = plugin_group })
+	table.insert(pages, { id = "about", label = i18n.t("settings.nav.about"), icon = "info", group = plugin_group })
+	local lead = LEADS[page]
 	return ui.node("prefs", {
 		key = "prefs",
 		title = i18n.t("settings.title"),
-		pages = {
-			{ id = "general", label = i18n.t("settings.nav.general"), icon = "sliders", group = group },
-			{ id = "columns", label = i18n.t("settings.nav.columns"), icon = "columns", group = group },
-			{ id = "about", label = i18n.t("settings.nav.about"), icon = "info", group = group },
-			{ id = "updates", label = i18n.t("settings.nav.updates"), icon = "download", group = group },
-		},
-		page = st.page,
-		lead = if LEADS[st.page] then i18n.t(LEADS[st.page]) else nil,
+		pages = pages,
+		page = page,
+		lead = if lead then i18n.t(lead) elseif string.sub(page, 1, 4) == "col:" then i18n.t("settings.lead.column") else nil,
 		focus = st.focus,
 		query = st.query,
 		cursor = if st.query ~= "" and editing == nil then utf8.len(st.query) or #st.query else nil,

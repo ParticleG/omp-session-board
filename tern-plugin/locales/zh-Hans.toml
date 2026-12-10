@@ -218,11 +218,14 @@ block_not_ready = "此主机上的看板区块尚未就绪。"
 board = "会话看板"
 need_you = "{count} 个会话需要你"
 
+[language]
+native = "简体中文"
+english = "Simplified Chinese"
+
 [settings]
 title = "会话看板"
 
 [settings.about]
-version = "版本"
 folder = "看板目录"
 
 [settings.about.tracking]
@@ -244,11 +247,17 @@ icon = "图标"
 method = "提取方式"
 command_template = "使用预设命令"
 prompt_template = "使用预设提示词"
-move_up = "上移"
-move_down = "下移"
 remove = "移除栏目"
-title = "{index} · {name}"
 add = "添加栏目"
+content = "内容"
+board = "在卡片上"
+
+[settings.column.position]
+label = "位置"
+hint = "栏目在卡片上的位置，从上往下数。"
+
+[settings.column.add_row]
+hint = "在末尾添加一个提示词栏目，并打开它。"
 
 [settings.column.attention]
 label = "标记需要你处理的事项"
@@ -313,8 +322,10 @@ branch = "分支"
 doc = "文档"
 
 [settings.lead]
-general = "设置如何跟踪会话，以及由哪个模型生成会话摘要。"
-columns = "设置已跟踪会话卡片显示的栏目，包括各栏目的数据来源和提取方式。"
+general = "看板的语言、跟踪哪些会话，以及会话保留多久。"
+writer = "为已跟踪会话撰写提示词栏目的模型，以及它失败时怎么处理。"
+preset = "已跟踪会话的卡片显示哪些栏目。在左侧列表中选择栏目即可编辑。"
+column = "此栏目从哪里读取、如何提取，以及在卡片上怎么显示。"
 about = "看板从 omp 扩展写入的状态文件中读取数据。"
 updates = "检查并安装看板及其随附的 omp 扩展的新版本。"
 
@@ -322,11 +333,28 @@ updates = "检查并安装看板及其随附的 omp 扩展的新版本。"
 current = "当前"
 
 [settings.nav]
-updates = "更新"
+board = "看板"
+plugin = "插件"
 general = "常规"
-columns = "栏目"
+writer = "写入模型"
+preset = "方案"
+columns_group = "栏目 · {preset}"
+updates = "更新"
 about = "关于"
-group = "看板"
+
+[settings.interface]
+title = "界面"
+
+[settings.language]
+label = "语言"
+hint = "看板自己的界面语言。跟随 Tern 时，看板有对应语言就用，没有就用英文。"
+follow = "跟随 Tern（{language}）"
+
+[settings.groups]
+title = "分组"
+
+[settings.exited]
+title = "已退出的会话"
 
 [settings.preset]
 column_count = "{count} 个栏目"
@@ -343,7 +371,7 @@ label = "新建方案"
 hint = "复制当前方案并切换到副本。"
 
 [settings.retry]
-title = "写入模型重试"
+title = "失败重试"
 
 [settings.retry.backoff]
 label = "指数退避"
@@ -407,7 +435,8 @@ label = "安装 {version}"
 hint = "替换当前副本并重新加载看板。正在运行的 omp 会话仍会使用旧版扩展，直到你在会话中运行 /restart。"
 
 [settings.writer]
-title = "写入模型"
+model_title = "模型"
+fallback_title = "备用模型"
 no_fallback_detail = "本次失败，稍后重试"
 
 [settings.writer.fallback]

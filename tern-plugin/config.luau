@@ -315,7 +315,7 @@ end
 -- `presetNew`, `presetDelete`, `colAdd`, and `c:<index>:<field>` for a column
 -- of the active preset (`label`, `icon`, `method`, `source`, `command`,
 -- `commandTemplate`, `prompt`, `promptTemplate`, `height`, `limit`,
--- `attention`, `up`, `down`, `remove`).
+-- `attention`, `position` (1-based: where the column moves), `remove`).
 function config.apply(c: Config, row: string, value: any): boolean
 	if row == "autoTrack" then
 		c.autoTrack = value == true
@@ -429,10 +429,12 @@ function config.apply(c: Config, row: string, value: any): boolean
 			col.limit = math.clamp(value, 1, 500)
 		elseif field == "attention" then
 			col.attention = value == true
-		elseif field == "up" and i > 1 then
-			p.columns[i], p.columns[i - 1] = p.columns[i - 1], p.columns[i]
-		elseif field == "down" and i < #p.columns then
-			p.columns[i], p.columns[i + 1] = p.columns[i + 1], p.columns[i]
+		elseif field == "position" and type(value) == "number" then
+			local to = math.clamp(math.floor(value), 1, #p.columns)
+			if to == i then
+				return false
+			end
+			table.insert(p.columns, to, table.remove(p.columns, i) :: Column)
 		elseif field == "remove" then
 			table.remove(p.columns, i)
 		else
