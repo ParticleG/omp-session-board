@@ -145,8 +145,9 @@ Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).
 
 The board speaks Tern's language unless you pick one in Settings › General › Language: English and Simplified
 Chinese ship (`tern-plugin/locales/en.toml` and `zh-Hans.toml`), and the board redraws when either changes. The pick
-is kept in the plugin's data (`tern.kv`), not in `config.json`; the board block's name in Tern's own palette and
-block list follows Tern. Built-in presets, columns and templates are named in the board's language (the files
+is kept in the plugin's data (`tern.kv`), not in `config.json`. The palette command and the status line count
+follow it too; the names Tern takes from the plugin's manifest (the board in the block list and block picker, the
+plugin's own name) stay in Tern's language. Built-in presets, columns and templates are named in the board's language (the files
 keep only their ids); a name you give one stays as you typed it. Prompt columns are written in the language you
 write to the agent in. A board opened from a remote client speaks the host's language, since the host draws it.
 The omp extension's own messages (`/board`, the restart notice) stay English, as omp's are.
