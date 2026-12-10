@@ -37,8 +37,8 @@ local function register_open(keys: { string }?)
 	local title = i18n.t("window.board")
 	tern.command({ id = "open", title = title, group = title, icon = "layout", keys = keys, run = open })
 end
--- A chord Tern's defaults leave free: it leaves a plugin's bind out when they bind the same keys, and
--- 0.9.45 took ctrl+alt+shift+b for a browser picture in picture.
+-- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys, as they
+-- do ctrl+alt+shift+b (new browser picture in picture).
 register_open({ "ctrl+alt+shift+d" })
 tern.on("locale", function()
 	-- Replacing the row preserves the chord registered at startup.
