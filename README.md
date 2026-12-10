@@ -116,13 +116,16 @@ resume; `/board on` still tracks one. `/board off` still opts a session out. Tra
 
 ## Settings
 
-The gear opens Tern-style preferences, with search. The nav has three groups:
+The gear opens Tern-style preferences, with search: in place of the board (**Full page**, the default) or as a
+settings window over the board (**Window**: the board stays live behind it). The nav has three groups:
 
 - **Board**
-  - **General**: the board's language (follow Tern, or one the board ships); track every session; how long a
-    finished run stays in Done; keep exited sessions (turning it off asks, then deletes the exited tracked cards)
-    and how many days an exited tracked session stays before its card and tracking data are deleted (7 by default,
-    archived ones included; 0 keeps them; the omp session itself stays resumable).
+  - **General**: the board's language (follow Tern, or one the board ships); whether settings open as a full page
+    or a window; whether the board opens as a split beside the focused pane (the default) or floating over the tab
+    (Tern's glimpse: a click outside it or Esc closes it, dragging its header keeps it); track every session; how
+    long a finished run stays in Done; keep exited sessions (turning it off asks, then deletes the exited tracked
+    cards) and how many days an exited tracked session stays before its card and tracking data are deleted (7 by
+    default, archived ones included; 0 keeps them; the omp session itself stays resumable).
   - **Writer model**: the model, from the roles and models omp resolves or any selector you type, and how much of
     its own history it keeps; its fallback model; automatic retries of a failed update (how many, the first wait,
     exponential backoff).

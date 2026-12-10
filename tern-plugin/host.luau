@@ -537,7 +537,39 @@ local function run_confirm(state: BlockState)
 	refresh()
 end
 
+-- How the board and its settings open (settings.Ui), kept in tern.kv for both halves.
+local UI_DEFAULTS: settings.Ui = { settings_view = "page", open_how = "beside" }
+local UI_VALUES: { [string]: { [string]: boolean } } = {
+	settings_view = { page = true, window = true },
+	open_how = { beside = true, glimpse = true },
+}
+local ui_prefs: settings.Ui = table.clone(UI_DEFAULTS)
+
+local function load_ui_prefs()
+	for key, allowed in UI_VALUES do
+		local ok, v = pcall(tern.kv.get, key)
+		local value = if ok and type(v) == "string" and allowed[v] then v else (UI_DEFAULTS :: any)[key]
+		;(ui_prefs :: any)[key] = value
+	end
+end
+
+local function set_ui_pref(key: string, value: any)
+	local v = if type(value) == "string" and UI_VALUES[key][value] then value else (UI_DEFAULTS :: any)[key]
+	;(ui_prefs :: any)[key] = v
+	local ok, err = pcall(function()
+		tern.kv.set(key, if v == (UI_DEFAULTS :: any)[key] then nil else v)
+	end)
+	if not ok then
+		tern.log.error("session-board: saving", key, "failed:", err)
+	end
+end
+
 local function apply_setting(state: BlockState, row: string, value: any)
+	if row == "settingsView" or row == "openHow" then
+		set_ui_pref(if row == "settingsView" then "settings_view" else "open_how", value)
+		render_all()
+		return
+	end
 	if row == "language" then
 		-- The board's own language, kept in tern.kv for both halves; "tern" (or Reset) follows Tern.
 		local picked = i18n.set_language(if value == "tern" then nil else value)
@@ -688,8 +720,16 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 	refresh()
 end
 
+-- Whether `ev` comes from the settings page (the prefs node, in `main` or in `layer`).
+local function from_settings(ev: UiEvent): boolean
+	local id = (ev :: any).id
+	return type(id) == "string" and string.match(id, "%.prefs$") ~= nil
+end
+
 local function on_event(state: BlockState, ev: UiEvent, cx: BlockCx)
-	if state.mode == "settings" then
+	-- The settings window floats over a live board: only its own events go to it.
+	local window = ui_prefs.settings_view == "window"
+	if state.mode == "settings" and (not window or from_settings(ev)) then
 		if ev.ev == "action" and (ev.act == "confirm" or ev.act == "cancel") then
 			board_action(state, ev.act, nil, cx)
 			return
@@ -812,21 +852,22 @@ tern.block.define("board", {
 		return state
 	end,
 	title = function(state: BlockState): string?
-		return if state.mode == "settings" then i18n.t("view.settings_title") else view.title(model)
+		return if state.mode == "settings" and ui_prefs.settings_view == "page" then i18n.t("view.settings_title") else view.title(model)
 	end,
 	view = function(state: BlockState, cx: BlockCx): BlockView
 		local dock: Node? = if state.confirm then view.confirm(state.confirm) else nil
-		if state.mode == "settings" then
-			return {
-				-- The prefs page fills the block, its nav and divider down to the bottom, only as `main` itself.
-				main = settings.view(cfg, models, state.set, DIR, update.info(), os.time()),
-				dock = dock,
-			}
+		local board_view = function(): Node
+			return view.main(model, head_info(cx, state), state, board_settings())
 		end
-		return {
-			main = view.main(model, head_info(cx, state), state, board_settings()),
-			dock = dock,
-		}
+		if state.mode == "settings" then
+			local page = settings.view(cfg, models, state.set, DIR, update.info(), os.time(), ui_prefs)
+			if ui_prefs.settings_view == "window" then
+				-- In the layer, Tern draws the page as a settings window over the board.
+				return { main = board_view(), layer = tern.ui.col({ page }), dock = dock }
+			end
+			return { main = tern.ui.col({ page }), dock = dock }
+		end
+		return { main = board_view(), dock = dock }
 	end,
 	event = on_event,
 	key = function(state: BlockState, key: Key, cx: BlockCx): boolean?
@@ -879,3 +920,4 @@ do
 	local ok, tag = pcall(tern.kv.get, "language")
 	i18n.set_language(if ok then tag else nil)
 end
+load_ui_prefs()

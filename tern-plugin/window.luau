@@ -28,7 +28,13 @@ local function open(cx: WindowCx)
 			return
 		end
 	end
-	if cx:new_block(KIND, nil, "beside", { focus = false, dir = "right", ratio = 0.4 }) == nil then
+	-- Settings › General › Open the board: a split beside the focused pane, or a floating window over the
+	-- tab (Tern's glimpse: a click outside or Esc closes it, dragging its header keeps it).
+	local ok, how = pcall(tern.kv.get, "open_how")
+	local pane = if ok and how == "glimpse"
+		then cx:new_block(KIND, nil, "glimpse", { focus = true })
+		else cx:new_block(KIND, nil, "beside", { focus = false, dir = "right", ratio = 0.4 })
+	if pane == nil then
 		cx:toast("error", i18n.t("window.open_failed"), i18n.t("window.block_not_ready"))
 	end
 end

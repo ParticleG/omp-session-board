@@ -356,6 +356,18 @@ label = "Language"
 hint = "The board's own language. Following Tern uses Tern's language when the board has it, else English."
 follow = "Follow Tern ({language})"
 
+[settings.view_mode]
+label = "Settings open as"
+hint = "Full page: in place of the board. Window: a settings window over the board, which stays behind it."
+page = "Full page"
+window = "Window"
+
+[settings.open_how]
+label = "Open the board"
+hint = "Split: beside the focused pane, and it stays. Floating: a window over the tab that closes when you click outside it or press Esc; drag its header to keep it."
+beside = "Split"
+glimpse = "Floating"
+
 [settings.groups]
 title = "Groups"
 

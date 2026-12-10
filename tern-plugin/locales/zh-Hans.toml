@@ -350,6 +350,18 @@ label = "语言"
 hint = "看板自己的界面语言。跟随 Tern 时，看板有对应语言就用，没有就用英文。"
 follow = "跟随 Tern（{language}）"
 
+[settings.view_mode]
+label = "设置页的打开方式"
+hint = "整页：替换看板显示。窗口：在看板上方弹出设置窗口，看板仍留在后面。"
+page = "整页"
+window = "窗口"
+
+[settings.open_how]
+label = "看板的打开方式"
+hint = "分屏：在当前窗格旁打开并保留。浮动：在标签页上方浮出，点击外面或按 Esc 关闭；拖动标题栏可以把它留下。"
+beside = "分屏"
+glimpse = "浮动"
+
 [settings.groups]
 title = "分组"
 

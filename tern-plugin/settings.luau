@@ -15,6 +15,9 @@ local settings = {}
 export type Editing = { row: string, option: string?, draft: string?, cursor: number? }
 export type State = { page: string, focus: string?, editing: Editing?, query: string }
 export type Models = { roles: { { id: string, model: string } }, models: { string } }
+-- How the board and its settings open, kept in tern.kv by the host: `settings_view` "page" or
+-- "window", `open_how` "beside" (a split) or "glimpse" (a floating window over the tab).
+export type Ui = { settings_view: string, open_how: string }
 
 -- What the host does after an event: apply a row change, leave the page, or ask first.
 export type Outcome = { kind: "apply", row: string, value: any } | { kind: "close" } | { kind: "none" }
@@ -100,9 +103,43 @@ local function language_row(): any
 	}
 end
 
-local function general(cfg: config.Config): { any }
+-- The Interface section: the board's language, and how the board and its settings open.
+local function interface_section(ux: Ui): any
 	return {
-		{ id = "interface", title = i18n.t("settings.interface.title"), page = "general", rows = { language_row() } },
+		id = "interface",
+		title = i18n.t("settings.interface.title"),
+		page = "general",
+		rows = {
+			language_row(),
+			{
+				id = "settingsView",
+				label = i18n.t("settings.view_mode.label"),
+				hint = i18n.t("settings.view_mode.hint"),
+				changed = ux.settings_view ~= "page",
+				defaultLabel = i18n.t("settings.view_mode.page"),
+				control = choice(ux.settings_view, {
+					{ value = "page", label = i18n.t("settings.view_mode.page") },
+					{ value = "window", label = i18n.t("settings.view_mode.window") },
+				}, "segmented"),
+			},
+			{
+				id = "openHow",
+				label = i18n.t("settings.open_how.label"),
+				hint = i18n.t("settings.open_how.hint"),
+				changed = ux.open_how ~= "beside",
+				defaultLabel = i18n.t("settings.open_how.beside"),
+				control = choice(ux.open_how, {
+					{ value = "beside", label = i18n.t("settings.open_how.beside") },
+					{ value = "glimpse", label = i18n.t("settings.open_how.glimpse") },
+				}, "segmented"),
+			},
+		},
+	}
+end
+
+local function general(cfg: config.Config, ux: Ui): { any }
+	return {
+		interface_section(ux),
 		{
 			id = "tracking",
 			title = i18n.t("settings.tracking.title"),
@@ -559,7 +596,7 @@ local function resolve(cfg: config.Config?, page: string): string
 end
 
 -- Every section of every page, in nav order.
-local function all_sections(cfg: config.Config?, models: Models, dir: string, upd: release.Info, now: number): { any }
+local function all_sections(cfg: config.Config?, models: Models, dir: string, upd: release.Info, now: number, ux: Ui): { any }
 	local all: { any } = {}
 	local function add(list: { any })
 		for _, s in list do
@@ -567,26 +604,26 @@ local function all_sections(cfg: config.Config?, models: Models, dir: string, up
 		end
 	end
 	if cfg then
-		add(general(cfg))
+		add(general(cfg, ux))
 		add(writer(cfg, models))
 		add(preset_sections(cfg))
 		add(columns_sections(cfg))
 	else
-		add({ { id = "interface", title = i18n.t("settings.interface.title"), page = "general", rows = { language_row() } } })
+		add({ interface_section(ux) })
 	end
 	add(updates(upd, now))
 	add(about(dir))
 	return all
 end
 
-function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number): Node
+function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number, ux: Ui): Node
 	st.page = resolve(cfg, st.page)
 	local page = st.page
 	local sections: { any } = {}
 	if st.query ~= "" then
 		-- Search spans every page: the prefs kind groups the hits by each section's page.
 		local q = string.lower(st.query)
-		for _, s in all_sections(cfg, models, dir, upd, now) do
+		for _, s in all_sections(cfg, models, dir, upd, now, ux) do
 			local rows = {}
 			for _, r in s.rows do
 				local hay = string.lower((r.label or "") .. " " .. (r.hint or "") .. " " .. (s.title or ""))
@@ -599,7 +636,7 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 			end
 		end
 	else
-		for _, s in all_sections(cfg, models, dir, upd, now) do
+		for _, s in all_sections(cfg, models, dir, upd, now, ux) do
 			if s.page == page then
 				table.insert(sections, s)
 			end
