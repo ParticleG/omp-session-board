@@ -368,6 +368,11 @@ hint = "Split: beside the focused pane, and it stays. Floating: a window over th
 beside = "Split"
 glimpse = "Floating"
 
+[settings.shortcut]
+label = "Shortcut"
+hint = "Opens the board. Change or remove it in Tern's Settings › Keyboard: search for session-board."
+none = "Not bound."
+
 [settings.groups]
 title = "Groups"
 

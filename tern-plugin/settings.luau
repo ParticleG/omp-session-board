@@ -16,8 +16,9 @@ export type Editing = { row: string, option: string?, draft: string?, cursor: nu
 export type State = { page: string, focus: string?, editing: Editing?, query: string }
 export type Models = { roles: { { id: string, model: string } }, models: { string } }
 -- How the board and its settings open, kept in tern.kv by the host: `settings_view` "page" or
--- "window", `open_how` "beside" (a split) or "glimpse" (a floating window over the tab).
-export type Ui = { settings_view: string, open_how: string }
+-- "window", `open_how` "beside" (a split) or "glimpse" (a floating window over the tab). `open_keys`: the
+-- chords that open the board now, as the window half reads them from Tern's keymap; nil until it has.
+export type Ui = { settings_view: string, open_how: string, open_keys: { string }? }
 
 -- What the host does after an event: apply a row change, leave the page, or ask first.
 export type Outcome = { kind: "apply", row: string, value: any } | { kind: "close" } | { kind: "none" }
@@ -103,6 +104,35 @@ local function language_row(): any
 	}
 end
 
+-- A keymap chord ("ctrl+alt+shift+d", a sequence "ctrl+a>c") as keycap names; a sequence's steps are joined by ›.
+local function keycaps(chord: string): { string }
+	local caps: { string } = {}
+	for step in string.gmatch(chord, "[^>]+") do
+		if #caps > 0 then
+			table.insert(caps, "›")
+		end
+		for key in string.gmatch(step, "[^+]+") do
+			table.insert(caps, key)
+		end
+	end
+	return caps
+end
+
+-- The board's shortcut, shown only: Tern's Settings › Keyboard changes it (plugin settings cannot).
+local function shortcut_row(keys: { string }?): any
+	local groups: { { string } } = {}
+	if keys then
+		for _, chord in keys do
+			table.insert(groups, keycaps(chord))
+		end
+	end
+	local hint = i18n.t("settings.shortcut.hint")
+	if keys and #keys == 0 then
+		hint = i18n.t("settings.shortcut.none") .. " " .. hint
+	end
+	return { id = "shortcut", label = i18n.t("settings.shortcut.label"), hint = hint, control = { k = "keys", keys = groups } }
+end
+
 -- The Interface section: the board's language, and how the board and its settings open.
 local function interface_section(ux: Ui): any
 	return {
@@ -133,6 +163,7 @@ local function interface_section(ux: Ui): any
 					{ value = "glimpse", label = i18n.t("settings.open_how.glimpse") },
 				}, "segmented"),
 			},
+			shortcut_row(ux.open_keys),
 		},
 	}
 end

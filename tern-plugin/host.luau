@@ -564,6 +564,21 @@ local function set_ui_pref(key: string, value: any)
 	end
 end
 
+-- The board's shortcut in effect, which the window half keeps in tern.kv (Tern's keymap is read in windows only).
+local function load_open_keys()
+	local ok, v = pcall(tern.kv.get, "open_keys")
+	local keys: { string }? = nil
+	if ok and type(v) == "table" then
+		keys = {}
+		for _, chord in v do
+			if type(chord) == "string" then
+				table.insert(keys :: { string }, chord)
+			end
+		end
+	end
+	ui_prefs.open_keys = keys
+end
+
 local function apply_setting(state: BlockState, row: string, value: any)
 	if row == "settingsView" or row == "openHow" then
 		set_ui_pref(if row == "settingsView" then "settings_view" else "open_how", value)
@@ -860,6 +875,7 @@ tern.block.define("board", {
 			return view.main(model, head_info(cx, state), state, board_settings())
 		end
 		if state.mode == "settings" then
+			load_open_keys()
 			local page = settings.view(cfg, models, state.set, DIR, update.info(), os.time(), ui_prefs)
 			if ui_prefs.settings_view == "window" then
 				-- In the layer, Tern draws the page as a settings window over the board.

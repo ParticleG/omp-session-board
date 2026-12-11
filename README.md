@@ -123,7 +123,8 @@ settings window over the board (**Window**: the board stays live behind it). The
 - **Board**
   - **General**: the board's language (follow Tern, or one the board ships); whether settings open as a full page
     or a window; whether the board opens as a split beside the focused pane (the default) or floating over the tab
-    (Tern's glimpse: a click outside it or Esc closes it, dragging its header keeps it); track every session; how
+    (Tern's glimpse: a click outside it or Esc closes it, dragging its header keeps it); the board's shortcut, shown
+    only (Tern's Settings › Keyboard changes it); track every session; how
     long a finished run stays in Done; keep exited sessions (turning it off asks, then deletes the exited tracked
     cards) and how many days an exited tracked session stays before its card and tracking data are deleted (7 by
     default, archived ones included; 0 keeps them; the omp session itself stays resumable).

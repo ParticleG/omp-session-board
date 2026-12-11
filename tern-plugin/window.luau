@@ -65,6 +65,24 @@ local function follow_language()
 end
 follow_language()
 
+-- The board's shortcut in effect, for its settings page: Tern's keymap is read in windows only, so this half
+-- keeps it in tern.kv. Settings › Keyboard changes it; the next poll publishes the change.
+local published_keys: string? = nil
+local function publish_keys(cx: WindowCx)
+	local list = tern.json.array()
+	for chord, actions in cx.actions:keys() do
+		if table.find(actions, OPEN) then
+			table.insert(list, chord)
+		end
+	end
+	table.sort(list)
+	local encoded = tern.json.encode(list)
+	if encoded ~= published_keys then
+		tern.kv.set("open_keys", list)
+		published_keys = encoded
+	end
+end
+
 -- ---- the agent feed ----
 
 local memory: agents.Memory = {}
@@ -179,9 +197,17 @@ tern.timer(200, loop)
 -- ---- status line ----
 
 -- The board block writes what it shows; the count comes from there.
-local function poll()
+local function poll(cx: WindowCx?)
 	tern.timer(3000, poll)
 	follow_language()
+	if cx then
+		local ok, err = pcall(function()
+			publish_keys(cx)
+		end)
+		if not ok then
+			tern.log.error("session-board: publishing the shortcut failed:", err)
+		end
+	end
 	local ok, raw = pcall(function()
 		return tern.json.decode(tern.fs.read(tern.plugin.data .. "/rendered.json", 4 * 1024 * 1024))
 	end)

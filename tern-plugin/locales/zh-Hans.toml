@@ -362,6 +362,11 @@ hint = "分屏：在当前窗格旁打开并保留。浮动：在标签页上方
 beside = "分屏"
 glimpse = "浮动"
 
+[settings.shortcut]
+label = "快捷键"
+hint = "打开看板。在 Tern 的设置 › 键盘中搜索 session-board 可修改或删除。"
+none = "未绑定。"
+
 [settings.groups]
 title = "分组"
 
