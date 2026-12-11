@@ -365,7 +365,7 @@ glimpse = "浮动"
 [settings.shortcut]
 label = "快捷键"
 hint = "打开看板。在 Tern 的设置 › 键盘中搜索 session-board 可修改或删除。"
-none = "未绑定。"
+none = "未绑定。{hint}"
 
 [settings.groups]
 title = "分组"

@@ -128,7 +128,7 @@ local function shortcut_row(keys: { string }?): any
 	end
 	local hint = i18n.t("settings.shortcut.hint")
 	if keys and #keys == 0 then
-		hint = i18n.t("settings.shortcut.none") .. " " .. hint
+		hint = i18n.t("settings.shortcut.none", { hint = hint })
 	end
 	return { id = "shortcut", label = i18n.t("settings.shortcut.label"), hint = hint, control = { k = "keys", keys = groups } }
 end

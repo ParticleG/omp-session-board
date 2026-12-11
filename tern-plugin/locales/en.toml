@@ -371,7 +371,7 @@ glimpse = "Floating"
 [settings.shortcut]
 label = "Shortcut"
 hint = "Opens the board. Change or remove it in Tern's Settings › Keyboard: search for session-board."
-none = "Not bound."
+none = "Not bound. {hint}"
 
 [settings.groups]
 title = "Groups"
