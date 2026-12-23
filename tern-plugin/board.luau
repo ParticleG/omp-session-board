@@ -414,6 +414,31 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 	return { groups = groups, counts = counts, total = total, remove = remove }
 end
 
+-- The widget: how many sessions need you, wait on a decision and work, leaving out zeros (none: the icon
+-- alone), and every group's count in its card. `machine` heads the card: whose sessions these are.
+function board.summary(m: Model, machine: string?): { text: string, tone: string?, title: string }
+	local parts: { string } = {}
+	local lines: { string } = {}
+	if machine then
+		table.insert(lines, i18n.t("widget.machine", { name = machine }))
+	end
+	for _, g in m.groups do
+		local n = m.counts[g.id]
+		local shown = g.id == "need" or g.id == "decide" or g.id == "working"
+		if shown and n > 0 then
+			table.insert(parts, i18n.t("widget.count", { count = n, group = g.label }))
+		end
+		if shown or (n > 0 and g.id ~= "archived") then
+			table.insert(lines, i18n.t("widget.line", { count = n, group = g.title }))
+		end
+	end
+	return {
+		text = table.concat(parts, " · "),
+		tone = if m.counts.need > 0 then "error" elseif m.counts.decide > 0 then "warn" else nil,
+		title = table.concat(lines, "\n"),
+	}
+end
+
 -- How long the board watches a session qualify for deletion before it deletes
 -- it, and the longest pause between two checks it still counts as watching.
 -- A machine waking from sleep shows every heartbeat as old until the backends

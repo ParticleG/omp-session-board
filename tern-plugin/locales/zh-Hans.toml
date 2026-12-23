@@ -212,6 +212,13 @@ need_you = "会话看板 · {count} 个会话需要你"
 working = "会话看板 · {count} 个会话工作中"
 settings_title = "会话看板 · 设置"
 
+[widget]
+description = "需要你、待决定和工作中的会话数；点击打开看板"
+count = "{count} {group}"
+line = "{group}: {count}"
+machine = "机器: {name}"
+offline = "未连接"
+
 [window]
 open_failed = "无法打开会话看板"
 block_not_ready = "此主机上的看板区块尚未就绪。"

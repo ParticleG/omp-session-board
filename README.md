@@ -98,6 +98,20 @@ writer catches up, `failed`, `pending`) and age, and scrolls inside the height s
 as the content changes. Lists (your messages, git work, tool calls) draw as rows, writer text as Markdown, command
 output as code. A session outside a git repository has no git columns; they appear once its folder becomes one.
 
+## The widget
+
+Tern's widget bar can hold a **Session Board** widget: add it with **Edit widgets…** in the palette. It counts the
+sessions that need you, wait on a decision and work, leaves out zeros, and keeps its icon when there are none. It
+stays current with no board open. Resting the pointer on it lists every group's count and the machine they are from.
+A click goes to the board, or opens one the way Settings › General › **Open the board** says.
+
+Each machine counts its own sessions. The widget shows those of the focused pane's machine, and a click opens or
+goes to that machine's board. Where the plugin is not installed on the focused machine, Tern shows another
+connected machine's widget instead; its card names the machine. While the focused machine is unreachable, the widget
+says **Not connected**, within 3 seconds, instead of its last counts. A Tern window on a machine without the plugin
+shows the counts of a remote host that has it, but this notice and the click need the plugin on both: open the board
+from the palette there.
+
 ## Tracking
 
 In an omp session:
@@ -200,8 +214,8 @@ Checks:
 `OMP_SESSION_BOARD_UPSTREAM` (in Tern's environment) points update checks and installs at another git URL, such as
 a fork or a local test repository.
 
-The board block writes what it renders to `<tern state>/plugin-data/session-board/rendered.json`, so scripts can
-compare the board with the state files.
+The plugin writes what the board shows, open or not, to `<tern state>/plugin-data/session-board/rendered.json`, so
+scripts can compare the board with the state files.
 
 ## Releasing
 

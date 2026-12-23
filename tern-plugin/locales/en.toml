@@ -217,6 +217,13 @@ need_you = "Session Board · {count} need you"
 working = "Session Board · {count} working"
 settings_title = "Session Board · Settings"
 
+[widget]
+description = "Sessions that need you, wait on a decision or work; a click opens the board"
+count = "{count} {group}"
+line = "{group}: {count}"
+machine = "Machine: {name}"
+offline = "Not connected"
+
 [window]
 open_failed = "Session Board did not open"
 block_not_ready = "The plugin's board block is not ready on this host."

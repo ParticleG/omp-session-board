@@ -273,6 +273,40 @@ check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" 
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")
 check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'it'\\''s here'")
 
+-- the widget
+local function sessions_in(states: { string }): { board.Session }
+	local out = {}
+	for i, state in states do
+		table.insert(out, parse(raw("w" .. i, {
+			activity = if state == "decide" then "idle" else state,
+			waiting = if state == "decide" then "Pick A or B" else nil,
+			waiting_kind = if state == "decide" then "decide" else nil,
+		})))
+	end
+	return out
+end
+
+local function summary_of(states: { string }, machine: string?)
+	local settings = { keep_exited = true, idle_after_s = 1800 }
+	return board.summary(board.build(sessions_in(states), { archived = {}, seen = {} }, settings, NOW), machine)
+end
+
+local w = summary_of({ "waiting", "decide", "decide", "working" }, "devbox")
+check("the widget counts need you, decide and working in that order", w.text == table.concat({
+	"widget.count(count=1, group=groups.need.legend)",
+	"widget.count(count=2, group=groups.decide.legend)",
+	"widget.count(count=1, group=groups.working.legend)",
+}, " · "), w.text)
+check("need you colors the widget over decide", w.tone == "error")
+check("its card names the machine first", string.match(w.title, "^[^\n]+") == "widget.machine(name=devbox)", w.title)
+w = summary_of({ "decide" })
+check("zeros are left out of the widget", w.text == "widget.count(count=1, group=groups.decide.legend)", w.text)
+check("decide colors the widget", w.tone == "warn")
+w = summary_of({ "idle" })
+check("nothing to say leaves the icon alone", w.text == "" and w.tone == nil)
+check("its card still lists the zeros and the idle one", string.find(w.title, "widget.line(count=0, group=groups.need.title)", 1, true) ~= nil
+	and string.find(w.title, "widget.line(count=1, group=groups.idle.title)", 1, true) ~= nil, w.title)
+
 if failures > 0 then
 	error(failures .. " test(s) failed")
 end

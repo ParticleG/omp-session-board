@@ -1,7 +1,8 @@
 --!strict
 -- Session Board, window half: a palette command and key that open the board
--- block, a status line count of sessions waiting on you, and the feed of
--- agent states. The board itself is the host half's block (host.luau), so it
+-- block (the host half's widget runs it too), a status line count of this
+-- machine's sessions waiting on you, and the feed of agent states. The board
+-- itself is the host half's block (host.luau), so it
 -- works in every window, including remote clients that do not have this
 -- plugin installed; there it opens from the palette's block list.
 --
@@ -18,20 +19,16 @@ local OPEN = "plugin." .. tern.plugin.id .. ".open"
 local FEED = tern.plugin.data .. "/" .. agents.FILE
 local TICK_MS = 1500
 local MAX_FEED_BYTES = 1024 * 1024
+-- This machine's pane ids stay below; a remote host's carry a tag above it.
+local REMOTE_PANES = 2 ^ 44
 
 local need = 0
 
-local function open(cx: WindowCx)
-	for _, p in cx.session:panes() do
-		if (p :: any).block == KIND or (p :: any).kind == KIND then
-			cx.layout:focus(p.pane)
-			return
-		end
-	end
-	-- Settings › General › Open the board: a split beside the focused pane, or a floating window over the
-	-- tab (Tern's glimpse: a click outside or Esc closes it, dragging its header keeps it).
-	local ok, how = pcall(tern.kv.get, "open_how")
-	local pane = if ok and how == "glimpse"
+-- Opens a board on the current host. `how` is Settings › General › Open the board: a split beside the focused
+-- pane, or a floating window over the tab (Tern's glimpse: a click outside or Esc closes it, dragging its
+-- header keeps it).
+local function open_new(cx: WindowCx, how: any)
+	local pane = if how == "glimpse"
 		then cx:new_block(KIND, nil, "glimpse", { focus = true })
 		else cx:new_block(KIND, nil, "beside", { focus = false, dir = "right", ratio = 0.4 })
 	if pane == nil then
@@ -39,9 +36,41 @@ local function open(cx: WindowCx)
 	end
 end
 
+-- Goes to the current host's board, or opens one there: a board on another host shows that host's sessions.
+local function open(cx: WindowCx)
+	local host = cx.hosts:current()
+	local here: { [number]: boolean } = {}
+	for _, id in host.panes do
+		here[id] = true
+	end
+	for _, p in cx.session:panes() do
+		if here[p.pane] and ((p :: any).block == KIND or (p :: any).kind == KIND) then
+			cx.layout:focus(p.pane)
+			return
+		end
+	end
+	local ok, own = pcall(tern.kv.get, "open_how")
+	local how = if ok then own else nil
+	if host.kind == "local" then
+		open_new(cx, how)
+		return
+	end
+	-- A remote host's board follows that host's setting; without an answer, this machine's.
+	local asked = pcall(function()
+		cx.hosts:send(host.id, { op = "open_how" }, { timeout_ms = 3000 }):next(function(answer: any, err: any, later: WindowCx?)
+			if later and later.hosts:current().id == host.id then
+				open_new(later, if err then how else answer)
+			end
+		end)
+	end)
+	if not asked then
+		open_new(cx, how)
+	end
+end
+
 local function register_open(keys: { string }?)
 	local title = i18n.t("window.board")
-	tern.command({ id = "open", title = title, group = title, icon = "layout", keys = keys, run = open })
+	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = open })
 end
 -- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys, as they
 -- do ctrl+alt+shift+b (new browser picture in picture).
@@ -194,9 +223,33 @@ local function loop(cx: WindowCx?)
 end
 tern.timer(200, loop)
 
+-- ---- the widget of an unreachable host ----
+
+-- Tern keeps showing a host's last counts while it reconnects. This half's widget of the same id wins over the
+-- host half's, so it stands in until the focused host is connected again.
+local offline = false
+local function cover_widget(cx: WindowCx)
+	local host = cx.hosts:current()
+	local now = host.state ~= "connected"
+	if now == offline then
+		return
+	end
+	offline = now
+	tern.chrome.widget("board", if now
+		then {
+			name = i18n.t("window.board"),
+			description = i18n.t("widget.description"),
+			icon = "columns",
+			render = function(): WidgetView?
+				return { text = i18n.t("widget.offline"), tone = "muted", title = i18n.t("widget.machine", { name = host.name }) }
+			end,
+		}
+		else nil)
+end
+
 -- ---- status line ----
 
--- The board block writes what it shows; the count comes from there.
+-- The host half writes what the board shows, open or not; the count comes from there.
 local function poll(cx: WindowCx?)
 	tern.timer(3000, poll)
 	follow_language()
@@ -207,6 +260,7 @@ local function poll(cx: WindowCx?)
 		if not ok then
 			tern.log.error("session-board: publishing the shortcut failed:", err)
 		end
+		cover_widget(cx)
 	end
 	local ok, raw = pcall(function()
 		return tern.json.decode(tern.fs.read(tern.plugin.data .. "/rendered.json", 4 * 1024 * 1024))
@@ -222,8 +276,9 @@ local function poll(cx: WindowCx?)
 end
 tern.timer(500, poll)
 
-tern.chrome.status(function(_pane: StatusPaneInfo): { StatusSegment }?
-	if need == 0 then
+tern.chrome.status(function(pane: StatusPaneInfo): { StatusSegment }?
+	-- The count is this machine's, and the click opens the focused host's board.
+	if need == 0 or pane.pane >= REMOTE_PANES then
 		return nil
 	end
 	return { { text = i18n.t("window.need_you", { count = need }), icon = "bell", tone = "warning", command = OPEN } }

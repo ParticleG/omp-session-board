@@ -28,6 +28,8 @@ do
 end
 
 local TICK_MS = 2000
+-- With no board open, the sessions are still read for the widget's counts, less often.
+local BACKGROUND_MS = 5000
 local MAX_STATE_BYTES = 4 * 1024 * 1024
 local MAX_CONFIG_BYTES = 1024 * 1024
 local NARROW_COLS = 64
@@ -53,6 +55,8 @@ local MAX_FEED_BYTES = 1024 * 1024
 local HOME = tern.getenv("HOME")
 -- How often `tern inspect` is asked again for the omp session ids of agent panes.
 local INSPECT_EVERY_S = 60
+-- How often it is asked with no window reporting agents and no board open.
+local INSPECT_BACKGROUND_S = 20
 
 type BlockState = {
 	mode: string,
@@ -88,7 +92,6 @@ local refresh: () -> ()
 local save_config: (migration: boolean?) -> ()
 local migration_pending = false
 local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
-local ticking = false
 
 local function read_json(path: string, max: number): any
 	local ok, value = pcall(function()
@@ -144,7 +147,12 @@ end
 -- unknown or no window reports, else every INSPECT_EVERY_S; the callback
 -- refreshes the board.
 local function inspect_panes(rows: { agents.Row }?, now: number)
-	local wait = if rows and board.resolved(rows, omp_of) then INSPECT_EVERY_S else 5
+	local wait = 5
+	if rows and board.resolved(rows, omp_of) then
+		wait = INSPECT_EVERY_S
+	elseif not rows and next(blocks) == nil then
+		wait = INSPECT_BACKGROUND_S
+	end
 	if inspecting or now - inspected_at < wait then
 		return
 	end
@@ -176,7 +184,20 @@ local function feed(now: number): { agents.Row }?
 	return agents.rows(agents.decode(raw))
 end
 
-local function load()
+-- What a scan leaves for `tidy`.
+type Scan = {
+	now: number,
+	-- Ids by file name; nil without a sessions folder.
+	present: { [string]: boolean }?,
+	-- The window feed's rows; nil when no window wrote it lately.
+	rows: { agents.Row }?,
+	prefs: board.Prefs,
+	-- config.json still spells out built-in names.
+	legacy_config: boolean,
+}
+
+-- Reads the sessions, agents, config and models into `model`. Writes nothing: it also runs with no board open.
+local function scan(): Scan
 	local now = os.time()
 	local list: { board.Session } = {}
 	-- Ids by file name, parsed or not: an unreadable or older-format file still keeps its prefs.
@@ -214,9 +235,6 @@ local function load()
 	sessions = list
 	local current, dropped = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
 	cfg = current
-	if dropped and not migration_pending then
-		save_config(true)
-	end
 	local m = read_json(MODELS_FILE, MAX_CONFIG_BYTES)
 	local roles, names = {}, {}
 	if type(m) == "table" then
@@ -233,12 +251,30 @@ local function load()
 	end
 	models = { roles = roles, models = names }
 	local p = prefs()
+	model = board.build(sessions, p, board_settings(), now)
+	return {
+		now = now,
+		present = present,
+		rows = if feed_fresh then rows else nil,
+		prefs = p,
+		legacy_config = dropped == true,
+	}
+end
+
+-- Saves and deletes what a scan found out of date. Only with a board open.
+local function tidy(found: Scan)
+	local now = found.now
+	if found.legacy_config and not migration_pending then
+		save_config(true)
+	end
 	-- Forget prefs of cards that are gone: a session whose file is gone, an agent
 	-- the window feed no longer lists (see board.can_prune).
+	local p = found.prefs
+	local present = found.present
 	local pruned = false
-	if present and board.can_prune(if feed_fresh then rows else nil, omp_of) then
+	if present and board.can_prune(found.rows, omp_of) then
 		local known = present :: { [string]: boolean }
-		for _, s in list do
+		for _, s in sessions do
 			known[s.id] = true
 		end
 		for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
@@ -253,7 +289,6 @@ local function load()
 	if pruned then
 		save_prefs(p)
 	end
-	model = board.build(sessions, p, board_settings(), now)
 	-- Crashed untracked sessions, and tracked ones exited past the retention,
 	-- once they have qualified for a while; never one Tern shows in a pane.
 	local running: { [string]: boolean } = {}
@@ -266,6 +301,13 @@ local function load()
 		remove_files(id)
 	end
 	last_check = now
+end
+
+local function load()
+	local found = scan()
+	if next(blocks) ~= nil then
+		tidy(found)
+	end
 end
 
 -- What the board shows, as plain data, for scripts that compare it with the state files.
@@ -334,22 +376,37 @@ refresh = function()
 	end
 	pcall(export)
 	render_all()
+	if tern.chrome then
+		tern.chrome.refresh()
+	end
 end
 
+-- Runs with no board open too: the widget and the status line count from it.
 local function loop()
-	if next(blocks) == nil then
-		ticking = false
-		return
-	end
-	tern.timer(TICK_MS, loop)
+	tern.timer(if next(blocks) == nil then BACKGROUND_MS else TICK_MS, loop)
 	refresh()
 end
 
-local function ensure_loop()
-	if not ticking then
-		ticking = true
-		tern.timer(TICK_MS, loop)
+-- ---- the widget ----
+
+-- This machine's name: when the focused pane's host offers no such widget, Tern shows another host's.
+local machine: string? = nil
+
+-- Offers the counts to the widget bar of every window attached to this host. Again to rename it.
+local function offer_widget()
+	-- Older Tern versions have no widgets in the host half.
+	if not tern.chrome then
+		return
 	end
+	tern.chrome.widget("board", {
+		name = i18n.t("window.board"),
+		description = i18n.t("widget.description"),
+		icon = "columns",
+		render = function(): WidgetView?
+			local view = board.summary(model, machine)
+			return { text = view.text, tone = view.tone, title = view.title, command = "plugin." .. tern.plugin.id .. ".open" }
+		end,
+	})
 end
 
 -- ---- writing to the board folder ----
@@ -594,6 +651,7 @@ local function apply_setting(state: BlockState, row: string, value: any)
 		if not ok then
 			tern.log.error("session-board: saving the language failed:", err)
 		end
+		offer_widget()
 		refresh()
 		return
 	end
@@ -833,9 +891,8 @@ end
 -- Group names and fallback session titles are resolved while loading. Tern
 -- renders the open blocks itself after this event, using the refreshed model.
 tern.on("locale", function()
-	if next(blocks) then
-		load()
-	end
+	load()
+	offer_widget()
 end)
 
 tern.block.define("board", {
@@ -863,7 +920,6 @@ tern.block.define("board", {
 		}
 		blocks[cx.pane] = { state = state, cx = cx }
 		pcall(load)
-		ensure_loop()
 		return state
 	end,
 	title = function(state: BlockState): string?
@@ -937,3 +993,25 @@ do
 	i18n.set_language(if ok then tag else nil)
 end
 load_ui_prefs()
+
+-- A window opening this host's board asks how this host's settings say to. Older Tern versions have no
+-- messages between the halves; the window then uses its own machine's setting.
+pcall(function()
+	tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
+		return if type(ev.data) == "table" and ev.data.op == "open_how" then ui_prefs.open_how else nil
+	end)
+end)
+
+pcall(tern.process.run, { "uname", "-n" }, { timeout_ms = 5000 }, function(r: ProcessResult)
+	local name = string.match(r.stdout, "^%s*(%S+)")
+	if r.status == 0 and name then
+		machine = name
+		if tern.chrome then
+			tern.chrome.refresh()
+		end
+	end
+end)
+
+-- Reads before offering: after a reload Tern keeps the old widget on screen until this one renders.
+loop()
+offer_widget()
