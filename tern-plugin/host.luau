@@ -303,7 +303,22 @@ local function tidy(found: Scan)
 	last_check = now
 end
 
+-- Forgets the boards whose pane is gone. Tern versions with `unmount` say so at once (below), and still list the
+-- pane of a closed block for a while; older ones have only the list.
+local function drop_closed()
+	local live: { [number]: boolean } = {}
+	for _, p in tern.pane.list() do
+		live[p.pane] = true
+	end
+	for pane in blocks do
+		if not live[pane] then
+			blocks[pane] = nil
+		end
+	end
+end
+
 local function load()
+	drop_closed()
 	local found = scan()
 	if next(blocks) ~= nil then
 		tidy(found)
@@ -348,22 +363,10 @@ local function export()
 	end
 end
 
-local function live_panes(): { [number]: boolean }
-	local live: { [number]: boolean } = {}
-	for _, p in tern.pane.list() do
-		live[p.pane] = true
-	end
-	return live
-end
-
 local function render_all()
-	local live = live_panes()
-	for pane, b in blocks do
-		if live[pane] then
-			b.cx:render()
-		else
-			blocks[pane] = nil
-		end
+	drop_closed()
+	for _, b in blocks do
+		b.cx:render()
 	end
 end
 
@@ -921,6 +924,9 @@ tern.block.define("board", {
 		blocks[cx.pane] = { state = state, cx = cx }
 		pcall(load)
 		return state
+	end,
+	unmount = function(_state: BlockState, cx: BlockCx)
+		blocks[cx.pane] = nil
 	end,
 	title = function(state: BlockState): string?
 		return if state.mode == "settings" and ui_prefs.settings_view == "page" then i18n.t("view.settings_title") else view.title(model)
