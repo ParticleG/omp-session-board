@@ -29,7 +29,7 @@ A few seconds after it loads, the plugin runs `omp plugin link` on its `omp-exte
 extension as its plugin `omp-session-board` from there (Settings › Updates says how that went). An earlier
 `omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first, so omp loads one copy. Run
 `/restart` in running omp sessions to load the extension. Open the board with **Session Board** in the palette
-(**会话看板** in Chinese) or `Ctrl+Alt+Shift+D`, the plugin's default shortcut where it is installed; a remote client
+(**会话看板** in Chinese) or `Ctrl+Alt+Shift+Z`, the plugin's default shortcut where it is installed; a remote client
 opens it from the palette's block list and needs nothing installed. Change or remove the shortcut in Tern's
 Settings › Keyboard (search `session-board`; the row reads `plugin.session-board.open`), which keeps it as `keybinds`
 in `settings.json`. Tern leaves the default out when its own keymap already binds those keys.

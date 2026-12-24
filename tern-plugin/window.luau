@@ -72,9 +72,9 @@ local function register_open(keys: { string }?)
 	local title = i18n.t("window.board")
 	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = open })
 end
--- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys, as they
--- do ctrl+alt+shift+b (new browser picture in picture).
-register_open({ "ctrl+alt+shift+d" })
+-- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys. As of 1.0.2
+-- that is every ctrl+alt+shift letter but q and z, some of them not in its docs.
+register_open({ "ctrl+alt+shift+z" })
 tern.on("locale", function()
 	-- Replacing the row preserves the chord registered at startup.
 	register_open(nil)

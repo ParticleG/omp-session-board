@@ -104,7 +104,7 @@ local function language_row(): any
 	}
 end
 
--- A keymap chord ("ctrl+alt+shift+d", a sequence "ctrl+a>c") as keycap names; a sequence's steps are joined by ›.
+-- A keymap chord ("ctrl+alt+shift+z", a sequence "ctrl+a>c") as keycap names; a sequence's steps are joined by ›.
 local function keycaps(chord: string): { string }
 	local caps: { string } = {}
 	for step in string.gmatch(chord, "[^>]+") do
