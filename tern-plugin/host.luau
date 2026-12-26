@@ -78,6 +78,7 @@ local exported = ""
 local feed_fresh = false
 -- What each agent pane runs, from `tern inspect`: its omp session id, or false.
 local omp_of: board.OmpOf = {}
+local locations: { [number]: string } = {}
 -- The daemon's last `tern inspect` answer: its omp panes, and when each last printed.
 local inventory: { list: { agents.Raw }, quiet: { [number]: number }, at: number }? = nil
 -- The fallback's own record of when each pane's state started.
@@ -167,6 +168,7 @@ local function inspect_panes(rows: { agents.Row }?, now: number)
 		local at = os.time()
 		local list, quiet, ids = agents.from_inspect(tree, at)
 		omp_of = ids
+		locations = agents.locations(tree)
 		inventory = { list = list, quiet = quiet, at = at }
 		refresh()
 	end)
@@ -394,6 +396,7 @@ end
 
 -- This machine's name: when the focused pane's host offers no such widget, Tern shows another host's.
 local machine: string? = nil
+local card_actions = false
 
 -- Offers the counts to the widget bar of every window attached to this host. Again to rename it.
 local function offer_widget()
@@ -407,7 +410,10 @@ local function offer_widget()
 		icon = "columns",
 		render = function(): WidgetView?
 			local view = board.summary(model, machine)
-			return { text = view.text, tone = view.tone, title = view.title, command = "plugin." .. tern.plugin.id .. ".open" }
+			return {
+				text = view.text, tone = view.tone, title = view.title, command = "plugin." .. tern.plugin.id .. ".open",
+				card = if card_actions then board.widget_card(model, machine, locations, omp_of) else nil,
+			}
 		end,
 	})
 end
@@ -479,9 +485,7 @@ local function mark_seen(s: board.Session)
 	end
 end
 
--- Runs `tern` with `args`; `done` gets the result. The host process is not in a pane,
--- so window-wide verbs (`focus`) go to the first window key: the one every client of
--- this machine's sessions shares.
+-- A host process has no implicit pane. For a card click pass the sending window's key explicitly.
 local function tern_cli(args: { string }, done: (ProcessResult) -> ())
 	local argv = { "tern" }
 	for _, a in args do
@@ -494,6 +498,50 @@ local function tern_cli(args: { string }, done: (ProcessResult) -> ())
 		done({ status = -1, stdout = "", stderr = tostring(err), timed_out = false })
 	end
 end
+
+-- Older hosts reject the event name. Keep their counts and command without offering dead buttons.
+card_actions = pcall(function()
+	tern.on("widget_action", function(ev: WidgetActionEvent, cx: EffectCx)
+		if ev.widget ~= "board" then return end
+		local since = string.match(ev.act, "^go:(.+)$")
+		local window = ev.window
+		local function current(): board.Session?
+			for _, group in model.groups do
+				if group.id == "archived" or group.id == "exited" then continue end
+				for _, card in group.cards do
+					local s = card.session
+					if s.omp_id == ev.row and s.since == since and not board.exited(s, os.time()) then return s end
+				end
+			end
+			return nil
+		end
+		local function unavailable()
+			cx:toast("error", i18n.t("widget.unavailable"))
+		end
+		if not since or not window or not current() then
+			unavailable()
+			return
+		end
+		tern_cli({ "inspect", "--window", window, "--json" }, function(r)
+			local ok, tree = pcall(tern.json.decode, r.stdout)
+			local pane = if r.status == 0 and ok then agents.target(tree, ev.row) else nil
+			if not pane or not current() then
+				unavailable()
+				return
+			end
+			tern_cli({ "focus", tostring(pane), "--window", window, "--json" }, function(result)
+				local decoded, answer = pcall(tern.json.decode, result.stdout)
+				local s = current()
+				if result.status ~= 0 or not decoded or type(answer) ~= "table" or answer.block ~= pane or not s then
+					unavailable()
+					return
+				end
+				mark_seen(s)
+				refresh()
+			end)
+		end)
+	end)
+end)
 
 local function go(cx: BlockCx, s: board.Session)
 	local pane = s.pane

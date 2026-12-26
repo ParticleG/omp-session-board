@@ -213,7 +213,12 @@ working = "会话看板 · {count} 个会话工作中"
 settings_title = "会话看板 · 设置"
 
 [widget]
-description = "需要你、待决定和工作中的会话数；点击打开看板"
+description = "查看提问、待决定、待办和工作中的会话。悬停后可直接前往。"
+go = "前往"
+replies = "新回复"
+more = "共 {total} 个 · 另有 {hidden} 个"
+empty = "暂无可显示的会话"
+unavailable = "无法在此窗口定位该会话，请打开看板查看最新状态。"
 count = "{count} {group}"
 line = "{group}: {count}"
 machine = "机器: {name}"

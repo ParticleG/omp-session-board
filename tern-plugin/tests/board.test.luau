@@ -297,7 +297,7 @@ check("the widget counts need you, decide and working in that order", w.text == 
 	"widget.count(count=2, group=groups.decide.legend)",
 	"widget.count(count=1, group=groups.working.legend)",
 }, " · "), w.text)
-check("need you colors the widget over decide", w.tone == "error")
+check("a question needs attention but is not an error", w.tone == "warn")
 check("its card names the machine first", string.match(w.title, "^[^\n]+") == "widget.machine(name=devbox)", w.title)
 w = summary_of({ "decide" })
 check("zeros are left out of the widget", w.text == "widget.count(count=1, group=groups.decide.legend)", w.text)
@@ -306,6 +306,40 @@ w = summary_of({ "idle" })
 check("nothing to say leaves the icon alone", w.text == "" and w.tone == nil)
 check("its card still lists the zeros and the idle one", string.find(w.title, "widget.line(count=0, group=groups.need.title)", 1, true) ~= nil
 	and string.find(w.title, "widget.line(count=1, group=groups.idle.title)", 1, true) ~= nil, w.title)
+
+do
+	local action = parse(raw("abc", { waiting = "Review the build\nnot the whole column", waiting_kind = "act", pane = 8 }))
+	local other = parse(raw("def", { waiting = "Hand over", waiting_kind = "act" }))
+	local seen = prefs(nil, { abc = action.since })
+	local two = board.build({ action, other }, seen, SETTINGS, NOW)
+	local w2 = board.summary(two, nil)
+	check("two manual steps alone stay visible even after a visit",
+		w2.text == "widget.count(count=2, group=groups.act.legend)" and w2.tone == "warn", w2.text)
+	local one = board.build({ action, parse(raw("def", {})) }, seen, SETTINGS, NOW)
+	check("resolving one handoff leaves the other", board.summary(one, nil).text == "widget.count(count=1, group=groups.act.legend)")
+	local list = sessions_in({ "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "decide" })
+	table.insert(list, action)
+	table.insert(list, parse(raw("ddd", { waiting = "Hidden", waiting_kind = "act" })))
+	local active = board.build(list, prefs({ ddd = true }), SETTINGS, NOW)
+	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "abc" })
+	local buttons, titles = 0, {} :: { [string]: boolean }
+	local target = ""
+	for _, row in rows do
+		if row.text then titles[row.text] = true end
+		if row.actions then
+			buttons += 1
+			if row.id == "abc" then target = row.actions[1].id end
+		end
+	end
+	check("a busy card reserves a decision and a handoff", buttons == 6 and titles["Pick A or B"] and titles["Review the build"])
+	check("the action names the session and turn, not the row number", target == "go:" .. action.since)
+	check("show the sidebar location, not hidden sessions", titles["Release › 2 · QA"] and not titles.Hidden)
+	local reused = false
+	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "def" }) do
+		if row.text == "Reused" then reused = true end
+	end
+	check("a reassigned pane does not lend its location to the old session", not reused)
+end
 
 if failures > 0 then
 	error(failures .. " test(s) failed")

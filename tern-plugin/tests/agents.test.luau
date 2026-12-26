@@ -177,6 +177,22 @@ do
 	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[8].cards[1].session.id == "pane:9")
 end
 
+do
+	local panes: { { pane: number, title: string, omp_session_file: string, exited: number? } } = {
+		{ pane = 8, title = "Build", omp_session_file = "/s/t_abc.jsonl", exited = 0 },
+		{ pane = 9, title = "Build", omp_session_file = "/s/t_def.jsonl" },
+		{ pane = 10, title = "Build", omp_session_file = "/s/t_abc.jsonl" },
+	}
+	local tree = { panes = panes, sessions = { { name = "Release", tabs = {
+		{ number = 4, name = "QA", blocks = { { id = 10 } } },
+	} } } }
+	check("Go follows the live session, ignoring the exited and same-name panes", agents.target(tree, "abc") == 10)
+	check("preview gives the searchable sidebar name", agents.locations(tree)[10] == "Release › 4 · QA")
+	table.insert(panes, { pane = 11, title = "Build", omp_session_file = "/s/t_abc.jsonl" })
+	check("two live owners are ambiguous", agents.target(tree, "abc") == nil)
+	check("a closed session is not resumed", agents.target(tree, "000") == nil)
+end
+
 if failures > 0 then
 	error(failures .. " failed")
 end

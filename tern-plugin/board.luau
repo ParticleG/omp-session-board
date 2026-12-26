@@ -414,8 +414,7 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 	return { groups = groups, counts = counts, total = total, remove = remove }
 end
 
--- The widget: how many sessions need you, wait on a decision and work, leaving out zeros (none: the icon
--- alone), and every group's count in its card. `machine` heads the card: whose sessions these are.
+-- Keep title as a plain-text fallback for windows without interactive cards.
 function board.summary(m: Model, machine: string?): { text: string, tone: string?, title: string }
 	local parts: { string } = {}
 	local lines: { string } = {}
@@ -424,7 +423,7 @@ function board.summary(m: Model, machine: string?): { text: string, tone: string
 	end
 	for _, g in m.groups do
 		local n = m.counts[g.id]
-		local shown = g.id == "need" or g.id == "decide" or g.id == "working"
+		local shown = g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working"
 		if shown and n > 0 then
 			table.insert(parts, i18n.t("widget.count", { count = n, group = g.label }))
 		end
@@ -434,9 +433,54 @@ function board.summary(m: Model, machine: string?): { text: string, tone: string
 	end
 	return {
 		text = table.concat(parts, " · "),
-		tone = if m.counts.need > 0 then "error" elseif m.counts.decide > 0 then "warn" else nil,
+		tone = if m.counts.need + m.counts.decide + m.counts.act > 0 then "warn" else nil,
 		title = table.concat(lines, "\n"),
 	}
+end
+
+-- Six previews of at most three rows, plus the machine and seven counts, fit Tern's 32 rows.
+function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, owners: { [number]: string | false }): { WidgetCardRow }
+	local rows: { WidgetCardRow } = {}
+	if machine then
+		table.insert(rows, { text = agents.headline(machine), tone = "muted" })
+	end
+	local left = 6
+	-- Leave space for one decision and one manual step even on a busy host.
+	local reserved = (if m.counts.decide > 0 then 1 else 0) + (if m.counts.act > 0 then 1 else 0)
+	local go = i18n.t("widget.go")
+	for _, g in m.groups do
+		local n = #g.cards
+		if n == 0 or g.id == "archived" then continue end
+		if g.id == "decide" or g.id == "act" then reserved -= 1 end
+		local count = if g.id == "idle" or g.id == "exited" then 0 else math.min(n, left - reserved)
+		local title = if g.id == "done" then i18n.t("widget.replies") else g.title
+		local label = if count > 0 and count < n then i18n.t("widget.more", { total = n, hidden = n - count }) else tostring(n)
+		table.insert(rows, { text = title, label = label, heading = true })
+		for i = 1, count do
+			local c = g.cards[i]
+			local s = c.session
+			local row: WidgetCardRow = { text = agents.headline(s.title) or title }
+			-- A row's identity survives unrelated refreshes. Never send a file path or pane id.
+			if s.omp_id and #s.omp_id > 0 and #s.omp_id <= 64 and #s.since > 0 and #s.since <= 61 then
+				row.id = s.omp_id
+				row.actions = { { id = "go:" .. s.since, label = go } }
+			end
+			table.insert(rows, row)
+			local pane = s.pane
+			if pane and s.omp_id and owners[pane] == s.omp_id and locations[pane] then
+				table.insert(rows, { text = agents.headline(locations[pane]), tone = "muted" })
+			end
+			local reason = agents.headline(c.attention)
+			if reason then
+				table.insert(rows, { text = board.plain(reason), tone = "warn" })
+			end
+		end
+		left -= count
+	end
+	if m.total == m.counts.archived then
+		table.insert(rows, { text = i18n.t("widget.empty"), tone = "muted" })
+	end
+	return rows
 end
 
 -- How long the board watches a session qualify for deletion before it deletes

@@ -101,9 +101,13 @@ output as code. A session outside a git repository has no git columns; they appe
 ## The widget
 
 Tern's widget bar can hold a **Session Board** widget: add it with **Edit widgets…** in the palette. It counts the
-sessions that need you, wait on a decision and work, leaves out zeros, and keeps its icon when there are none. It
-stays current with no board open. Resting the pointer on it lists every group's count and the machine they are from.
-A click goes to the board, or opens one the way Settings › General › **Open the board** says.
+sessions waiting for input, a decision or a manual step, and those working. It leaves out zeros and keeps its
+icon when there are none. The counts stay current with no board open. Click to open or focus the board.
+
+Hover for the machine, group counts and up to six previews, with questions and actions first. On Tern versions
+with interactive cards, **Go** looks up the live omp session in the window you clicked in. It won't choose
+between duplicate sessions or restart an exited one. Visiting clears the unread mark, not the to-do.
+Older hosts without card actions show counts only.
 
 Each machine counts its own sessions. The widget shows those of the focused pane's machine, and a click opens or
 goes to that machine's board. Where the plugin is not installed on the focused machine, Tern shows another

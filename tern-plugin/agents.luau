@@ -148,6 +148,45 @@ function agents.activity(r: Row): string?
 	return "idle"
 end
 
+local function session_id(p: any): string?
+	local file = str(p.omp_session_file)
+	return if file then string.match(file, "_([%x%-]+)%.jsonl$") else nil
+end
+
+-- Resolve a click against a fresh inspection, not the pane saved by the extension.
+-- The same file can be open twice, or still listed on an exited pane.
+function agents.target(tree: any, id: string): number?
+	if type(tree) ~= "table" or type(tree.panes) ~= "table" then return nil end
+	local found: number? = nil
+	for _, p in tree.panes do
+		if type(p) ~= "table" or type(p.pane) ~= "number" then return nil end
+		if type(p.exited) ~= "number" and session_id(p) == id then
+			if found then return nil end
+			found = p.pane
+		end
+	end
+	return found
+end
+
+-- A custom tab name is what the sidebar shows instead of the agent's title.
+function agents.locations(tree: any): { [number]: string }
+	local out: { [number]: string } = {}
+	if type(tree.sessions) ~= "table" then return out end
+	for _, session in tree.sessions do
+		local name = agents.headline(str(session.name))
+		if not name or type(session.tabs) ~= "table" then continue end
+		for _, tab in session.tabs do
+			if type(tab.number) ~= "number" or type(tab.blocks) ~= "table" then continue end
+			local alias = agents.headline(str(tab.name))
+			local label = name .. " › " .. tab.number .. (if alias then " · " .. alias else "")
+			for _, block in tab.blocks do
+				if type(block.id) == "number" then out[block.id] = label end
+			end
+		end
+	end
+	return out
+end
+
 -- The omp panes of a `tern inspect --json` answer, for when no window reports
 -- agents: working or idle (the daemon tells no more), and when the pane last
 -- printed. Also the omp session id of every pane, false for other panes.
@@ -160,8 +199,7 @@ function agents.from_inspect(tree: any, now: number): ({ Raw }, { [number]: numb
 	end
 	for _, p in tree.panes do
 		if type(p) == "table" and type(p.pane) == "number" then
-			local file = if type(p.omp_session_file) == "string" then p.omp_session_file else ""
-			local id = string.match(file, "_([%x%-]+)%.jsonl$")
+			local id = session_id(p)
 			omp_of[p.pane] = id or false
 			-- `exited` is the exit status, or JSON null (not nil) while the program runs.
 			if id and type(p.exited) ~= "number" then

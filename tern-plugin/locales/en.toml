@@ -218,7 +218,12 @@ working = "Session Board · {count} working"
 settings_title = "Session Board · Settings"
 
 [widget]
-description = "Sessions that need you, wait on a decision or work; a click opens the board"
+description = "Questions, decisions, to-dos and work in progress. Hover to go to a session."
+go = "Go"
+replies = "New replies"
+more = "{total} · {hidden} more"
+empty = "No sessions to show"
+unavailable = "Could not locate this session in this window. Check the board for its current status."
 count = "{count} {group}"
 line = "{group}: {count}"
 machine = "Machine: {name}"

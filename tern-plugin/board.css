@@ -1,3 +1,22 @@
+/* Keep Go in reach in the Dock layout, even with a long session title. */
+.wgc[data-widget="session-board/board"] {
+	app-region: no-drag;
+	width: min(480px, 90vw);
+
+	.wgc-plugin-row[data-id] {
+		flex-wrap: nowrap;
+	}
+	.wgc-v {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
+	.wgc-plugin-act {
+		flex-shrink: 0;
+	}
+}
+
 /* To do is the board's only info-toned state. Many themes draw info in the
    same blue as accent, which Working uses, so the board pins info to the
    terminal palette's magenta: every theme keeps it apart from red, yellow,
