@@ -507,7 +507,9 @@ local function widget_message(ev: HostMessage): any
 	local connected = type(client) == "number" and window ~= nil
 	local function action(s: board.Session, file: string): string?
 		if not connected then return nil end
-		return tern.sha256(tostring(client) .. ":" .. board.widget_key(s, file))
+		-- The live feed and background inventory can arrive in either order.
+		if s.kind == "agent" and feed_fresh and s.file_digest ~= tern.sha256(file) then return nil end
+		return tern.sha256(tostring(client) .. ":" .. board.widget_key(s, file, data.op == "visited"))
 	end
 	if data.op == "widget" then
 		local view = board.summary(model, machine)
@@ -534,7 +536,13 @@ local function widget_message(ev: HostMessage): any
 			ev:reply(false)
 			return
 		end
+		if s.kind == "agent" and s.pane ~= pane then
+			inspected_at = 0
+			ev:reply(false)
+			return
+		end
 		-- A turn may have changed since the last background tick.
+		local unread = false
 		if s.kind == "board" then
 			local source = board.parse(read_json(SESSIONS .. "/" .. s.id .. ".json", MAX_STATE_BYTES))
 			if not source or source.id ~= s.id or source.session_file ~= file or source.turn ~= s.turn
@@ -542,10 +550,12 @@ local function widget_message(ev: HostMessage): any
 				ev:reply(false)
 				return
 			end
+			unread = source.activity == "done" and s.since == source.since and prefs().seen[s.id] ~= s.since
+				and (s.activity == "done" or (data.op == "visited" and s.activity == "idle"))
 		end
 		if data.op == "locate" then
-			ev:reply({ file = tern.sha256(file), pane = pane, unread = s.kind == "board" and s.activity == "done" })
-		elseif data.pane == pane and s.kind == "board" and s.activity == "done" then
+			ev:reply({ file = tern.sha256(file), pane = pane, unread = unread })
+		elseif data.pane == pane and unread then
 			mark_seen(s)
 			ev:reply(true)
 			refresh()

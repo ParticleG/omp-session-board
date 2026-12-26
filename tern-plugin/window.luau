@@ -68,9 +68,20 @@ local function open(cx: WindowCx)
 	end
 end
 
+local card: WidgetView? = nil
+local function register_widget()
+	tern.chrome.widget("board", if card then {
+		name = i18n.t("window.board"),
+		description = i18n.t("widget.description"),
+		icon = "columns",
+		render = function(): WidgetView? return card end,
+	} else nil)
+end
+
 local function register_open(keys: { string }?)
 	local title = i18n.t("window.board")
 	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = open })
+	if card then register_widget() end
 end
 -- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys. As of 1.0.2
 -- that is every ctrl+alt+shift letter but q and z, some of them not in its docs.
@@ -187,6 +198,7 @@ local function local_agents(cx: WindowCx): { agents.Raw }
 				title = str(a.title),
 				last_message = str(a.last_message),
 				delivery_error = str(a.delivery_error),
+				file_digest = if type(a.omp_session_file) == "string" and tern.sha256 then tern.sha256(a.omp_session_file) else nil,
 			})
 		end
 	end
@@ -233,18 +245,13 @@ local online = false
 local pending = false
 local generation = 0
 local click = 0
-local card: WidgetView? = nil
+local probe_after = 0
 local function show_widget(view: WidgetView?)
 	if not view and not card then return end
 	local changed = (card == nil) ~= (view == nil)
 	card = view
 	if changed then
-		tern.chrome.widget("board", if view then {
-			name = i18n.t("window.board"),
-			description = i18n.t("widget.description"),
-			icon = "columns",
-			render = function(): WidgetView? return card end,
-		} else nil)
+		register_widget()
 	else
 		tern.chrome.refresh()
 	end
@@ -257,6 +264,7 @@ local function widget(cx: WindowCx, only_changed: boolean)
 	if host.id ~= source or connected ~= online then
 		source, online = host.id, connected
 		generation += 1
+		probe_after = 0
 		pending = false
 		show_widget(if online then nil else {
 			text = i18n.t("widget.offline"), tone = "muted", title = i18n.t("widget.machine", { name = host.name }),
@@ -264,7 +272,7 @@ local function widget(cx: WindowCx, only_changed: boolean)
 	elseif only_changed then
 		return
 	end
-	if not interactive or not online or pending then return end
+	if not interactive or not online or pending or os.time() < probe_after then return end
 	local ticket = generation
 	pending = true
 	local ok = pcall(function()
@@ -276,6 +284,8 @@ local function widget(cx: WindowCx, only_changed: boolean)
 			if now.id ~= source or now.state ~= "connected" then
 				widget(fresh, true)
 			elseif err or type(view) ~= "table" or type(view.card) ~= "table" then
+				-- An older host handles open_how but never answers widget.
+				probe_after = os.time() + 60
 				show_widget(nil)
 			else
 				view.command = OPEN
@@ -285,6 +295,7 @@ local function widget(cx: WindowCx, only_changed: boolean)
 	end)
 	if not ok then
 		pending = false
+		probe_after = os.time() + 60
 		show_widget(nil)
 	end
 end

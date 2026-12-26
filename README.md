@@ -110,8 +110,9 @@ action. A client without the plugin gets counts only.
 
 **Go** needs a live omp session with a known session file. The window that received the click finds the
 matching agent on the current host and moves focus itself. It won't guess between duplicate IDs in the
-window, jump to a different file with the same ID, or resume an exited session. Only a confirmed visit to
-a finished reply clears its unread mark. Visiting does not resolve a to-do.
+window, jump to a different file with the same ID, or resume an exited session. When several clients
+share a Tern window key, Go refuses split tabs: Tern syncs the selected pane within a tab. Only a
+confirmed visit to a finished reply clears its unread mark. Visiting does not resolve a to-do.
 
 Each machine counts its own sessions. The widget shows those of the focused pane's machine, and a click opens or
 goes to that machine's board. Where the plugin is not installed on the focused machine, Tern shows another

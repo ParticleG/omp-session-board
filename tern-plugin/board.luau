@@ -77,6 +77,8 @@ export type Session = {
 	since: string,
 	-- The source timestamp before a window agent supplies a different activity.
 	source_since: string?,
+	-- The file observed with an extensionless agent's title, not the pane cache.
+	file_digest: string?,
 	since_s: number?,
 	message: string?,
 	question: string?,
@@ -449,8 +451,12 @@ function board.widget_file(s: Session, files: { [number]: string }): string?
 	return if agents.session_id(file) == s.omp_id then file else nil
 end
 
-function board.widget_key(s: Session, file: string): string
-	return table.concat({ file, s.kind, s.activity, tostring(s.turn), s.since, s.source_since or "" }, "\0")
+function board.widget_key(s: Session, file: string, receipt: boolean?): string
+	-- Focusing clears Tern's alert. An idle observation may acknowledge the
+	-- original done action, but never initiate one or confirm a different turn.
+	local activity = if receipt and s.kind == "board" and s.activity == "idle" then "done" else s.activity
+	local owner = if s.kind == "agent" then tostring(s.pane) else "board"
+	return table.concat({ file, owner, activity, tostring(s.turn), s.since, s.source_since or "" }, "\0")
 end
 
 -- Six previews of at most three rows, plus the machine and seven counts, fit Tern's 32 rows.
@@ -484,7 +490,7 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 			end
 			table.insert(rows, row)
 			local pane = s.pane
-			if pane and file and files[pane] == file and locations[pane] then
+			if key and pane and file and files[pane] == file and locations[pane] then
 				table.insert(rows, { text = agents.preview(locations[pane]), tone = "muted" })
 			end
 			-- Tern's last message need not be the question in a blocking overlay.
@@ -618,6 +624,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				id = omp or ("pane:" .. r.pane),
 				kind = "agent",
 				omp_id = omp,
+				file_digest = r.file_digest,
 				title = r.title or base or i18n.t("session.agent_title", { pane = tostring(r.pane) }),
 				cwd = r.cwd or "",
 				pane = r.pane,

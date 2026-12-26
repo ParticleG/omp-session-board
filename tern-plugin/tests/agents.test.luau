@@ -186,7 +186,11 @@ do
 	local block = { id = 10, live = true, focused = true }
 	local tab = { number = 4, name = "QA", shown = true, blocks = { block } }
 	local session = { name = "Release", shown = false, tabs = { tab } }
-	local clients = { { conn = 6, window = "" }, { conn = 7, window = "" }, { conn = 8, window = "2" } }
+	local clients = {
+		{ conn = 6, window = "", kind = "window" },
+		{ conn = 7, window = "", kind = "window" },
+		{ conn = 8, window = "2", kind = "window" },
+	}
 	local tree = { panes = panes, sessions = { session }, clients = clients }
 	local file = "/s/t_abc.jsonl"
 	local function target(): number?
@@ -198,6 +202,15 @@ do
 	clients[1].conn = 9
 	check("a reconnect or another client sharing the key is not the sender", target() == nil)
 	clients[1].conn = 6
+	table.insert(tab.blocks, { id = 9, live = true, focused = true })
+	check("a shared split would move another client's focus", target() == nil)
+	clients[2].kind = "remote"
+	check("a remote viewer also shares the selected split", target() == nil)
+	clients[2].kind = "cli"
+	check("an inspector and a different window key do not block a split", target() == 10)
+	clients[1].kind = "remote"
+	check("an unshared remote connection can navigate", target() == 10)
+	table.remove(tab.blocks)
 	block.live = false
 	check("a dead block cannot be visited", target() == nil)
 	block.live = true
@@ -225,6 +238,15 @@ do
 end
 
 do
+	local m: agents.Memory = {}
+	local agent = raw(10, "working")
+	agent.file_digest = "first"
+	agents.observe(m, { agent }, T)
+	m = agents.decode({ schema = agents.SCHEMA, agents = agents.rows(m) })
+	check("the title's file identity survives the feed", m["10"].file_digest == "first")
+	agent.file_digest = "replacement"
+	agents.observe(m, { agent }, T + 5)
+	check("a new agent in the same pane starts its own activity", m["10"].since == T + 5)
 	local line = string.rep("界", 40000)
 	check("preview cuts a long UTF-8 title at a character boundary", agents.preview(line) == string.rep("界", 159) .. "…")
 	check("preview does not scan through an unbounded whitespace run", agents.preview("A" .. string.rep(" ", 40000) .. "B") == "A")

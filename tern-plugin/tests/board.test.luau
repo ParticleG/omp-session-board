@@ -371,10 +371,20 @@ do
 		if row.id == "ccc" and row.actions then go = true end
 	end
 	check("a Tern-only agent has a generic prompt, not the last reply", hint and not previous and go)
+	local original = board.widget_key(standalone[1], "/s/t_ccc.jsonl")
+	standalone[1].pane = 9
+	check("agent previews cannot follow an old file into another pane", original ~= board.widget_key(standalone[1], "/s/t_ccc.jsonl"))
 	local done = table.clone(running)
 	done.activity = "done"
 	check("a completion in the same second cannot reuse a working action",
 		board.widget_key(done, "/s/t_bbb.jsonl") ~= board.widget_key(running, "/s/t_bbb.jsonl"))
+	local idle = table.clone(done)
+	idle.activity = "idle"
+	local reply = board.widget_key(done, "/s/t_bbb.jsonl")
+	check("a focus-cleared alert can confirm the same reply but cannot start an old action",
+		board.widget_key(idle, "/s/t_bbb.jsonl", true) == reply and board.widget_key(idle, "/s/t_bbb.jsonl") ~= reply)
+	idle.turn += 1
+	check("a different idle turn cannot acknowledge the old reply", board.widget_key(idle, "/s/t_bbb.jsonl", true) ~= reply)
 end
 
 if failures > 0 then

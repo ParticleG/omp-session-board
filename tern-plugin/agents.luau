@@ -32,6 +32,7 @@ export type Raw = {
 	title: string?,
 	last_message: string?,
 	delivery_error: string?,
+	file_digest: string?,
 }
 
 -- What the board knows about one agent pane. Times are os.time().
@@ -45,6 +46,7 @@ export type Row = {
 	cwd: string?,
 	message: string?,
 	error: string?,
+	file_digest: string?,
 }
 
 export type Memory = { [string]: Row }
@@ -91,12 +93,13 @@ function agents.observe(memory: Memory, list: { Raw }, now: number, started: { [
 		local key = tostring(a.pane)
 		present[key] = true
 		local m = memory[key]
-		if m == nil or m.state ~= a.state then
+		if m == nil or m.state ~= a.state or m.file_digest ~= a.file_digest then
 			local at = if started then started[a.pane] else nil
 			m = { pane = a.pane, state = a.state, alert = a.alert, since = at or now }
 			memory[key] = m
 		end
 		m.alert = a.alert
+		m.file_digest = a.file_digest
 		m.title = str(a.title)
 		m.cwd = str(a.cwd)
 		m.message = agents.headline(a.last_message)
@@ -138,6 +141,7 @@ function agents.decode(raw: any): Memory
 				cwd = str(r.cwd),
 				message = agents.headline(str(r.message)),
 				error = agents.headline(str(r.error)),
+				file_digest = str(r.file_digest),
 			}
 		end
 	end
@@ -169,11 +173,10 @@ function agents.target(tree: any, id: string, file: string, client: number, wind
 	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table"
 		or type(tree.clients) ~= "table" then return nil end
 	-- An empty window key is valid even when the last client has left.
-	local connected = false
+	local connected, shared = false, false
 	for _, c in tree.clients do
-		if c.conn == client and c.window == window then
-			connected = true
-			break
+		if (c.kind == "window" or c.kind == "remote") and c.window == window then
+			if c.conn == client then connected = true else shared = true end
 		end
 	end
 	if not connected then return nil end
@@ -191,6 +194,9 @@ function agents.target(tree: any, id: string, file: string, client: number, wind
 		for _, tab in session.tabs do
 			for _, block in tab.blocks do
 				if block.id == found and block.live and not block.hibernated then
+					-- Each client keeps its own active tab, but Tern syncs a
+					-- split's focused block even without an explicit reveal.
+					if shared and #tab.blocks > 1 then return nil end
 					return found
 				end
 			end
