@@ -433,7 +433,7 @@ function board.summary(m: Model, machine: string?): { text: string, tone: string
 	end
 	return {
 		text = table.concat(parts, " · "),
-		tone = if m.counts.need + m.counts.decide + m.counts.act > 0 then "warn" else nil,
+		tone = if m.counts.need > 0 then "error" elseif m.counts.decide + m.counts.act > 0 then "warn" else nil,
 		title = table.concat(lines, "\n"),
 	}
 end
@@ -461,7 +461,7 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 			local s = c.session
 			local row: WidgetCardRow = { text = agents.headline(s.title) or title }
 			-- A row's identity survives unrelated refreshes. Never send a file path or pane id.
-			if s.omp_id and #s.omp_id > 0 and #s.omp_id <= 64 and #s.since > 0 and #s.since <= 61 then
+			if s.pane and s.omp_id and #s.omp_id <= 64 and string.match(s.omp_id, "^[%x%-]+$") and #s.since > 0 and #s.since <= 61 then
 				row.id = s.omp_id
 				row.actions = { { id = "go:" .. s.since, label = go } }
 			end
@@ -470,7 +470,8 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 			if pane and s.omp_id and owners[pane] == s.omp_id and locations[pane] then
 				table.insert(rows, { text = agents.headline(locations[pane]), tone = "muted" })
 			end
-			local reason = agents.headline(c.attention)
+			-- A new run can still carry the preceding turn's attention column.
+			local reason = if g.id == "working" then nil else agents.headline(c.attention)
 			if reason then
 				table.insert(rows, { text = board.plain(reason), tone = "warn" })
 			end

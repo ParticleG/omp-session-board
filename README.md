@@ -104,10 +104,13 @@ Tern's widget bar can hold a **Session Board** widget: add it with **Edit widget
 sessions waiting for input, a decision or a manual step, and those working. It leaves out zeros and keeps its
 icon when there are none. The counts stay current with no board open. Click to open or focus the board.
 
-Hover for the machine, group counts and up to six previews, with questions and actions first. On Tern versions
-with interactive cards, **Go** looks up the live omp session in the window you clicked in. It won't choose
-between duplicate sessions or restart an exited one. Visiting clears the unread mark, not the to-do.
-Older hosts without card actions show counts only.
+Hover for the machine, group counts and up to six previews, with questions and actions first. Previews include
+session titles, tab locations when known and the first line of a pending question or action. Older hosts without
+card actions show counts only.
+
+**Go** looks up the live omp session on the machine named on the card. It won't choose between duplicate
+sessions or restart an exited one. The board clears the unread mark only after confirming the session has
+focus in the window you clicked in. This does not resolve a to-do.
 
 Each machine counts its own sessions. The widget shows those of the focused pane's machine, and a click opens or
 goes to that machine's board. Where the plugin is not installed on the focused machine, Tern shows another

@@ -277,7 +277,7 @@ check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'i
 local function sessions_in(states: { string }): { board.Session }
 	local out = {}
 	for i, state in states do
-		table.insert(out, parse(raw("w" .. i, {
+		table.insert(out, parse(raw("f" .. i, {
 			activity = if state == "decide" then "idle" else state,
 			waiting = if state == "decide" then "Pick A or B" else nil,
 			waiting_kind = if state == "decide" then "decide" else nil,
@@ -297,7 +297,7 @@ check("the widget counts need you, decide and working in that order", w.text == 
 	"widget.count(count=2, group=groups.decide.legend)",
 	"widget.count(count=1, group=groups.working.legend)",
 }, " · "), w.text)
-check("a question needs attention but is not an error", w.tone == "warn")
+check("need you colors the widget over decide", w.tone == "error")
 check("its card names the machine first", string.match(w.title, "^[^\n]+") == "widget.machine(name=devbox)", w.title)
 w = summary_of({ "decide" })
 check("zeros are left out of the widget", w.text == "widget.count(count=1, group=groups.decide.legend)", w.text)
@@ -339,6 +339,19 @@ do
 		if row.text == "Reused" then reused = true end
 	end
 	check("a reassigned pane does not lend its location to the old session", not reused)
+
+	local running = parse(raw("bbb", { activity = "working", waiting = "Previous approval", waiting_kind = "decide" }))
+	local outside = parse(raw("ccc", { activity = "waiting", question = "Choose a build" }))
+	outside.pane = nil
+	local mixed = board.build({ running, outside }, prefs(), SETTINGS, NOW)
+	local stale, actionable, question = false, false, false
+	for _, row in board.widget_card(mixed, nil, {}, {}) do
+		if row.text == "Previous approval" then stale = true end
+		if row.text == "ccc" and row.actions then actionable = true end
+		if row.text == "Choose a build" then question = true end
+	end
+	check("a running turn does not ask about a previous decision", not stale)
+	check("an external session keeps its question without a dead Go button", question and not actionable)
 end
 
 if failures > 0 then

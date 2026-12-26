@@ -155,8 +155,8 @@ end
 
 -- Resolve a click against a fresh inspection, not the pane saved by the extension.
 -- The same file can be open twice, or still listed on an exited pane.
-function agents.target(tree: any, id: string): number?
-	if type(tree) ~= "table" or type(tree.panes) ~= "table" then return nil end
+function agents.target(tree: any, id: string, require_focus: boolean?): number?
+	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table" then return nil end
 	local found: number? = nil
 	for _, p in tree.panes do
 		if type(p) ~= "table" or type(p.pane) ~= "number" then return nil end
@@ -165,7 +165,21 @@ function agents.target(tree: any, id: string): number?
 			found = p.pane
 		end
 	end
-	return found
+	if not found then return nil end
+	-- The pane inventory includes detached and parked programs. Only blocks in
+	-- tabs are reachable. Each tab has a focused block, even when not shown.
+	for _, session in tree.sessions do
+		if require_focus and not session.shown then continue end
+		for _, tab in session.tabs do
+			if require_focus and not tab.shown then continue end
+			for _, block in tab.blocks do
+				if block.id == found and block.live and (not require_focus or block.focused) then
+					return found
+				end
+			end
+		end
+	end
+	return nil
 end
 
 -- A custom tab name is what the sidebar shows instead of the agent's title.

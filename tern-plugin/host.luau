@@ -522,22 +522,29 @@ card_actions = pcall(function()
 			unavailable()
 			return
 		end
-		tern_cli({ "inspect", "--window", window, "--json" }, function(r)
-			local ok, tree = pcall(tern.json.decode, r.stdout)
-			local pane = if r.status == 0 and ok then agents.target(tree, ev.row) else nil
-			if not pane or not current() then
-				unavailable()
-				return
-			end
-			tern_cli({ "focus", tostring(pane), "--window", window, "--json" }, function(result)
-				local decoded, answer = pcall(tern.json.decode, result.stdout)
+		local function inspect(require_focus: boolean, done: (number, board.Session) -> ())
+			tern_cli({ "inspect", "--window", window, "--json" }, function(r)
+				local ok, tree = pcall(tern.json.decode, r.stdout)
+				local pane = if r.status == 0 and ok then agents.target(tree, ev.row, require_focus) else nil
 				local s = current()
-				if result.status ~= 0 or not decoded or type(answer) ~= "table" or answer.block ~= pane or not s then
+				if pane and s then done(pane, s) else unavailable() end
+			end)
+		end
+		inspect(false, function(pane)
+			tern_cli({ "focus", tostring(pane), "--window", window, "--json" }, function(result)
+				if result.status ~= 0 then
 					unavailable()
 					return
 				end
-				mark_seen(s)
-				refresh()
+				-- `focus` echoes the requested block, not what the window now shows.
+				inspect(true, function(focused, s)
+					if focused ~= pane then
+						unavailable()
+						return
+					end
+					mark_seen(s)
+					refresh()
+				end)
 			end)
 		end)
 	end)

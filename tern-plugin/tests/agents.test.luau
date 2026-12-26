@@ -183,11 +183,28 @@ do
 		{ pane = 9, title = "Build", omp_session_file = "/s/t_def.jsonl" },
 		{ pane = 10, title = "Build", omp_session_file = "/s/t_abc.jsonl" },
 	}
-	local tree = { panes = panes, sessions = { { name = "Release", tabs = {
-		{ number = 4, name = "QA", blocks = { { id = 10 } } },
-	} } } }
+	local block = { id = 10, live = true, focused = true }
+	local tab = { number = 4, name = "QA", shown = true, blocks = { block } }
+	local session = { name = "Release", shown = false, tabs = { tab } }
+	local tree = { panes = panes, sessions = { session } }
 	check("Go follows the live session, ignoring the exited and same-name panes", agents.target(tree, "abc") == 10)
 	check("preview gives the searchable sidebar name", agents.locations(tree)[10] == "Release › 4 · QA")
+	check("another session's focused block is not a visit", agents.target(tree, "abc", true) == nil)
+	session.shown = true
+	tab.shown = false
+	check("a hidden tab's focused block is not a visit", agents.target(tree, "abc", true) == nil)
+	tab.shown = true
+	block.focused = false
+	check("a visible split without focus is not a visit", agents.target(tree, "abc", true) == nil)
+	block.focused = true
+	check("the visible focused session confirms the visit", agents.target(tree, "abc", true) == 10)
+	block.live = false
+	check("a dead block cannot be visited", agents.target(tree, "abc") == nil)
+	block.live = true
+	check("a detached pane cannot be focused", agents.target({ panes = panes, sessions = {} }, "abc") == nil)
+	panes[3].omp_session_file = "/s/t_ddd.jsonl"
+	check("a new session in the same block does not confirm the visit", agents.target(tree, "abc", true) == nil)
+	panes[3].omp_session_file = "/s/t_abc.jsonl"
 	table.insert(panes, { pane = 11, title = "Build", omp_session_file = "/s/t_abc.jsonl" })
 	check("two live owners are ambiguous", agents.target(tree, "abc") == nil)
 	check("a closed session is not resumed", agents.target(tree, "000") == nil)
