@@ -178,7 +178,7 @@ do
 end
 
 do
-	local panes: { { pane: number, title: string, omp_session_file: string, exited: number? } } = {
+	local panes: { { pane: number, title: string, omp_session_file: string, exited: number?, hibernated: boolean? } } = {
 		{ pane = 8, title = "Build", omp_session_file = "/s/t_abc.jsonl", exited = 0 },
 		{ pane = 9, title = "Build", omp_session_file = "/s/t_def.jsonl" },
 		{ pane = 10, title = "Build", omp_session_file = "/s/t_abc.jsonl" },
@@ -186,28 +186,48 @@ do
 	local block = { id = 10, live = true, focused = true }
 	local tab = { number = 4, name = "QA", shown = true, blocks = { block } }
 	local session = { name = "Release", shown = false, tabs = { tab } }
-	local tree = { panes = panes, sessions = { session } }
-	check("Go follows the live session, ignoring the exited and same-name panes", agents.target(tree, "abc") == 10)
+	local clients = { { conn = 6, window = "" }, { conn = 7, window = "" }, { conn = 8, window = "2" } }
+	local tree = { panes = panes, sessions = { session }, clients = clients }
+	local file = "/s/t_abc.jsonl"
+	local function target(): number?
+		return agents.target(tree, "abc", file, 6, "")
+	end
+	check("Go follows the live session, ignoring the exited and same-name panes", target() == 10)
 	check("preview gives the searchable sidebar name", agents.locations(tree)[10] == "Release › 4 · QA")
-	check("another session's focused block is not a visit", agents.target(tree, "abc", true) == nil)
-	session.shown = true
-	tab.shown = false
-	check("a hidden tab's focused block is not a visit", agents.target(tree, "abc", true) == nil)
-	tab.shown = true
-	block.focused = false
-	check("a visible split without focus is not a visit", agents.target(tree, "abc", true) == nil)
-	block.focused = true
-	check("the visible focused session confirms the visit", agents.target(tree, "abc", true) == 10)
+	check("a different window key cannot receive the visit", agents.target(tree, "abc", file, 8, "") == nil)
+	clients[1].conn = 9
+	check("a reconnect or another client sharing the key is not the sender", target() == nil)
+	clients[1].conn = 6
 	block.live = false
-	check("a dead block cannot be visited", agents.target(tree, "abc") == nil)
+	check("a dead block cannot be visited", target() == nil)
 	block.live = true
-	check("a detached pane cannot be focused", agents.target({ panes = panes, sessions = {} }, "abc") == nil)
-	panes[3].omp_session_file = "/s/t_ddd.jsonl"
-	check("a new session in the same block does not confirm the visit", agents.target(tree, "abc", true) == nil)
-	panes[3].omp_session_file = "/s/t_abc.jsonl"
+	check("a detached pane cannot be focused", agents.target({ panes = panes, sessions = {}, clients = clients }, "abc", file, 6, "") == nil)
+	panes[3].hibernated = true
+	check("a frozen or waking pane still has a file but must not be visited", target() == nil)
+	panes[3].hibernated = false
+	panes[3].omp_session_file = "/other/t_abc.jsonl"
+	check("same ID in another window's data directory cannot stand in for the target", target() == nil)
+	panes[3].omp_session_file = file
 	table.insert(panes, { pane = 11, title = "Build", omp_session_file = "/s/t_abc.jsonl" })
-	check("two live owners are ambiguous", agents.target(tree, "abc") == nil)
-	check("a closed session is not resumed", agents.target(tree, "000") == nil)
+	check("two live owners are ambiguous", target() == nil)
+
+	local list: { AgentBlock } = {
+		{ pane = 17, cwd = "/s", state = "idle", omp_session_file = file },
+		{ pane = 29, cwd = "/s", state = "working", omp_session_file = file },
+	}
+	local function identity(path: string): string return path end
+	check("window IDs come from the receiving host's pane list", agents.window_target(list, { 29 }, "abc", file, identity) == 29)
+	check("same file in two visible panes is ambiguous", agents.window_target(list, { 17, 29 }, "abc", file, identity) == nil)
+	list[2].omp_session_file = "/other/t_abc.jsonl"
+	check("a swapped file fails the last window check", agents.window_target(list, { 29 }, "abc", file, identity) == nil)
+	list[2].state = "exited"
+	check("a closed session is not resumed", agents.window_target(list, { 29 }, "abc", file, identity) == nil)
+end
+
+do
+	local line = string.rep("界", 40000)
+	check("preview cuts a long UTF-8 title at a character boundary", agents.preview(line) == string.rep("界", 159) .. "…")
+	check("preview does not scan through an unbounded whitespace run", agents.preview("A" .. string.rep(" ", 40000) .. "B") == "A")
 end
 
 if failures > 0 then

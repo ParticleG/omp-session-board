@@ -71,6 +71,17 @@ function agents.headline(text: string?): string?
 	return nil
 end
 
+-- Bound the work before looking for a non-blank line, even on a huge column.
+function agents.preview(text: string?): string?
+	if not text then return nil end
+	local limit = agents.HEADLINE_CHARS * 2
+	if #text > limit then
+		local stop = utf8.offset(text, limit + 1)
+		if stop then text = string.sub(text, 1, stop - 1) end
+	end
+	return agents.headline(text)
+end
+
 -- Updates `memory` from the agents listed now; panes no longer listed are
 -- forgotten. A state seen first, or changed, starts at `now` unless `started`
 -- says when it began.
@@ -148,32 +159,38 @@ function agents.activity(r: Row): string?
 	return "idle"
 end
 
-local function session_id(p: any): string?
-	local file = str(p.omp_session_file)
+function agents.session_id(file: string?): string?
 	return if file then string.match(file, "_([%x%-]+)%.jsonl$") else nil
 end
 
 -- Resolve a click against a fresh inspection, not the pane saved by the extension.
 -- The same file can be open twice, or still listed on an exited pane.
-function agents.target(tree: any, id: string, require_focus: boolean?): number?
-	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table" then return nil end
+function agents.target(tree: any, id: string, file: string, client: number, window: string): number?
+	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table"
+		or type(tree.clients) ~= "table" then return nil end
+	-- An empty window key is valid even when the last client has left.
+	local connected = false
+	for _, c in tree.clients do
+		if c.conn == client and c.window == window then
+			connected = true
+			break
+		end
+	end
+	if not connected then return nil end
 	local found: number? = nil
 	for _, p in tree.panes do
 		if type(p) ~= "table" or type(p.pane) ~= "number" then return nil end
-		if type(p.exited) ~= "number" and session_id(p) == id then
-			if found then return nil end
+		if type(p.exited) ~= "number" and agents.session_id(str(p.omp_session_file)) == id then
+			if found or p.hibernated or p.omp_session_file ~= file then return nil end
 			found = p.pane
 		end
 	end
 	if not found then return nil end
-	-- The pane inventory includes detached and parked programs. Only blocks in
-	-- tabs are reachable. Each tab has a focused block, even when not shown.
+	-- The inventory includes detached and parked programs. Only tabs are reachable.
 	for _, session in tree.sessions do
-		if require_focus and not session.shown then continue end
 		for _, tab in session.tabs do
-			if require_focus and not tab.shown then continue end
 			for _, block in tab.blocks do
-				if block.id == found and block.live and (not require_focus or block.focused) then
+				if block.id == found and block.live and not block.hibernated then
 					return found
 				end
 			end
@@ -182,23 +199,44 @@ function agents.target(tree: any, id: string, require_focus: boolean?): number?
 	return nil
 end
 
+-- Window pane IDs are opaque, particularly on remote hosts. Map the verified
+-- file back to an agent in this window, not a number from the daemon.
+function agents.window_target(list: { AgentBlock }, panes: { number }, id: string, file: string, digest: (string) -> string): number?
+	local found: number? = nil
+	for _, a in list do
+		local path = a.omp_session_file
+		if a.state ~= "exited" and path and agents.session_id(path) == id and table.find(panes, a.pane) then
+			if found or digest(path) ~= file then return nil end
+			found = a.pane
+		end
+	end
+	return found
+end
+
 -- A custom tab name is what the sidebar shows instead of the agent's title.
-function agents.locations(tree: any): { [number]: string }
+function agents.locations(tree: any): ({ [number]: string }, { [number]: string })
 	local out: { [number]: string } = {}
-	if type(tree.sessions) ~= "table" then return out end
+	local files: { [number]: string } = {}
+	for _, p in tree.panes do
+		if type(p) == "table" and type(p.pane) == "number" and type(p.omp_session_file) == "string"
+			and type(p.exited) ~= "number" and not p.hibernated then
+			files[p.pane] = p.omp_session_file
+		end
+	end
+	if type(tree.sessions) ~= "table" then return out, files end
 	for _, session in tree.sessions do
-		local name = agents.headline(str(session.name))
+		local name = agents.preview(str(session.name))
 		if not name or type(session.tabs) ~= "table" then continue end
 		for _, tab in session.tabs do
 			if type(tab.number) ~= "number" or type(tab.blocks) ~= "table" then continue end
-			local alias = agents.headline(str(tab.name))
+			local alias = agents.preview(str(tab.name))
 			local label = name .. " › " .. tab.number .. (if alias then " · " .. alias else "")
 			for _, block in tab.blocks do
 				if type(block.id) == "number" then out[block.id] = label end
 			end
 		end
 	end
-	return out
+	return out, files
 end
 
 -- The omp panes of a `tern inspect --json` answer, for when no window reports
@@ -213,7 +251,7 @@ function agents.from_inspect(tree: any, now: number): ({ Raw }, { [number]: numb
 	end
 	for _, p in tree.panes do
 		if type(p) == "table" and type(p.pane) == "number" then
-			local id = session_id(p)
+			local id = agents.session_id(str(p.omp_session_file))
 			omp_of[p.pane] = id or false
 			-- `exited` is the exit status, or JSON null (not nil) while the program runs.
 			if id and type(p.exited) ~= "number" then

@@ -75,6 +75,8 @@ export type Session = {
 	ended: number?,
 	activity: string,
 	since: string,
+	-- The source timestamp before a window agent supplies a different activity.
+	source_since: string?,
 	since_s: number?,
 	message: string?,
 	question: string?,
@@ -237,6 +239,7 @@ function board.parse(raw: any): Session?
 		ended = board.epoch(str(raw.endedAt)),
 		activity = str(activity.state) or "idle",
 		since = since,
+		source_since = since,
 		since_s = board.epoch(since),
 		message = str(activity.message),
 		question = str(activity.question),
@@ -438,11 +441,24 @@ function board.summary(m: Model, machine: string?): { text: string, tone: string
 	}
 end
 
+-- An extension's sessionFile is authoritative, including null (in-memory).
+-- Only an agent without an extension gets its file from the last inspection.
+function board.widget_file(s: Session, files: { [number]: string }): string?
+	if not s.pane or not s.omp_id or #s.omp_id > 64 or s.since == "" then return nil end
+	local file = if s.kind == "agent" then files[s.pane] else s.session_file
+	return if agents.session_id(file) == s.omp_id then file else nil
+end
+
+function board.widget_key(s: Session, file: string): string
+	return table.concat({ file, s.kind, s.activity, tostring(s.turn), s.since, s.source_since or "" }, "\0")
+end
+
 -- Six previews of at most three rows, plus the machine and seven counts, fit Tern's 32 rows.
-function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, owners: { [number]: string | false }): { WidgetCardRow }
+function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
+	action: (Session, string) -> string?): { WidgetCardRow }
 	local rows: { WidgetCardRow } = {}
 	if machine then
-		table.insert(rows, { text = agents.headline(machine), tone = "muted" })
+		table.insert(rows, { text = agents.preview(machine), tone = "muted" })
 	end
 	local left = 6
 	-- Leave space for one decision and one manual step even on a busy host.
@@ -459,19 +475,22 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 		for i = 1, count do
 			local c = g.cards[i]
 			local s = c.session
-			local row: WidgetCardRow = { text = agents.headline(s.title) or title }
-			-- A row's identity survives unrelated refreshes. Never send a file path or pane id.
-			if s.pane and s.omp_id and #s.omp_id <= 64 and string.match(s.omp_id, "^[%x%-]+$") and #s.since > 0 and #s.since <= 61 then
+			local row: WidgetCardRow = { text = agents.preview(s.title) or title }
+			local file = board.widget_file(s, files)
+			local key = if file then action(s, file) else nil
+			if key then
 				row.id = s.omp_id
-				row.actions = { { id = "go:" .. s.since, label = go } }
+				row.actions = { { id = key, label = go } }
 			end
 			table.insert(rows, row)
 			local pane = s.pane
-			if pane and s.omp_id and owners[pane] == s.omp_id and locations[pane] then
-				table.insert(rows, { text = agents.headline(locations[pane]), tone = "muted" })
+			if pane and file and files[pane] == file and locations[pane] then
+				table.insert(rows, { text = agents.preview(locations[pane]), tone = "muted" })
 			end
-			-- A new run can still carry the preceding turn's attention column.
-			local reason = if g.id == "working" then nil else agents.headline(c.attention)
+			-- Tern's last message need not be the question in a blocking overlay.
+			local reason = if g.id == "working" then nil
+				elseif s.kind == "agent" and g.id == "need" then i18n.t("session.waiting_for_you")
+				else agents.preview(c.attention)
 			if reason then
 				table.insert(rows, { text = board.plain(reason), tone = "warn" })
 			end

@@ -25,6 +25,7 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 	return {
 		schema = "omp-session-board/session@2",
 		sessionId = id,
+		sessionFile = opts.file,
 		title = opts.title or id,
 		cwd = "/home/u/work/" .. id,
 		tern = { pane = opts.pane or 11 },
@@ -278,6 +279,7 @@ local function sessions_in(states: { string }): { board.Session }
 	local out = {}
 	for i, state in states do
 		table.insert(out, parse(raw("f" .. i, {
+			file = "/s/t_f" .. i .. ".jsonl",
 			activity = if state == "decide" then "idle" else state,
 			waiting = if state == "decide" then "Pick A or B" else nil,
 			waiting_kind = if state == "decide" then "decide" else nil,
@@ -308,7 +310,7 @@ check("its card still lists the zeros and the idle one", string.find(w.title, "w
 	and string.find(w.title, "widget.line(count=1, group=groups.idle.title)", 1, true) ~= nil, w.title)
 
 do
-	local action = parse(raw("abc", { waiting = "Review the build\nnot the whole column", waiting_kind = "act", pane = 8 }))
+	local action = parse(raw("abc", { waiting = "Review the build\nnot the whole column", waiting_kind = "act", pane = 8, file = "/s/t_abc.jsonl" }))
 	local other = parse(raw("def", { waiting = "Hand over", waiting_kind = "act" }))
 	local seen = prefs(nil, { abc = action.since })
 	local two = board.build({ action, other }, seen, SETTINGS, NOW)
@@ -321,7 +323,7 @@ do
 	table.insert(list, action)
 	table.insert(list, parse(raw("ddd", { waiting = "Hidden", waiting_kind = "act" })))
 	local active = board.build(list, prefs({ ddd = true }), SETTINGS, NOW)
-	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "abc" })
+	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "/s/t_abc.jsonl" }, board.widget_key)
 	local buttons, titles = 0, {} :: { [string]: boolean }
 	local target = ""
 	for _, row in rows do
@@ -332,26 +334,47 @@ do
 		end
 	end
 	check("a busy card reserves a decision and a handoff", buttons == 6 and titles["Pick A or B"] and titles["Review the build"])
-	check("the action names the session and turn, not the row number", target == "go:" .. action.since)
+	local next_turn = table.clone(action)
+	next_turn.turn += 1
+	check("a turn change invalidates an old action even with the same timestamp", target ~= board.widget_key(next_turn, "/s/t_abc.jsonl"))
+	check("a different file cannot reuse an action", target ~= board.widget_key(action, "/copy/t_abc.jsonl"))
 	check("show the sidebar location, not hidden sessions", titles["Release › 2 · QA"] and not titles.Hidden)
 	local reused = false
-	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "def" }) do
+	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "/other/t_abc.jsonl" }, board.widget_key) do
 		if row.text == "Reused" then reused = true end
 	end
 	check("a reassigned pane does not lend its location to the old session", not reused)
 
 	local running = parse(raw("bbb", { activity = "working", waiting = "Previous approval", waiting_kind = "decide" }))
-	local outside = parse(raw("ccc", { activity = "waiting", question = "Choose a build" }))
+	local outside = parse(raw("ccc", { activity = "waiting", question = "Choose a build", file = "/s/t_ccc.jsonl" }))
 	outside.pane = nil
 	local mixed = board.build({ running, outside }, prefs(), SETTINGS, NOW)
 	local stale, actionable, question = false, false, false
-	for _, row in board.widget_card(mixed, nil, {}, {}) do
+	for _, row in board.widget_card(mixed, nil, {}, {}, board.widget_key) do
 		if row.text == "Previous approval" then stale = true end
 		if row.text == "ccc" and row.actions then actionable = true end
 		if row.text == "Choose a build" then question = true end
 	end
 	check("a running turn does not ask about a previous decision", not stale)
 	check("an external session keeps its question without a dead Go button", question and not actionable)
+	outside.pane = 8
+	outside.session_file = nil
+	check("an in-memory session cannot inherit another file", board.widget_file(outside, { [8] = "/s/t_ccc.jsonl" }) == nil)
+	local standalone = board.with_agents({}, {
+		{ pane = 8, state = "waiting_input", since = NOW, alert = false, message = "Previous private reply" },
+	}, { [8] = "ccc" }, NOW, true)
+	local waiting = board.build(standalone, prefs(), SETTINGS, NOW)
+	local previous, hint, go = false, false, false
+	for _, row in board.widget_card(waiting, nil, {}, { [8] = "/s/t_ccc.jsonl" }, board.widget_key) do
+		if row.text == "Previous private reply" then previous = true end
+		if row.text == "session.waiting_for_you" then hint = true end
+		if row.id == "ccc" and row.actions then go = true end
+	end
+	check("a Tern-only agent has a generic prompt, not the last reply", hint and not previous and go)
+	local done = table.clone(running)
+	done.activity = "done"
+	check("a completion in the same second cannot reuse a working action",
+		board.widget_key(done, "/s/t_bbb.jsonl") ~= board.widget_key(running, "/s/t_bbb.jsonl"))
 end
 
 if failures > 0 then

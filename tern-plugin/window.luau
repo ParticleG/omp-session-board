@@ -223,29 +223,121 @@ local function loop(cx: WindowCx?)
 end
 tern.timer(200, loop)
 
--- ---- the widget of an unreachable host ----
+-- ---- the interactive widget ----
 
--- Tern keeps showing a host's last counts while it reconnects. This half's widget of the same id wins over the
--- host half's, so it stands in until the focused host is connected again.
-local offline = false
-local function cover_widget(cx: WindowCx)
-	local host = cx.hosts:current()
-	local now = host.state ~= "connected"
-	if now == offline then
-		return
-	end
-	offline = now
-	tern.chrome.widget("board", if now
-		then {
+-- A window's widget wins over the host's count-only widget of the same id.
+-- Ask only the current host, on the existing status tick. Responses from a
+-- previous host or connection must not restore its card or steal focus.
+local source = -1
+local online = false
+local pending = false
+local generation = 0
+local click = 0
+local card: WidgetView? = nil
+local function show_widget(view: WidgetView?)
+	if not view and not card then return end
+	local changed = (card == nil) ~= (view == nil)
+	card = view
+	if changed then
+		tern.chrome.widget("board", if view then {
 			name = i18n.t("window.board"),
 			description = i18n.t("widget.description"),
 			icon = "columns",
-			render = function(): WidgetView?
-				return { text = i18n.t("widget.offline"), tone = "muted", title = i18n.t("widget.machine", { name = host.name }) }
-			end,
-		}
-		else nil)
+			render = function(): WidgetView? return card end,
+		} else nil)
+	else
+		tern.chrome.refresh()
+	end
 end
+
+local interactive = false
+local function widget(cx: WindowCx, only_changed: boolean)
+	local host = cx.hosts:current()
+	local connected = host.state == "connected"
+	if host.id ~= source or connected ~= online then
+		source, online = host.id, connected
+		generation += 1
+		pending = false
+		show_widget(if online then nil else {
+			text = i18n.t("widget.offline"), tone = "muted", title = i18n.t("widget.machine", { name = host.name }),
+		})
+	elseif only_changed then
+		return
+	end
+	if not interactive or not online or pending then return end
+	local ticket = generation
+	pending = true
+	local ok = pcall(function()
+		cx.hosts:send(source, { op = "widget" }, { timeout_ms = 2500 }):next(function(view, err, fresh)
+			if ticket ~= generation then return end
+			pending = false
+			if not fresh then return end
+			local now = fresh.hosts:current()
+			if now.id ~= source or now.state ~= "connected" then
+				widget(fresh, true)
+			elseif err or type(view) ~= "table" or type(view.card) ~= "table" then
+				show_widget(nil)
+			else
+				view.command = OPEN
+				show_widget(view)
+			end
+		end)
+	end)
+	if not ok then
+		pending = false
+		show_widget(nil)
+	end
+end
+
+local function visit(ev: WidgetActionEvent, cx: WindowCx): boolean
+	if ev.widget ~= "board" then return false end
+	click += 1
+	local request, ticket = click, generation
+	local host = cx.hosts:current()
+	local view = card
+	local function unavailable(c: WindowCx)
+		c:toast("error", i18n.t("widget.unavailable"))
+	end
+	if not view or not view.card or host.id ~= source or host.state ~= "connected" then
+		unavailable(cx)
+		return true
+	end
+	local offered = false
+	for _, row in view.card do
+		if row.id == ev.row and row.actions and row.actions[1].id == ev.act then offered = true end
+	end
+	if not offered then
+		unavailable(cx)
+		return true
+	end
+	local window = cx:window_key()
+	cx.hosts:send(source, { op = "locate", id = ev.row, key = ev.act }, { timeout_ms = 5000 }):next(function(reply, err, fresh)
+		if request ~= click or ticket ~= generation or not fresh or fresh:window_key() ~= window then return end
+		local now = fresh.hosts:current()
+		if now.id ~= source or now.state ~= "connected" then return end
+		if err or type(reply) ~= "table" or type(reply.file) ~= "string" then
+			unavailable(fresh)
+			return
+		end
+		local pane = agents.window_target(fresh.agents:list(), now.panes, ev.row, reply.file, tern.sha256)
+		if not pane or not fresh.session:tab_of(pane) then
+			unavailable(fresh)
+			return
+		end
+		local ok = pcall(function() fresh.layout:focus(pane) end)
+		if not ok or fresh.session:focused() ~= pane then
+			unavailable(fresh)
+		elseif reply.unread then
+			fresh.hosts:send(source, { op = "visited", id = ev.row, key = ev.act, pane = reply.pane }, { timeout_ms = 5000 })
+		end
+	end)
+	return true
+end
+
+interactive = pcall(function() tern.on("widget_action", visit) end)
+tern.on("focus", function(_, cx: WindowCx)
+	if interactive then widget(cx, true) end
+end)
 
 -- ---- status line ----
 
@@ -260,7 +352,7 @@ local function poll(cx: WindowCx?)
 		if not ok then
 			tern.log.error("session-board: publishing the shortcut failed:", err)
 		end
-		cover_widget(cx)
+		widget(cx, false)
 	end
 	local ok, raw = pcall(function()
 		return tern.json.decode(tern.fs.read(tern.plugin.data .. "/rendered.json", 4 * 1024 * 1024))

@@ -79,6 +79,7 @@ local feed_fresh = false
 -- What each agent pane runs, from `tern inspect`: its omp session id, or false.
 local omp_of: board.OmpOf = {}
 local locations: { [number]: string } = {}
+local pane_files: { [number]: string } = {}
 -- The daemon's last `tern inspect` answer: its omp panes, and when each last printed.
 local inventory: { list: { agents.Raw }, quiet: { [number]: number }, at: number }? = nil
 -- The fallback's own record of when each pane's state started.
@@ -168,7 +169,7 @@ local function inspect_panes(rows: { agents.Row }?, now: number)
 		local at = os.time()
 		local list, quiet, ids = agents.from_inspect(tree, at)
 		omp_of = ids
-		locations = agents.locations(tree)
+		locations, pane_files = agents.locations(tree)
 		inventory = { list = list, quiet = quiet, at = at }
 		refresh()
 	end)
@@ -396,7 +397,6 @@ end
 
 -- This machine's name: when the focused pane's host offers no such widget, Tern shows another host's.
 local machine: string? = nil
-local card_actions = false
 
 -- Offers the counts to the widget bar of every window attached to this host. Again to rename it.
 local function offer_widget()
@@ -412,7 +412,6 @@ local function offer_widget()
 			local view = board.summary(model, machine)
 			return {
 				text = view.text, tone = view.tone, title = view.title, command = "plugin." .. tern.plugin.id .. ".open",
-				card = if card_actions then board.widget_card(model, machine, locations, omp_of) else nil,
 			}
 		end,
 	})
@@ -485,7 +484,7 @@ local function mark_seen(s: board.Session)
 	end
 end
 
--- A host process has no implicit pane. For a card click pass the sending window's key explicitly.
+-- A host process has no implicit pane. Scope widget inspections to the sender.
 local function tern_cli(args: { string }, done: (ProcessResult) -> ())
 	local argv = { "tern" }
 	for _, a in args do
@@ -499,56 +498,63 @@ local function tern_cli(args: { string }, done: (ProcessResult) -> ())
 	end
 end
 
--- Older hosts reject the event name. Keep their counts and command without offering dead buttons.
-card_actions = pcall(function()
-	tern.on("widget_action", function(ev: WidgetActionEvent, cx: EffectCx)
-		if ev.widget ~= "board" then return end
-		local since = string.match(ev.act, "^go:(.+)$")
-		local window = ev.window
-		local function current(): board.Session?
-			for _, group in model.groups do
-				if group.id == "archived" or group.id == "exited" then continue end
-				for _, card in group.cards do
-					local s = card.session
-					if s.omp_id == ev.row and s.since == since and not board.exited(s, os.time()) then return s end
-				end
-			end
-			return nil
-		end
-		local function unavailable()
-			cx:toast("error", i18n.t("widget.unavailable"))
-		end
-		if not since or not window or not current() then
-			unavailable()
+-- A window key can be shared by several clients. Only the requesting window
+-- moves focus; the host verifies the file and connection, never runs `focus`.
+local function widget_message(ev: HostMessage): any
+	local data = ev.data
+	local client = (ev :: any).client
+	local window = ev.window
+	local connected = type(client) == "number" and window ~= nil
+	local function action(s: board.Session, file: string): string?
+		if not connected then return nil end
+		return tern.sha256(tostring(client) .. ":" .. board.widget_key(s, file))
+	end
+	if data.op == "widget" then
+		local view = board.summary(model, machine)
+		return {
+			text = view.text, tone = view.tone, title = view.title,
+			card = board.widget_card(model, machine, locations, pane_files, action),
+		}
+	end
+	if not connected or not window or type(data.id) ~= "string" or type(data.key) ~= "string" then return false end
+	local function current(): (board.Session?, string?)
+		local s = find(data.id)
+		if not s or board.exited(s, os.time()) or prefs().archived[s.id] then return nil, nil end
+		local file = board.widget_file(s, pane_files)
+		if not file or action(s, file) ~= data.key then return nil, nil end
+		return s, file
+	end
+	local _, file = current()
+	if not file then return false end
+	tern_cli({ "inspect", "--window", window, "--json" }, function(r)
+		local ok, tree = pcall(tern.json.decode, r.stdout)
+		local pane = if r.status == 0 and ok then agents.target(tree, data.id, file, client, window) else nil
+		local s, live_file = current()
+		if not pane or not s or live_file ~= file then
+			ev:reply(false)
 			return
 		end
-		local function inspect(require_focus: boolean, done: (number, board.Session) -> ())
-			tern_cli({ "inspect", "--window", window, "--json" }, function(r)
-				local ok, tree = pcall(tern.json.decode, r.stdout)
-				local pane = if r.status == 0 and ok then agents.target(tree, ev.row, require_focus) else nil
-				local s = current()
-				if pane and s then done(pane, s) else unavailable() end
-			end)
+		-- A turn may have changed since the last background tick.
+		if s.kind == "board" then
+			local source = board.parse(read_json(SESSIONS .. "/" .. s.id .. ".json", MAX_STATE_BYTES))
+			if not source or source.id ~= s.id or source.session_file ~= file or source.turn ~= s.turn
+				or source.since ~= s.source_since or board.exited(source, os.time()) then
+				ev:reply(false)
+				return
+			end
 		end
-		inspect(false, function(pane)
-			tern_cli({ "focus", tostring(pane), "--window", window, "--json" }, function(result)
-				if result.status ~= 0 then
-					unavailable()
-					return
-				end
-				-- `focus` echoes the requested block, not what the window now shows.
-				inspect(true, function(focused, s)
-					if focused ~= pane then
-						unavailable()
-						return
-					end
-					mark_seen(s)
-					refresh()
-				end)
-			end)
-		end)
+		if data.op == "locate" then
+			ev:reply({ file = tern.sha256(file), pane = pane, unread = s.kind == "board" and s.activity == "done" })
+		elseif data.pane == pane and s.kind == "board" and s.activity == "done" then
+			mark_seen(s)
+			ev:reply(true)
+			refresh()
+		else
+			ev:reply(false)
+		end
 	end)
-end)
+	return nil
+end
 
 local function go(cx: BlockCx, s: board.Session)
 	local pane = s.pane
@@ -1059,7 +1065,11 @@ load_ui_prefs()
 -- messages between the halves; the window then uses its own machine's setting.
 pcall(function()
 	tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
-		return if type(ev.data) == "table" and ev.data.op == "open_how" then ui_prefs.open_how else nil
+		if type(ev.data) ~= "table" then return nil end
+		local op = ev.data.op
+		if op == "open_how" then return ui_prefs.open_how end
+		if op == "widget" or op == "locate" or op == "visited" then return widget_message(ev) end
+		return nil
 	end)
 end)
 
