@@ -18,6 +18,7 @@ local snapshot = require("./snapshot")
 local summary = require("./summary")
 local update = require("./update")
 local view = require("./view")
+local wake = require("./wake")
 
 -- One build for the head, settings and restart marks: the manifest's version, and the commit
 -- this copy was installed from (relative paths resolve in the plugin dir).
@@ -91,7 +92,9 @@ local published_at = 0
 local omp_of: board.OmpOf = {}
 -- The daemon's last `tern inspect` answer: its omp panes, and when each last printed.
 local inventory: { list: { agents.Raw }, quiet: { [number]: number }, locations: agents.Locations,
-	files: { [number]: string }, at: number, evidence: guard.Evidence }? = nil
+	files: { [number]: string }, owners: agents.Owners, tabs: { [number]: number },
+	at: number, evidence: guard.Evidence }? = nil
+local waking: { [string]: navigation.Binding } = {}
 local transitions: agents.Memory = {}
 local cleanup_pending = false
 local board_epoch = 0
@@ -263,20 +266,21 @@ local function inspect_panes(rows: { agents.Row }?, list: { board.Session }, now
 			inventory = nil
 			omp_of = {}
 		else
-			omp_of, changed = guard.align(omp_of, old.files, old.evidence, evidence, tern.sha256)
+			omp_of, changed = guard.align(omp_of, old.files, old.evidence, evidence, tern.sha256, old.owners)
 		end
 	end
-	if not open and rows and not next(rows) and not next(list) then return end
+	if not open and rows and not next(rows) and not next(list) and not (inventory and next(inventory.owners)) then return end
 	local wait = if changed then 1 elseif rows and board.resolved(rows, omp_of) and inventory then INSPECT_EVERY_S else 5
 	if inspecting or (now >= inspected_at and now - inspected_at < wait) then return end
 	inspected_at, inspecting = now, true
 	inspect(function(ids, observed, quiet, tree)
 		inspecting = false
 		if ids and observed and quiet and tree then
-			local live, files = agents.liveInventory(tree, ids)
-			omp_of = live
-			inventory = { list = observed, quiet = quiet, locations = agents.locations(tree),
-				files = files, at = os.time(), evidence = evidence }
+			local files, owners = agents.inventory(tree, ids)
+			local locations, tabs = agents.locations(tree)
+			omp_of = ids
+			inventory = { list = observed, quiet = quiet, locations = locations, tabs = tabs,
+				files = files, owners = owners, at = os.time(), evidence = evidence }
 		else
 			omp_of, inventory = {}, nil
 		end
@@ -472,7 +476,23 @@ local function load()
 		rows = agents.rows(daemon_memory)
 	end
 	partial = incomplete or not feed_fresh or (rows ~= nil and not board.resolved(rows, omp_of))
-	sessions = if rows then board.with_agents(list, rows, omp_of, now, feed_fresh, if inv then inv.locations else nil, WINDOWS) else list
+	if inv then
+		for pane, owner in inv.owners do
+			local id = omp_of[pane]
+			local pending = if type(id) == "string" then waking[id] else nil
+			owner.waking = pending ~= nil and pending.pane == pane and pending.file == owner.file
+		end
+	else
+		-- Do not turn a failed or still-pending inspection into evidence of exit.
+		for i, s in list do
+			if s.session_file and board.exited(s, now) then
+				list[i] = board.unavailable(s, "unknown")
+				partial = true
+			end
+		end
+	end
+	sessions = if rows then board.with_agents(list, rows, omp_of, now, feed_fresh,
+		if inv then inv.locations else nil, WINDOWS, if inv then inv.owners else nil) else list
 	local dropped = false
 	if not writing then
 		cfg, dropped = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
@@ -520,6 +540,7 @@ local function export()
 				title = s.title,
 				tracking = s.tracking,
 				activity = s.activity,
+				lifecycle = s.lifecycle,
 				attention = if c.group == "follow" then tern.json.null else c.attention or tern.json.null,
 				ask = c.ask or tern.json.null,
 				turn = s.turn,
@@ -687,13 +708,24 @@ end
 local function destination(s: board.Session): string?
 	local inv = inventory
 	if not inv or not s.location or not s.pane or omp_of[s.pane] ~= s.id then return nil end
+	local owner = inv.owners[s.pane]
+	if not owner or owner.sleeping ~= (s.lifecycle == "sleeping") or (s.lifecycle and not owner.sleeping) then return nil end
 	local file = navigation.file(s, inv.files)
-	if file and s.kind == "agent" and feed_fresh and s.file_digest ~= tern.sha256(file) then return nil end
+	if file and s.kind == "agent" and feed_fresh and s.file_digest ~= tern.sha256(file)
+		and not (owner.sleeping and not s.file_digest) then return nil end
 	return file
 end
 
+local function wake_key(s: board.Session, client: number?): string?
+	if s.lifecycle ~= "sleeping" or not s.pane then return nil end
+	local file = destination(s)
+	local tab = if inventory then inventory.tabs[s.pane] else nil
+	if not file or not tab then return nil end
+	return tern.sha256(table.concat({ "wake", tostring(client), s.id, file, tostring(s.pane), tostring(tab) }, "\0"))
+end
+
 -- Only copy actionable rows, never mutate the projection shared by clients.
-local function for_client(data: any, client: number): any
+local function for_client(data: any, client: number, canWake: boolean): any
 	local result = table.clone(data)
 	result.rows = table.clone(data.rows)
 	for i, row in data.rows do
@@ -702,7 +734,11 @@ local function for_client(data: any, client: number): any
 			local file = if s then destination(s) else nil
 			if s and file then
 				local bound = table.clone(row)
-				bound.key = tern.sha256(navigation.key(s, file, client, false))
+				if row.wake then
+					bound.key = if canWake then wake_key(s, client) else nil
+				elseif not s.lifecycle then
+					bound.key = tern.sha256(navigation.key(s, file, client, false))
+				end
 				result.rows[i] = bound
 			end
 		end
@@ -714,7 +750,7 @@ local function verify(id: string, key: string, client: number, window: string, r
 	done: (board.Session?, string?, number?, boolean, number?) -> ())
 	local function current(): (board.Session?, string?)
 		local s = find(id)
-		if not s or board.exited(s, os.time()) or (not cli and prefs().archived[id]) then return nil, nil end
+		if not s or s.lifecycle or board.exited(s, os.time()) or (not cli and prefs().archived[id]) then return nil, nil end
 		local file = destination(s)
 		if not file or tern.sha256(navigation.key(s, file, client, receipt)) ~= key then return nil, nil end
 		return s, file
@@ -752,9 +788,42 @@ end
 -- Across all boards, only the latest Go from each connection may take focus.
 local pending_go: { [number]: string } = {}
 
+local function awaken(s: board.Session, key: string, client: number, window: string, cli: boolean,
+	current: () -> boolean, done: (navigation.Binding?, boolean) -> ())
+	local file = destination(s)
+	local pane = s.pane
+	local tab = if inventory and pane then inventory.tabs[pane] else nil
+	if not file or not pane or not tab or waking[s.id] or (not cli and prefs().archived[s.id])
+		or wake_key(s, if cli then nil else client) ~= key then
+		done(nil, false)
+		return
+	end
+	local binding: navigation.Binding = { id = s.id, file = file, pane = pane, tab = tab,
+		client = client, window = window, cli = cli }
+	waking[s.id] = binding
+	refresh()
+	wake.start(binding, {
+		now = tern.now,
+		delay = function(ms, nextCheck) tern.timer(ms, nextCheck) end,
+		current = current,
+		run = function(args, reply)
+			tern_cli(args, function(r)
+				local ok, answer = pcall(tern.json.decode, r.stdout)
+				reply(if r.status == 0 and ok then answer else nil)
+			end, window, 4000)
+		end,
+	}, function(ok, shared)
+		waking[s.id] = nil
+		inspected_at = 0
+		cache[s.id] = nil
+		done(if ok then binding else nil, shared)
+		refresh()
+	end)
+end
+
 -- The block has no layout API. CLI focus broadcasts to all clients with
 -- this key, so use it only for an unshared window and never as a read receipt.
-local function go(s: board.Session, client: number?, window: string, done: (boolean, string?) -> ())
+local function go(s: board.Session, client: number?, window: string, wakeKey: string?, current: () -> boolean, done: (boolean, string?) -> ())
 	if not client then done(false, i18n.t("toast.target_changed")); return end
 	local file = destination(s)
 	if not file then
@@ -764,12 +833,14 @@ local function go(s: board.Session, client: number?, window: string, done: (bool
 	end
 	local request = token()
 	pending_go[client] = request
-	local key = tern.sha256(navigation.key(s, file, client, false))
-	verify(s.id, key, client, window, false, true, function(_, _, pane, shared)
-		if pending_go[client] ~= request then return end
+	local function active(): boolean
+		return pending_go[client] == request and current()
+	end
+	local function focus(pane: number?, shared: boolean)
+		if not active() then return end
 		if not pane then
 			pending_go[client] = nil
-			done(false, i18n.t(if shared then "widget.shared_window" else "toast.target_changed"))
+			done(false, i18n.t(if shared then "widget.shared_window" elseif wakeKey then "widget.wake_failed" else "toast.target_changed"))
 			return
 		end
 		tern_cli({ "focus", tostring(pane), "--json" }, function(result)
@@ -778,7 +849,15 @@ local function go(s: board.Session, client: number?, window: string, done: (bool
 			local decoded, answer = pcall(tern.json.decode, result.stdout)
 			done(result.status == 0 and decoded and type(answer) == "table" and answer.block == pane)
 		end, window, 4000)
-	end)
+	end
+	if wakeKey then
+		awaken(s, wakeKey, client, window, true, active, function(binding, shared)
+			focus(if binding then binding.pane else nil, shared)
+		end)
+	else
+		local key = tern.sha256(navigation.key(s, file, client, false))
+		verify(s.id, key, client, window, false, true, function(_, _, pane, shared) focus(pane, shared) end)
+	end
 end
 
 -- Opens a tab in the board's own Tern session running the session's resume command.
@@ -867,7 +946,8 @@ local function run_confirm(c: view.Confirm, cx: BlockCx)
 	if c.act == "stop" then
 		local s = snapshot.read(SESSIONS, c.value, true, read_json)
 		local now = os.time()
-		if not s or board.exited(s, now) or guard.generation(s, now) ~= expected[s.id] then
+		local shown = find(c.value)
+		if not shown or shown.lifecycle or not s or board.exited(s, now) or guard.generation(s, now) ~= expected[s.id] then
 			changed()
 			return
 		end
@@ -899,6 +979,9 @@ local function run_confirm(c: view.Confirm, cx: BlockCx)
 			if s then table.insert(list, s) end
 		end
 		local actual = guard.exited(list, now)
+		if all then
+			for id in running do actual[id] = nil end
+		end
 		if not guard.same(expected, actual) then
 			changed()
 			return
@@ -946,7 +1029,7 @@ local function run_confirm(c: view.Confirm, cx: BlockCx)
 		end
 		publish((next(expected)))
 	end
-	if next(expected) then inspect(apply) else apply({}) end
+	inspect(apply)
 end
 
 -- How the board and its settings open (settings.Ui), kept in tern.kv for both halves.
@@ -1098,7 +1181,7 @@ local function apply_setting(cx: BlockCx, state: BlockState, row: string, value:
 	end
 end
 
-local function board_action(state: BlockState, act: string, value: string?, cx: BlockCx, window: string, client: number?)
+local function board_action(state: BlockState, act: string, value: string?, cx: BlockCx, window: string, client: number?, anchor: string?)
 	if act == "settings" then
 		state.mode = "settings"
 		if value == "tracking" then state.set.page = "tracking" end
@@ -1125,8 +1208,19 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 	if not s then
 		return
 	end
-	if act == "go" then
-		go(s, client, window, function(ok, detail)
+	local passive = act == "hide" or act == "show" or (act == "wake" and s.lifecycle == "sleeping")
+	if s.lifecycle and not passive then
+		toast(cx, "warning", i18n.t("toast.target_changed"))
+		return
+	end
+	if act == "go" or act == "wake" then
+		if act == "wake" and (not anchor or s.lifecycle ~= "sleeping") then
+			toast(cx, "warning", i18n.t("toast.target_changed"))
+			return
+		end
+		go(s, client, window, if act == "wake" then anchor else nil, function()
+			return blocks[cx.pane] ~= nil and blocks[cx.pane].state == state and state.mode == "board"
+		end, function(ok, detail)
 			if not ok then
 				toast(cx, "error", i18n.t("toast.go_failed", { title = s.title }), detail)
 			end
@@ -1206,7 +1300,12 @@ local function set_task(value: string, action: string): boolean
 	if not s or s.since ~= since then return false end
 	local fresh = snapshot.read(SESSIONS, s.id, true, read_json)
 	local now = os.time()
-	if not fresh or guard.generation(fresh, now) ~= guard.generation(s, now) then return false end
+	if not fresh then return false end
+	if s.lifecycle then
+		if not s.tracking or fresh.session_file ~= s.session_file then return false end
+		fresh = board.unavailable(fresh, s.lifecycle)
+	end
+	if guard.generation(fresh, now) ~= guard.generation(s, now) then return false end
 	if not s.tracking then
 		if fresh.since ~= since or not s.tasks[1] or not s.tasks[1].nativeKind then return false end
 		fresh = followups.project(native, fresh, now)
@@ -1302,7 +1401,7 @@ local function on_event(state: BlockState, ev: UiEvent, cx: BlockCx)
 					refresh()
 				end
 			else
-				board_action(state, act, s.id, cx, window, ev.client)
+				board_action(state, act, s.id, cx, window, ev.client, anchor)
 			end
 		end
 	end
@@ -1359,6 +1458,7 @@ local function head_info(): view.HeadInfo
 		offer = release.offer(update.info()),
 		home = HOME,
 		destination = destination,
+		wakeKey = function(s) return wake_key(s, nil) end,
 		now = now,
 	}
 end
@@ -1413,7 +1513,7 @@ tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 		return {
 			version = navigation.VERSION, route = route, how = ui_prefs.open_how, editing = editing,
 			data = if current_summary and type(client) == "number" and ev.window ~= nil
-				then for_client(current_summary, client) else current_summary,
+				then for_client(current_summary, client, data.wake == true) else current_summary,
 			reminders = if current_summary and data.reminders == true and alerts.known then reminders.take(alerts, os.time(), token()) else nil,
 		}
 	end
@@ -1421,9 +1521,28 @@ tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 	if data.op == "agents" and type(data.agents) == "table" then
 		agents.receive(feeds, key, data.agents, os.time())
 		return { ok = true }
+	elseif data.op == "wake" and type(client) == "number" and ev.window ~= nil
+		and type(data.id) == "string" and type(data.key) == "string" then
+		local s = find(data.id)
+		if not s or s.lifecycle ~= "sleeping" then return false end
+		local request = token()
+		pending_go[client] = request
+		awaken(s, data.key, client, ev.window, false, function()
+			return pending_go[client] == request and not prefs().archived[data.id]
+		end, function(binding, shared)
+			if pending_go[client] == request then pending_go[client] = nil end
+			if binding then
+				ev:reply({ route = route, file = tern.sha256(binding.file), pane = binding.pane,
+					tab = binding.tab, shared = shared, unread = false })
+			else
+				ev:reply(if shared then { blocked = true } else false)
+			end
+		end)
+		return nil
 	elseif (data.op == "locate" or data.op == "visited") and type(client) == "number"
 		and ev.window ~= nil and type(data.id) == "string" and type(data.key) == "string" then
 		local receipt = data.op == "visited"
+		if not receipt then pending_go[client] = nil end
 		verify(data.id, data.key, client, ev.window, receipt, false, function(s, file, pane, shared, tab)
 			if not s or not file or not pane then
 				ev:reply(if shared then { blocked = true } else false)

@@ -47,7 +47,7 @@ Every omp main session publishes a file while it runs, tracked or not:
 | `backend` | `{kind, pid, version, commit}` of the process that writes the file; `version` is the extension's (absent from backends before 0.4.0) and `commit` the commit its Tern plugin was installed from, when known (Tern's install from git, or the board's updater), so a frontend can tell which sessions still run an older build. |
 | `tern.pane` | Tern pane id the backend runs in (`TERN_PANE`), or `null` outside Tern. |
 | `live`, `endedAt` | `live` is `false` once the backend exited cleanly. |
-| `heartbeatAt` | Refreshed at least every 30 s while the backend runs. A live file whose heartbeat is older than 120 s belongs to a process that died without exiting. |
+| `heartbeatAt` | Refreshed at least every 30 s while the backend runs. After 120 s without a heartbeat the backend is stale, not necessarily an exited session. |
 | `activity` | `{state, since, message, question}` from omp's events: `working` includes continuations and pending background work; `waiting` lasts until the last question, tool approval or plan review closes; `done` is a successfully settled run, not a completed task; `failed` is a terminal assistant error, not a Writer failure; `idle` includes an interrupted run. `question` describes a wait; `message` is the first line of a reply. |
 | `resume` | `{argv, cwd}`: the command that reopens the session. |
 | `tracking` | Whether the session is analysed. Untracked files carry no columns, messages or task results and have a disabled Writer. |
@@ -60,7 +60,9 @@ written, an in-memory one has none) also loses its writer file. A frontend delet
 tracked exited session (`endedAt`, or the last `heartbeatAt` of a crashed process) once its `sessionFile` is gone,
 or it exited more than `exitedRetentionDays` ago. It deletes only after watching the file qualify for two minutes
 without a pause (after a sleep every heartbeat is old until the backends write again), and never a session Tern
-shows running in a pane.
+still owns in a pane, including during hibernation. Tern's `hibernated` covers both sleeping and
+waking. The host projects this separately from the backend state; a PTY child PID may identify a
+shell, and a remote pane may have no reported PID. Neither is a session or messaging identity.
 
 A tracked session adds:
 

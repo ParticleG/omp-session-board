@@ -7,6 +7,7 @@ local toolbar = {}
 type Source = summary.Source
 local TIMEOUT = { timeout_ms = 2000 }
 local VISIT = { timeout_ms = 5000 }
+local WAKE = { timeout_ms = 45000 }
 local VERSION = navigation.VERSION
 
 local function before(a: Source, b: Source): boolean
@@ -53,7 +54,8 @@ local function valid(data: any): boolean
 	for i, row in data.rows do
 		if type(i) ~= "number" or type(row) ~= "table" or type(row.title) ~= "string" or type(row.group) ~= "string"
 			or type(row.reason) ~= "string" or type(row.status) ~= "string" or type(row.age) ~= "string"
-			or (row.key ~= nil and (type(row.id) ~= "string" or type(row.key) ~= "string")) then return false end
+			or (row.wake ~= nil and type(row.wake) ~= "boolean")
+			or (row.key ~= nil and (row.go ~= true or type(row.id) ~= "string" or type(row.key) ~= "string")) then return false end
 	end
 	return true
 end
@@ -104,6 +106,7 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 	local selection, serial, click, page = 0, 0, 0, 1
 	local opening: { source: Source, route: string? }? = nil
 	local jumping: Source? = nil
+	local waking: WidgetActionEvent? = nil
 	local candidates: navigation.Fileless? = nil
 
 	local function invalidate(ev: { pane: number })
@@ -119,7 +122,7 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 
 	local function cancel()
 		click += 1
-		candidates = nil
+		candidates, waking = nil, nil
 		opening = nil
 		if jumping then
 			jumping.jumping = nil
@@ -174,7 +177,7 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 		if s.pending or s.connection ~= "connected" or api.now() < s.retryAt then return end
 		s.pending = true
 		local selected = if s == active then selection else nil
-		cx.hosts:send(s.id, { op = "summary", version = VERSION, reminders = selected ~= nil }, TIMEOUT):next(function(reply, err, fresh)
+		cx.hosts:send(s.id, { op = "summary", version = VERSION, reminders = selected ~= nil, wake = true }, TIMEOUT):next(function(reply, err, fresh)
 			s.pending = false
 			if not fresh then return end
 			local _, hosts = sync(fresh)
@@ -188,7 +191,7 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 			local replaced = s.route ~= nil and s.route ~= route
 			if replaced or (s.data and not data) then
 				s.epoch = epoch()
-				if jumping == s then cancel() end
+				if jumping == s and (replaced or not waking) then cancel() end
 			end
 			s.route = route
 			s.retryAt = if status == "mismatch" then api.now() + 60000 else 0
@@ -235,33 +238,39 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 
 	local function go(cx: WindowCx, s: Source, hostAtClick: ManagedHost, row: any)
 		local requestId, window, route = click, cx:window_key(), s.route
-		candidates = navigation.fileless(cx, hostAtClick, row.id)
+		local wake = row.wake == true
+		candidates = if wake then nil else navigation.fileless(cx, hostAtClick, row.id)
 		jumping, s.jumping = s, row.id
 		repaint()
-		cx.hosts:send(s.id, { op = "locate", version = VERSION, route = route, id = row.id, key = row.key }, VISIT):next(function(reply, err, fresh)
+		local message = { op = if wake then "wake" else "locate", version = VERSION, route = route, id = row.id, key = row.key }
+		cx.hosts:send(s.id, message, if wake then WAKE else VISIT):next(function(reply, err, fresh)
 			if requestId ~= click then return end
 			local fileless = candidates
-			candidates = nil
+			candidates, waking = nil, nil
 			jumping, s.jumping = nil, nil
 			repaint()
 			if not fresh or fresh:window_key() ~= window then return end
 			local _, hosts = sync(fresh)
-			if requestId ~= click or byId[s.id] ~= s or route ~= s.route or not findRow(s, row.id, row.key) then return end
+			-- Waking retires the sleeping key. The route still binds the Host,
+			-- client and window, and the Host proves the original target on reply.
+			if requestId ~= click or byId[s.id] ~= s or route ~= s.route then return end
+			if not wake and not findRow(s, row.id, row.key) then return end
 			local host = hosts[s.id]
 			local pane: number?, tab: number? = nil, nil
 			if not err and type(reply) == "table" and reply.route == route and type(reply.file) == "string"
 				and type(reply.shared) == "boolean" and type(reply.pane) == "number" then
 				pane, tab = navigation.window_target(fresh, host, row.id, reply, api.sha256, fileless)
 			end
-			if not pane or not tab then
-				fresh:toast("error", i18n.t(if type(reply) == "table" and reply.blocked then "widget.shared_split" else "widget.jump_failed"))
+			local failure = if wake then "widget.wake_failed" else "widget.jump_failed"
+			if not pane or not tab or (wake and (type(reply.tab) ~= "number" or not navigation.samePlace(tab, host, reply.tab))) then
+				fresh:toast("error", i18n.t(if type(reply) == "table" and reply.blocked then "widget.shared_split" else failure))
 			elseif reply.shared and not navigation.single(fresh.session:layout(tab), pane) then
 				fresh:toast("error", i18n.t("widget.shared_split"))
 			elseif not pcall(function() fresh.layout:focus(pane) end) or fresh.session:focused() ~= pane or fresh.hosts:current().id ~= s.id then
-				fresh:toast("error", i18n.t("widget.jump_failed"))
+				fresh:toast("error", i18n.t(failure))
 			else
 				fresh:toast("info", i18n.t("widget.located"), row.location or row.title)
-				if reply.unread then
+				if not wake and reply.unread then
 					fresh.hosts:send(s.id, { op = "visited", version = VERSION, route = route, id = row.id, key = row.key, pane = reply.pane }, VISIT)
 				end
 			end
@@ -272,6 +281,7 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 	local function action(ev: WidgetActionEvent, cx: WindowCx): boolean
 		if ev.widget ~= "board" then return false end
 		local _, hosts = sync(cx)
+		if waking and waking.row == ev.row and waking.act == ev.act then return true end
 		cancel()
 		if ev.act == "next" and ev.row == "page:" .. page and #sources > summary.PAGE then
 			page = page % math.ceil(#sources / summary.PAGE) + 1
@@ -288,7 +298,11 @@ function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 				return true
 			elseif prefix == s.epoch and id then
 				local row = findRow(s, id, ev.act)
-				if row then go(cx, s, hosts[s.id], row); return true end
+				if row then
+					if row.wake then waking = ev end
+					go(cx, s, hosts[s.id], row)
+					return true
+				end
 			end
 		end
 		cx:toast("error", i18n.t("widget.jump_failed"))

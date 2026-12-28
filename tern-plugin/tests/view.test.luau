@@ -159,6 +159,28 @@ do
 	assert(not row.supportsTasks and not row.jump and not row.keywords)
 	assert(row.tasks[1].nativeKind == "choice" and row.tasks[1].historical)
 	assert(row.updated == now - 600 and row.age == i18n.ago(now - 600, now) and row.tasks[1].age == row.age)
+	local linked = table.clone(info)
+	linked.destination = function(_s: board.Session): string? return "verified" end
+	s.lifecycle = "sleeping"
+	local function linkedRow(): any
+		return view.main(board.build({ s }, localPrefs, settings, now), linked, lease, settings).rows[1]
+	end
+	assert(not linkedRow().jump, "wake requires a binding key as well as a destination")
+	linked.wakeKey = function(_s: board.Session): string? return "bound" end
+	local sleeping = linkedRow()
+	assert(sleeping.wakeKey == "bound")
+	assert(sleeping.lifecycle == "sleeping" and sleeping.jump and not sleeping.exited)
+	assert(sleeping.tasks[1].status == "follow" and sleeping.tasks[1].revision == "answer42")
+	assert(not page().rows[1].jump, "sleep alone is not a verified destination")
+	s.lifecycle = "waking"
+	local waking = linkedRow()
+	assert(waking.lifecycle == "waking" and not waking.jump and not waking.wakeKey)
+	s.lifecycle = "unknown"
+	local unknown = linkedRow()
+	assert(unknown.lifecycle == "unknown" and not unknown.jump and unknown.tasks[1].status == "follow")
+	s.lifecycle = nil
+	local normal = linkedRow()
+	assert(normal.jump and not normal.wakeKey, "ordinary Go never carries a wake key")
 	lease.initial = true
 	local first = page()
 	checkPublic(first)

@@ -43,9 +43,8 @@ assert(not target())
 tree.panes[2].hibernated = true
 do
 	local _, _, retained = agents.from_inspect(tree, now)
-	local live, files = agents.liveInventory(tree, retained)
-	local active = board.with_agents({ s }, {}, live, now, true)[1]
-	assert(retained[8] == id and not live[8] and nav.file(active, files) == file)
+	local files, owners = agents.inventory(tree, retained)
+	assert(retained[8] == id and owners[8].sleeping and not owners[3].sleeping and files[8] == file)
 	assert(target() == 3 and not nav.target(tree, id, file, 5, "", true), "shared CLI focus is still forbidden")
 	tree.clients[2].window = "2"
 	assert(nav.target(tree, id, file, 5, "", true) == 3, "a sleeping sibling does not compete for Go")
@@ -183,12 +182,17 @@ local inactive: { { pane: number, omp_session_file: string, exited: number?, hib
 for _, other in inactive do
 	local staleTree = { panes = { { pane = 3 }, other } }
 	local _, _, retained = agents.from_inspect(staleTree, now)
-	local liveIds, liveFiles = agents.liveInventory(staleTree, retained)
-	local seen = guard.align(liveIds, liveFiles, prior, prior, digest)
-	if other.hibernated then assert(retained[4] == id and not liveIds[4]) end
-	local merged = board.with_agents({ s }, rows, seen, now, true)
-	assert(#merged == 1 and not merged[1].pane and not board.can_prune(rows, seen),
+	local paths, owners = agents.inventory(staleTree, retained)
+	local seen = guard.align(retained, paths, prior, prior, digest, owners)
+	if other.hibernated then assert(seen[4] == id and owners[4].sleeping) end
+	local merged = board.with_agents({ s }, rows, seen, now, true, nil, nil, owners)
+	assert(#merged == 1 and merged[1].id == id and not board.can_prune(rows, seen),
 		"an exited or sleeping owner cannot expose a resumed session under pane:3")
+	if other.hibernated then
+		assert(merged[1].pane == 4 and merged[1].lifecycle == "sleeping")
+	else
+		assert(not merged[1].pane)
+	end
 end
 local inMemory = guard.evidence({ memory }, rows, now)
 local stable, retry = guard.align(shell, {}, inMemory, inMemory, digest)

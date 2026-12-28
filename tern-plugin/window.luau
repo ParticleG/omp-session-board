@@ -126,7 +126,7 @@ local function sample(cx: WindowCx)
 		if membership[a.pane] and (a.host == nil or a.host == here.id) and a.alive ~= false and a.state ~= "exited" then
 			local pane = cx.session:pane(a.pane)
 			table.insert(list, {
-				pane = a.pane, state = a.state,
+				pane = a.pane, state = a.state, busy = a.busy,
 				file_digest = if a.omp_session_file and a.omp_session_file ~= "" then tern.sha256(a.omp_session_file) else nil,
 				alert = a.alert == true or (pane ~= nil and pane.alert == true), cwd = a.cwd, title = a.title or (if pane then pane.title else nil),
 				last_message = if type(a.last_message) == "string" then a.last_message else nil,

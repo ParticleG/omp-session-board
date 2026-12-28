@@ -26,6 +26,7 @@ export type HeadInfo = {
 	offer: release.Offer?,
 	home: string?,
 	destination: ((board.Session) -> string?)?,
+	wakeKey: ((board.Session) -> string?)?,
 	now: number,
 }
 
@@ -86,11 +87,15 @@ local function index(c: board.Card, info: HeadInfo): any
 	elseif summary == "" then
 		summary = if s.omp_id then i18n.t("card.not_tracked") else i18n.t("card.not_omp")
 	end
+	local jump = not c.exited and (s.lifecycle == nil or s.lifecycle == "sleeping")
+		and info.destination ~= nil and info.destination(s) ~= nil
+	local wakeKey = if jump and s.lifecycle == "sleeping" and info.wakeKey then info.wakeKey(s) else nil
 	return {
 		id = s.id,
 		since = s.since,
 		group = c.group,
 		run = c.run,
+		lifecycle = s.lifecycle,
 		analysis = c.analysis,
 		semantic = s.semantic,
 		semanticPending = s.semantic_pending,
@@ -107,9 +112,10 @@ local function index(c: board.Card, info: HeadInfo): any
 		nativeLease = if s.tasks[1] and s.tasks[1].nativeKind then s.tasks[1].revision else nil,
 		supportsTasks = s.tracking_mode ~= nil,
 		omp = s.omp_id ~= nil,
-		jump = not c.exited and info.destination ~= nil and info.destination(s) ~= nil,
+		jump = jump and (s.lifecycle == nil or wakeKey ~= nil),
+		wakeKey = wakeKey,
 		exited = c.exited,
-		restart = if info.bundled and board.outdated(s, info.now) then i18n.t("card.restart_tooltip", {
+		restart = if not s.lifecycle and info.bundled and board.outdated(s, info.now) then i18n.t("card.restart_tooltip", {
 			extension = board.build_label(s.backend_version, s.backend_commit),
 			board = board.build_label(board.VERSION, board.COMMIT),
 		}) else nil,
@@ -120,7 +126,7 @@ local function writer(s: board.Session, now: number): string
 	local preset = if s.preset_id then config.preset_name(s.preset_id, s.preset) else s.preset or i18n.t("card.preset")
 	local state = i18n.t("card.writer_state", { state = s.writer_state })
 	local retry = s.writer_retry_at
-	if s.writer_state == "failed" and retry and not board.exited(s, now) then
+	if s.writer_state == "failed" and retry and not s.lifecycle and not board.exited(s, now) then
 		local wait = retry - now
 		state ..= " · " .. (if wait > 0 then i18n.t("card.retry_in", { age = i18n.age(wait, now) }) else i18n.t("card.retrying"))
 	end
@@ -232,6 +238,8 @@ local function labels(): { [string]: string }
 		unfold = i18n.t("browser.unfold"),
 		results = i18n.t("browser.results"),
 		keys = i18n.t("browser.keys"),
+		wakeKeys = i18n.t("browser.wake_keys"),
+		readKeys = i18n.t("browser.read_keys"),
 		back = i18n.t("browser.back"),
 		select = i18n.t("browser.select"),
 		loading = i18n.t("browser.loading"),
@@ -244,6 +252,10 @@ local function labels(): { [string]: string }
 		untracked = i18n.t("card.not_tracked"),
 		other = i18n.t("card.not_omp"),
 		go = i18n.t("browser.go"),
+		wake = i18n.t("browser.wake"),
+		sleeping = i18n.t("browser.sleeping"),
+		waking = i18n.t("browser.waking"),
+		unknown = i18n.t("browser.unknown_lifecycle"),
 		resume = i18n.t("browser.resume"),
 		track = i18n.t("card.track"),
 		stop = i18n.t("confirm.stop"),

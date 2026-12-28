@@ -5,9 +5,10 @@ local board = require("./board")
 local i18n = require("./i18n")
 
 local summary = {}
-local ORDER = { "failed", "need", "decide", "act", "review", "continue", "follow", "working", "done" }
+local ORDER = { "failed", "need", "decide", "act", "review", "continue", "follow", "working", "done", "sessions" }
 local SECTION = { need = "action", decide = "action", act = "action", review = "action" }
-local TONES = { failed = "error", need = "warn", decide = "warn", act = "warn", review = "warn", ["continue"] = "muted", follow = "warn", working = "accent", done = "ok" }
+local TONES = { failed = "error", need = "warn", decide = "warn", act = "warn", review = "warn", ["continue"] = "muted", follow = "warn", working = "accent", done = "ok", sessions = "muted" }
+local LIFECYCLE = { sleeping = "browser.sleeping", waking = "browser.waking", unknown = "browser.unknown_lifecycle" }
 local PREVIEWS = 6
 
 local function clip(text: string, limit: number): string
@@ -42,6 +43,7 @@ local function preview(card: board.Card): (string?, string?)
 	if unfinished then return "continue", unfinished end
 	if card.group == "follow" then return "follow", card.attention end
 	if card.run == "done" then return "done", nil end
+	if s.lifecycle then return "sessions", nil end
 	return nil, nil
 end
 
@@ -76,6 +78,8 @@ function summary.build(model: board.Model, now: number, source: string, partial:
 	end
 	for _, kind in ORDER do
 		if counts[kind] == 0 then continue end
+		-- Only use spare preview slots for sessions without a task or a reply.
+		if kind == "sessions" and #rows == PREVIEWS then break end
 		if reserved > 0 then reserved -= 1 end
 		local id = SECTION[kind] or kind
 		local section = sections[#sections]
@@ -88,18 +92,25 @@ function summary.build(model: board.Model, now: number, source: string, partial:
 			if #rows >= PREVIEWS - reserved then break end
 			local s: board.Session = item.card.session
 			local when = s.since_s or s.heartbeat
-			local canGo = s.omp_id ~= nil and s.location ~= nil and s.since ~= "" and #s.since <= 48 and #s.id <= 61
-			local status = if kind == "review" or kind == "continue" then i18n.t("widget." .. kind) else i18n.t("groups." .. kind .. ".title")
+			local sleeping = s.lifecycle == "sleeping" and s.pane ~= nil
+			local canGo = (s.lifecycle == nil or sleeping) and s.omp_id ~= nil and s.location ~= nil
+				and s.since ~= "" and #s.since <= 48 and #s.id <= 61
+			local status = if kind == "sessions" then ""
+				elseif kind == "review" or kind == "continue" then i18n.t("widget." .. kind) else i18n.t("groups." .. kind .. ".title")
 			local task = if kind == "follow" or (s.semantic and (kind == "act" or kind == "continue")) then item.card.tasks[1] else nil
 			if task then
 				when = board.epoch(task.updatedAt) or when
 				if kind == "follow" then status = task.title
 				elseif kind == "act" then status = i18n.t("task_ui.mine") end
 			end
+			if s.lifecycle then
+				local state = i18n.t(LIFECYCLE[s.lifecycle])
+				status = if kind == "sessions" then state else clip(state .. " · " .. status, 200)
+			end
 			local stale = item.card.analysis == "stale" or item.card.analysis == "failed"
 			table.insert(rows, {
 				id = if canGo then s.id else nil, since = if canGo then s.since else nil,
-				group = kind, go = canGo, status = status,
+				group = kind, go = canGo, wake = if canGo and sleeping then true else nil, status = status,
 				historical = if task then task.historical else nil,
 				semantic = if task then s.semantic else nil,
 				resume = if task then task.nativeKind == "resume" else nil,
@@ -140,6 +151,7 @@ local function tone(data: any): string
 end
 
 local function groupTitle(id: string): string
+	if id == "sessions" then return i18n.t("task_ui.sessions") end
 	return if id == "action" or id == "continue" or id == "follow" then i18n.t("widget." .. id)
 		else i18n.t("groups." .. id .. ".title")
 end
@@ -155,7 +167,8 @@ local function appendEntry(card: { WidgetCardRow }, row: any, index: number, epo
 		entry.id = epoch .. ":" .. row.id
 		entry.actions = { {
 			id = row.key, selected = pending,
-			label = if pending then i18n.t("widget.locating") else i18n.t("widget.go"),
+			label = if row.wake then i18n.t(if pending then "browser.waking" else "browser.wake")
+				else i18n.t(if pending then "widget.locating" else "widget.go"),
 		} }
 	end
 	table.insert(card, entry)

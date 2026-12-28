@@ -27,6 +27,7 @@ export type Raw = {
 	title: string?,
 	last_message: string?,
 	delivery_error: string?,
+	busy: boolean?,
 	file_digest: string?,
 }
 
@@ -77,11 +78,17 @@ function agents.observe(memory: Memory, list: { Raw }, now: number, started: { [
 		local key = tostring(a.pane)
 		present[key] = true
 		local m = memory[key]
+		-- Tern includes unacknowledged prompts in "working" and delivery
+		-- errors in "waiting_input". Neither is a turn signal.
+		local state = a.state
+		if (state == "working" and a.busy == false) or (state == "waiting_input" and str(a.delivery_error)) then
+			state = "idle"
+		end
 		-- A short turn may fit between two idle samples. A rising unread mark
 		-- starts a new reply; clearing it must keep that reply's original age.
-		if m == nil or m.state ~= a.state or m.file_digest ~= a.file_digest or (a.state == "idle" and a.alert and not m.alert) then
+		if m == nil or m.state ~= state or m.file_digest ~= a.file_digest or (state == "idle" and a.alert and not m.alert) then
 			local at = if started then started[a.pane] else nil
-			m = { pane = a.pane, state = a.state, alert = a.alert, since = at or now }
+			m = { pane = a.pane, state = state, alert = a.alert, since = at or now }
 			memory[key] = m
 		end
 		m.alert = a.alert
@@ -263,28 +270,29 @@ function agents.from_inspect(tree: any, now: number): ({ Raw }, { [number]: numb
 	return list, quiet_since, omp_of, valid
 end
 
--- Sleeping panes count for retention, but cannot prove a live location.
-type Ids = { [number]: string | false }
-function agents.liveInventory(tree: any, ids: Ids): (Ids, { [number]: string })
-	local live = ids
+-- A sleeping pane still owns its session. Neither a PTY child PID (often
+-- the shell) nor a missing PID (normal on remote panes) proves residency.
+export type Owners = { [number]: { file: string, sleeping: boolean, waking: boolean?, title: string?, cwd: string? } }
+function agents.inventory(tree: any, ids: { [number]: string | false }): ({ [number]: string }, Owners)
 	local files: { [number]: string } = {}
+	local owners: Owners = {}
 	for _, p in tree.panes do
-		if p.hibernated == true then
-			if live == ids then live = table.clone(ids) end
-			live[p.pane] = nil
-		elseif ids[p.pane] then
+		if ids[p.pane] then
 			files[p.pane] = p.omp_session_file
+			owners[p.pane] = { file = p.omp_session_file, sleeping = p.hibernated == true,
+				title = str(p.title), cwd = str(p.cwd) }
 		end
 	end
-	return live, files
+	return files, owners
 end
 
 -- Only display names belong in the UI. A custom tab name replaces its
 -- focused pane's title in Tern's sidebar, including when filtering tabs.
 export type Locations = { [number]: string }
-function agents.locations(tree: any): Locations
+function agents.locations(tree: any): (Locations, { [number]: number })
 	local locations: Locations = {}
-	if type(tree.sessions) ~= "table" then return locations end
+	local tabs: { [number]: number } = {}
+	if type(tree.sessions) ~= "table" then return locations, tabs end
 	for _, session in tree.sessions do
 		local name = agents.headline(str(session.name))
 		if not name or type(session.tabs) ~= "table" then continue end
@@ -293,11 +301,14 @@ function agents.locations(tree: any): Locations
 			local alias = agents.headline(str(tab.name))
 			local label = name .. " › " .. tab.number .. (if alias then " · " .. alias else "")
 			for _, block in tab.blocks do
-				if type(block.id) == "number" then locations[block.id] = label end
+				if type(block.id) == "number" then
+					locations[block.id] = label
+					if type(tab.id) == "number" then tabs[block.id] = tab.id end
+				end
 			end
 		end
 	end
-	return locations
+	return locations, tabs
 end
 
 return agents

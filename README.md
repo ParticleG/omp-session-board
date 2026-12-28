@@ -124,6 +124,15 @@ name or a remembered pane number. The window that requested the jump confirms th
 hover card stays open. Reading a reply never resolves a task. When no unique pane can be verified, use
 the board to inspect the session; **Resume** is a separate action for exited sessions.
 
+On hosts with pane hibernation (on by default for idle omp and ACP chats on macOS and Linux
+in Tern 1.0.6), a sleeping omp pane is not an exited session. The board keeps outstanding
+decisions, reviews and next steps from available tracked snapshots in the counts. Sleeping
+sessions do not count as working. Opening the board, hovering and refreshing never wake them.
+Choose **Wake and go** to wake the original pane and jump there, not start a second copy.
+The board waits for the host to confirm the same session file, pane and tab. A timeout or
+identity change stops the jump without marking a reply read. If ownership is uncertain,
+check the host and refresh before trying again.
+
 After `omp -r` in an existing remote shell, Tern may show the agent before the connecting window
 knows its session file. **Go** can still locate it when the live backend and host agree on the file
 and pane, and the window confirms that exact remote pane and tab. A conflicting file or ambiguous
@@ -174,6 +183,7 @@ background work. A quiet pane doesn't end a run waiting for a child or an approv
 | --- | --- |
 | Running, tracked | Go, Hide, Stop tracking (its card stays, untracked) |
 | Running, untracked | Track (omp only), Go, Hide; it has no columns to open. An omp that runs an older extension build starts tracking when it restarts |
+| Sleeping (omp) | Wake and go, Hide. Tracking controls are unavailable until the session wakes. |
 | Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete. Only sessions omp can reopen: one deleted with `/delete` (or by hand), never written (no reply yet) or in memory leaves the board |
 | Archived | Show instead of Hide; Show returns an exited card to Exited, Resume moves it back to the active groups |
 

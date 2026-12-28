@@ -258,7 +258,14 @@ do
 	request.delivery_error = "Cannot deliver prompt"
 	agents.observe(m, { request }, T + 7)
 	local waiting = board.with_agents({ s }, agents.rows(m), omp_of, T + 7, true)[1]
-	check("a Tern delivery wait is not a run error", waiting.activity == "waiting" and waiting.question == request.delivery_error)
+	check("a delivery error cannot replace a run failure with a question", waiting.activity == "failed" and waiting.question == nil)
+	local queued = raw(11, "working")
+	queued.busy = false
+	agents.observe(m, { queued }, T + 7)
+	check("a pending prompt is not a running turn", activity(m, 11) == "idle")
+	queued.busy = true
+	agents.observe(m, { queued }, T + 8)
+	check("the actual turn starts later", activity(m, 11) == "working" and m["11"].since == T + 8)
 	agents.observe(m, { raw(11, "working") }, T + 8)
 	check("a new run clears the error", board.with_agents({ s }, agents.rows(m), omp_of, T + 8, true)[1].activity == "working")
 end

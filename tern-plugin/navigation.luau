@@ -35,7 +35,11 @@ function navigation.unread(s: board.Session, seen: string?, receipt: boolean): b
 		and (s.activity == "done" or (receipt and s.activity == "idle"))
 end
 
-function navigation.target(tree: any, id: string, file: string, client: number, window: string, cli: boolean?): (number?, boolean, number?)
+-- Sleep and wake share the same native pane and tab. A wake request must
+-- never follow a file to a replacement, even if the session ID is unchanged.
+export type Binding = { id: string, file: string, pane: number, tab: number, client: number, window: string, cli: boolean }
+function navigation.target(tree: any, id: string, file: string, client: number, window: string, cli: boolean?,
+	binding: Binding?): (number?, boolean, number?, boolean?)
 	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table"
 		or type(tree.clients) ~= "table" then return nil, false, nil end
 	local connected, shared = false, false
@@ -46,12 +50,12 @@ function navigation.target(tree: any, id: string, file: string, client: number, 
 	end
 	if not connected then return nil, false, nil end
 	local found: number? = nil
+	local sleeping = false
 	for _, p in tree.panes do
 		if type(p) ~= "table" or type(p.pane) ~= "number" then return nil, false, nil end
-		-- Match agents.liveInventory: sleeping owners count only for retention.
-		if type(p.exited) ~= "number" and p.hibernated ~= true and belongs(p.omp_session_file, id) then
-			if found or p.omp_session_file ~= file then return nil, false, nil end
-			found = p.pane
+		if type(p.exited) ~= "number" and (binding or p.hibernated ~= true) and belongs(p.omp_session_file, id) then
+			if found or p.omp_session_file ~= file or (binding and binding.pane ~= p.pane) then return nil, false, nil end
+			found, sleeping = p.pane, p.hibernated == true
 		end
 	end
 	if found then
@@ -66,7 +70,8 @@ function navigation.target(tree: any, id: string, file: string, client: number, 
 			for _, tab in session.tabs do
 				for _, block in tab.blocks do
 					if block.id == found then
-						if target or not block.live or block.hibernated then return nil, false, nil end
+						if target or not block.live or (block.hibernated == true) ~= sleeping
+							or (binding and tab.id ~= binding.tab) then return nil, false, nil end
 						target = tab
 					end
 				end
@@ -75,7 +80,7 @@ function navigation.target(tree: any, id: string, file: string, client: number, 
 		if target then
 			-- Tern shares split focus. A CLI reveal also switches tabs on peers.
 			if shared and (cli or #target.blocks > 1) then return nil, true, nil end
-			return found, shared, target.id
+			return found, shared, target.id, sleeping
 		end
 	end
 	return nil, false, nil

@@ -160,7 +160,7 @@ end
 -- Applied to fresh state again when a client marks the task. The revision is
 -- the originating assistant entry, not the later recap, a heartbeat or a resume.
 function followups.project(cache: Cache, s: board.Session, now: number): board.Session
-	if not s.native_eligible or s.tracking or (s.activity ~= "done" and s.activity ~= "idle") then return s end
+	if s.lifecycle or not s.native_eligible or s.tracking or (s.activity ~= "done" and s.activity ~= "idle") then return s end
 	local entry = cache.entries[s.id]
 	if not entry or entry.key ~= key(s, now) then return s end
 	return apply(s, entry)
@@ -182,7 +182,7 @@ function followups.sync(cache: Cache, list: { board.Session }, p: board.Prefs, e
 	local active: { [string]: boolean } = {}
 	for i, s in list do
 		local file = s.session_file
-		if s.kind ~= "board" or not s.native_eligible or s.tracking or not file or #file > 4096 or not string.match(file, "%.jsonl$")
+		if s.lifecycle or s.kind ~= "board" or not s.native_eligible or s.tracking or not file or #file > 4096 or not string.match(file, "%.jsonl$")
 			or #s.id > 128 or not string.match(s.id, "^[%w][%w._%-]*$") or p.archived[s.id] or board.exited(s, now)
 			or (s.activity ~= "done" and s.activity ~= "idle") or (s.source_activity ~= "done" and s.source_activity ~= "idle")
 			or s.source_since ~= s.since or not progress.stamp(s.started_at) or not progress.stamp(s.since) then continue end

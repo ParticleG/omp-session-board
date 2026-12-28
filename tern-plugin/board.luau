@@ -22,6 +22,7 @@ board.UNTRACKED_GONE_S = 600
 
 export type GroupId = "failed" | "need" | "decide" | "act" | "continue" | "follow" | "working" | "done" | "idle" | "exited" | "archived"
 export type Run = "waiting" | "working" | "done" | "idle" | "failed" | "exited"
+export type Lifecycle = "sleeping" | "waking" | "unknown"
 export type Analysis = "untracked" | "pending" | "running" | "analyzed" | "failed" | "stale"
 export type Task = progress.Task
 export type TaskMark = progress.Mark
@@ -74,8 +75,9 @@ export type Session = {
 	cwd: string,
 	pane: number?,
 	file_digest: string?,
-	-- Present only for a unique live pane in this Tern inventory, never saved.
+	-- Present only for a unique verified pane in this Tern inventory, never saved.
 	location: string?,
+	lifecycle: Lifecycle?,
 	tracking: boolean,
 	-- Absent on older backends, which cannot honor an actions-only request.
 	tracking_mode: string?,
@@ -394,8 +396,21 @@ function board.parse(raw: any, compact: boolean?): Session?
 	}
 end
 
+-- Inventory owns lifecycle, not the cached backend snapshot. Retain the
+-- snapshot's generation and tasks for local marks, never its run feedback.
+function board.unavailable(s: Session, lifecycle: Lifecycle, pane: number?, location: string?): Session
+	local t = table.clone(s)
+	t.lifecycle, t.pane, t.location = lifecycle, pane, location
+	t.activity, t.question, t.message = "idle", nil, nil
+	t.native_eligible, t.missing = false, false
+	if t.analysis == "running" then t.analysis = "stale" end
+	if t.writer_state == "running" then t.writer_state = "idle" end
+	t.writer_retry_at = nil
+	return t
+end
+
 function board.exited(s: Session, now: number): boolean
-	return not s.live or s.heartbeat == nil or now - s.heartbeat > board.HEARTBEAT_STALE_S
+	return not s.lifecycle and (not s.live or s.heartbeat == nil or now - s.heartbeat > board.HEARTBEAT_STALE_S)
 end
 
 -- A build of the board as people read it: "v0.4.0", with its commit when known.
@@ -408,7 +423,7 @@ end
 -- this plugin ships: it loads the new one only when it restarts. Commits count
 -- when this copy knows its own (an update from main keeps the version).
 function board.outdated(s: Session, now: number): boolean
-	if s.kind ~= "board" or board.exited(s, now) then
+	if s.kind ~= "board" or s.lifecycle or board.exited(s, now) then
 		return false
 	end
 	return s.backend_version ~= board.VERSION or (board.COMMIT ~= nil and s.backend_commit ~= board.COMMIT)
@@ -426,6 +441,7 @@ function board.attention(s: Session, effective: { Task }?): (string?, string?)
 end
 
 local function activity(s: Session, prefs: Prefs, settings: Settings, now: number): Run
+	if s.lifecycle then return "idle" end
 	if s.activity == "waiting" or s.activity == "working" or s.activity == "failed" then
 		return s.activity :: Run
 	end
@@ -529,7 +545,7 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		if not exited and card.group ~= "archived" then
 			if card.run == "waiting" or card.ask or card.group == "act" then counts.action += 1 end
 			if card.analysis == "analyzed" then counts.analyzed += 1 end
-			if not s.tracking and s.session_file and (card.run == "idle" or card.run == "done") then
+			if not s.lifecycle and not s.tracking and s.session_file and (card.run == "idle" or card.run == "done") then
 				counts.eligible += 1
 				if s.has_recap then counts.recaps += 1 end
 				if s.semantic then counts.semantic += 1
@@ -637,13 +653,19 @@ end
 -- not the daemon fallback's), its activity from Tern too, so every card counts
 -- as Tern's Agents panel does; the backend's question still shows. A pane not
 -- in `omp_of` yet waits: its card's id would change once it is known.
-function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number, from_tern: boolean, locations: agents.Locations?, windows: boolean?): { Session }
+function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number, from_tern: boolean,
+	locations: agents.Locations?, windows: boolean?, owners: agents.Owners?): { Session }
 	-- Inspect sees every pane, even when only one of two concurrent resumes
 	-- appears in the window feed. In that case neither is a safe Go target.
 	local pane_of: { [string]: number | false } = {}
+	local sleepers: { [string]: number } = {}
 	for pane, id in omp_of do
 		if type(id) == "string" then
 			pane_of[id] = if pane_of[id] == nil then pane else false
+			local owner = if owners then owners[pane] else nil
+			if owner and (owner.sleeping or owner.waking) and (not sleepers[id] or pane < sleepers[id]) then
+				sleepers[id] = pane
+			end
 		end
 	end
 	local row_of: { [string]: agents.Row } = {}
@@ -657,12 +679,31 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 	local inMemory: { [number]: boolean } = {}
 	for _, s in sessions do
 		local live = not board.exited(s, now)
-		if live and not s.session_file and pane_of[s.id] == nil and s.pane and omp_of[s.pane] == false then
-			inMemory[s.pane] = true
-		end
+		local match = pane_of[s.id]
+		local candidate = if type(match) == "number" then match else nil
+		local owner = if owners and candidate then owners[candidate] else nil
 		local r = if live then row_of[s.id] else nil
 		row_of[s.id] = nil
-		local pane = if live then pane_of[s.id] or nil else nil
+		-- A sleeping pane can outlive both its heartbeat and its feed row.
+		-- Neither an id collision nor a stale snapshot in an awake pane is
+		-- evidence of an exit, a running backend or a safe wake destination.
+		if sleepers[s.id] then
+			sleepers[s.id] = nil
+			if owner and owner.file == s.session_file and candidate then
+				table.insert(out, board.unavailable(s, if owner.waking then "waking" else "sleeping",
+					candidate, if locations then locations[candidate] else nil))
+			else
+				table.insert(out, board.unavailable(s, "unknown"))
+			end
+			continue
+		elseif owners and match ~= nil and (not live or (owner and owner.file ~= s.session_file)) then
+			table.insert(out, board.unavailable(s, "unknown"))
+			continue
+		end
+		if live and not s.session_file and match == nil and s.pane and omp_of[s.pane] == false then
+			inMemory[s.pane] = true
+		end
+		local pane = if live then candidate else nil
 		local location = if pane and locations then locations[pane] else nil
 		local activity = if r and from_tern then agents.activity(r) else nil
 		-- Tern can go quiet while omp waits for a tool, a child or another approval.
@@ -682,57 +723,66 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 				if not (ENDED[activity] and ENDED[s.activity] and s.since_s) then
 					t.since = tostring(r.since)
 					t.since_s = r.since
+					t.message = nil
 				end
-				t.question = if activity == "waiting" then r.error or i18n.t("session.waiting_for_you") else nil
+				t.question = if activity == "waiting" then i18n.t("session.waiting_for_you") else nil
 			end
 			table.insert(out, t)
 		else
 			table.insert(out, s)
 		end
 	end
+	local function add_agent(source: number, omp: string?, r: agents.Row?, activity: string, lifecycle: Lifecycle?)
+		local pane = if omp and pane_of[omp] == false then nil else source
+		local owner = if lifecycle and pane and owners then owners[pane] else nil
+		local cwd = if owner then owner.cwd elseif r and not lifecycle then r.cwd else nil
+		local title = if owner then owner.title elseif r and not lifecycle then r.title else nil
+		local base = if not title and cwd then string.match(cwd, if windows then "([^/\\]+)[/\\]*$" else "([^/]+)/*$") else nil
+		table.insert(out, {
+			id = omp or ("pane:" .. source),
+			kind = "agent",
+			file_digest = if r and not lifecycle then r.file_digest else nil,
+			omp_id = omp,
+			title = title or base or (if not pane and omp then omp else i18n.t("session.agent_title", { pane = tostring(source) })),
+			cwd = cwd or "",
+			pane = pane,
+			location = if pane and locations then locations[pane] else nil,
+			lifecycle = lifecycle,
+			tracking = false,
+			analysis = "untracked",
+			tasks = {},
+			first_analysis = false,
+			live = not lifecycle,
+			heartbeat = if not lifecycle then now else nil,
+			activity = activity,
+			since = if r then tostring(r.since) else "sleep:" .. tostring(source),
+			since_s = if r then r.since else nil,
+			message = if r and not lifecycle and ENDED[activity] then r.error or r.message else nil,
+			question = if activity == "waiting" then i18n.t("session.waiting_for_you") else nil,
+			turn = 0,
+			columns = {},
+			writer_state = "idle",
+			writer_model = "",
+			resume_argv = {},
+			resume_cwd = cwd or "",
+			session_file = if owner then owner.file else nil,
+			missing = false,
+		})
+	end
+	-- Anything left has no state file. Consume its feed row as well, even
+	-- when another pane claims the same id and neither may be targeted.
+	for id, source in sleepers do
+		local owner = (owners :: agents.Owners)[source]
+		local lifecycle: Lifecycle = if not pane_of[id] then "unknown" elseif owner.waking then "waking" else "sleeping"
+		add_agent(source, id, row_of[id], "idle", lifecycle)
+		row_of[id] = nil
+	end
 	for _, r in rows do
 		local activity = agents.activity(r)
 		local known = omp_of[r.pane]
 		local omp: string? = if type(known) == "string" then known else nil
 		if activity and known ~= nil and not inMemory[r.pane] and (not omp or row_of[omp] == r) then
-			local base = if r.cwd then string.match(r.cwd, if windows then "([^/\\]+)[/\\]*$" else "([^/]+)/*$") else nil
-			local message = r.error or r.message
-			local pane = if omp and pane_of[omp] == false then nil else r.pane
-			table.insert(out, {
-				id = omp or ("pane:" .. r.pane),
-				kind = "agent",
-				file_digest = r.file_digest,
-				omp_id = omp,
-				title = r.title or base or i18n.t("session.agent_title", { pane = tostring(r.pane) }),
-				cwd = r.cwd or "",
-				pane = pane,
-				location = if pane and locations then locations[pane] else nil,
-				tracking = false,
-				analysis = "untracked",
-				tasks = {},
-				first_analysis = false,
-				live = true,
-				heartbeat = now,
-				ended = nil,
-				activity = activity,
-				since = tostring(r.since),
-				since_s = r.since,
-				message = message,
-				question = if activity == "waiting" then r.error or i18n.t("session.waiting_for_you") else nil,
-				turn = 0,
-				preset = nil,
-				preset_id = nil,
-				columns = {},
-				writer_state = "idle",
-				writer_model = "",
-				writer_resolved = nil,
-				writer_error = nil,
-				writer_retry_at = nil,
-				resume_argv = {},
-				resume_cwd = r.cwd or "",
-				session_file = nil,
-				missing = false,
-			})
+			add_agent(r.pane, omp, r, activity, nil)
 		end
 	end
 	return out

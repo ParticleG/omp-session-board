@@ -4,6 +4,7 @@
 require("./i18n_stub")
 local agents = require("../agents")
 local board = require("../board")
+local reminders = require("../reminders")
 
 local failures = 0
 local function check(name: string, cond: boolean, detail: string?)
@@ -244,7 +245,7 @@ end
 -- Two panes can resume the same session with or without a backend.
 do
 	local ids: board.OmpOf = { [1] = "shared", [2] = "shared" }
-	local waiting: agents.Row = { pane = 1, state = "waiting_input", alert = false, since = NOW - 10, message = "Previous response", error = "Approve?" }
+	local waiting: agents.Row = { pane = 1, state = "waiting_input", alert = false, since = NOW - 10, message = "Previous response" }
 	local busy: agents.Row = { pane = 2, state = "working", alert = false, since = NOW }
 	local done: agents.Row = { pane = 1, state = "idle", alert = true, since = NOW - 5 }
 	local idle: agents.Row = { pane = 2, state = "idle", alert = false, since = NOW }
@@ -252,19 +253,138 @@ do
 	local model = board.build(list, prefs(), SETTINGS, NOW)
 	check("concurrent resumes count once and keep the outstanding question",
 		model.total == 1 and model.counts.need == 1 and list[1].id == "shared"
-			and list[1].question == "Approve?" and list[1].pane == nil)
-	check("a reversed feed picks the same question", board.with_agents({}, { busy, waiting }, ids, NOW, true)[1].question == "Approve?")
+			and list[1].question == "session.waiting_for_you" and list[1].pane == nil)
+	check("a reversed feed picks the same question", board.with_agents({}, { busy, waiting }, ids, NOW, true)[1].question == list[1].question)
 	check("working outranks done; done outranks idle", board.with_agents({}, { done, busy }, ids, NOW, true)[1].activity == "working"
 		and board.with_agents({}, { done, idle }, ids, NOW, true)[1].activity == "done")
 	check("a partial feed cannot make an ambiguous target unique", board.with_agents({}, { waiting }, ids, NOW, true)[1].pane == nil)
 	local backend = parse(raw("shared", { activity = "working", pane = 2 }))
 	local merged = board.with_agents({ backend }, { waiting, busy }, ids, NOW, true)
 	check("a state file keeps one card, the question and no ambiguous target",
-		#merged == 1 and merged[1].kind == "board" and merged[1].question == "Approve?" and merged[1].pane == nil)
+		#merged == 1 and merged[1].kind == "board" and merged[1].question == list[1].question and merged[1].pane == nil)
 	check("inventory alone can rule out a saved target", board.with_agents({ backend }, {}, ids, NOW, true)[1].pane == nil)
 	local detached = board.with_agents({ backend }, {}, {}, NOW, true)[1]
 	check("a detached backend stays visible without a misleading saved destination",
 		detached.live and detached.id == "shared" and not detached.pane and not detached.location and backend.pane == 2)
+end
+
+do
+	local ids: board.OmpOf = { [4] = "agent" }
+	local delivery: agents.Row = { pane = 4, state = "idle", alert = false, since = NOW, error = "Prompt not delivered" }
+	local only = board.with_agents({}, { delivery }, ids, NOW, true)[1]
+	check("a delivery error is not an approval", only.activity == "idle" and not only.question and group_of(only) == "idle")
+	for _, state in { "working", "waiting", "failed" } do
+		local backend = parse(raw("agent", { activity = state, question = if state == "waiting" then "Approve?" else nil }))
+		local merged = board.with_agents({ backend }, { delivery }, ids, NOW, true)[1]
+		check("delivery feedback does not override backend " .. state, merged.activity == state and merged.question == backend.question)
+	end
+	local run: agents.Row = { pane = 4, state = "working", alert = false, since = NOW }
+	local errorState = parse(raw("agent", { activity = "failed", message = "Previous failure" }))
+	local running = board.with_agents({ errorState }, { run }, ids, NOW, true)[1]
+	check("a new run clears old failure feedback", running.activity == "working" and not running.message)
+end
+
+do
+	local file = "/s/session_abc.jsonl"
+	local ids: board.OmpOf = { [8] = "abc" }
+	local owners: agents.Owners = { [8] = { file = file, sleeping = true, cwd = "/work/release", title = "Ship" } }
+	local locations: agents.Locations = { [8] = "Work › 3" }
+	local feed: agents.Row = { pane = 8, state = "working", alert = false, since = NOW - 2, message = "Old feedback" }
+	local function merge(list: { board.Session }, rows: { agents.Row }): { board.Session }
+		return board.with_agents(list, rows, ids, NOW, true, locations, false, owners)
+	end
+	local synthetic = merge({}, {})[1]
+	check("a sleeping pane needs neither a state file nor an agent report",
+		synthetic.id == "abc" and synthetic.omp_id == "abc" and synthetic.session_file == file
+			and synthetic.kind == "agent" and synthetic.lifecycle == "sleeping" and not synthetic.backend_pid
+			and synthetic.since == "sleep:8" and not synthetic.since_s and synthetic.pane == 8
+			and synthetic.title == "Ship" and synthetic.cwd == "/work/release" and synthetic.location == locations[8])
+	local listed = merge({}, { feed })
+	check("a sleeping pane with old feed activity is listed once and never scanned",
+		#listed == 1 and listed[1].since_s == feed.since and not listed[1].message and group_of(listed[1]) == "idle"
+			and board.build(listed, prefs(), SETTINGS, NOW).counts.eligible == 0)
+	check("an unverified inventory owner cannot synthesize a target",
+		#board.with_agents({}, { feed }, {}, NOW, true, locations, false, owners) == 0)
+
+	local snapshot = raw("abc", { activity = "waiting", question = "Old dialog", message = "Old status",
+		heartbeat_ago = 900, waiting = "Deploy", waiting_kind = "act" })
+	snapshot.sessionFile, snapshot.startedAt, snapshot.backend = file, iso(1200), { pid = 17 }
+	local stale = parse(snapshot)
+	stale.missing = true
+	local sleeping = merge({ stale }, { feed })
+	local projected = sleeping[1]
+	local p = prefs()
+	local settings: board.Settings = { keep_exited = false, idle_after_s = 10, exited_keep_s = 60 }
+	local model = board.build(sleeping, p, settings, NOW)
+	check("a stale sleeping snapshot is retained with its task, not its old run",
+		#sleeping == 1 and projected.lifecycle == "sleeping" and projected.pane == 8 and projected.location == locations[8]
+			and not board.exited(projected, NOW) and not board.outdated(projected, NOW) and not projected.missing
+			and projected.activity == "idle" and not projected.message and not projected.question and #model.remove == 0
+			and model.counts.action == 1 and first(model, "act").run == "idle")
+	check("the cached snapshot is untouched and local mark identity survives projection",
+		stale.activity == "waiting" and stale.pane == 11 and stale.missing and not stale.lifecycle
+			and projected.since == stale.since and projected.started_at == snapshot.startedAt and projected.backend_pid == 17)
+	local card = first(model, "act")
+	local task = card.tasks[1]
+	p.taskMarks = { abc = { [task.id] = assert(board.task_mark(card, task.id, task.revision, "resolve", NOW)) } }
+	owners[8].waking = true
+	local waking = merge({ stale }, {})
+	local marked = board.build(waking, p, settings, NOW)
+	check("pending wake preserves manual marks and never registers an exit",
+		waking[1].lifecycle == "waking" and not board.exited(waking[1], NOW)
+			and marked.counts.action == 0 and first(marked, "idle").tasks[1].manual == true)
+	owners[8].waking = nil
+	owners[8].sleeping = false
+	local unknown = merge({ stale }, { feed })[1]
+	check("an awake owner cannot revive a dead backend or authorize a target",
+		unknown.lifecycle == "unknown" and not unknown.pane and not unknown.location and not board.exited(unknown, NOW)
+			and not unknown.question and unknown.activity == "idle" and group_of(unknown, prefs({ abc = true })) == "archived")
+	snapshot.heartbeatAt = iso(1)
+	local fresh = parse(snapshot)
+	local active = merge({ fresh }, { feed })[1]
+	check("a verified awake session retains a live dialog", not active.lifecycle and active.pane == 8 and active.question == "Old dialog")
+	owners[8].sleeping = true
+	check("sleep takes precedence even over a recent heartbeat", merge({ fresh }, { feed })[1].lifecycle == "sleeping")
+	owners[8].file = "/different/session_abc.jsonl"
+	local conflict = merge({ fresh }, { feed })
+	check("same id with a different file cannot borrow a sleeping pane",
+		#conflict == 1 and conflict[1].lifecycle == "unknown" and not conflict[1].pane and not conflict[1].location)
+	owners[8].file = file
+	ids[9] = "abc"
+	owners[9] = { file = file, sleeping = false }
+	for _, sleepingToo in { false, true } do
+		owners[9].sleeping = sleepingToo
+		local duplicate = merge({}, { feed })
+		local tracked = merge({ fresh }, { feed })
+		check("concurrent resumes with sleep never authorize a target or duplicate a card",
+			#duplicate == 1 and duplicate[1].lifecycle == "unknown" and not duplicate[1].pane and not duplicate[1].location
+				and #tracked == 1 and tracked[1].lifecycle == "unknown" and not tracked[1].pane and not tracked[1].location)
+	end
+end
+
+do
+	local notices = reminders.new()
+	local active = parse(raw("alert", { waiting = "Ship it", waiting_kind = "act" }))
+	local function observe(list: { board.Session }): any
+		reminders.observe(notices, board.build(list, prefs(), SETTINGS, NOW), NOW, true, true)
+		return reminders.take(notices, NOW, "window")
+	end
+	observe({})
+	local pending = observe({ active })
+	check("a new task can be claimed before sleep", #pending.notices == 1)
+	local sleeping = observe({ board.unavailable(active, "sleeping") })
+	check("sleep withdraws a pending notification", not next(sleeping.active) and #sleeping.notices == 0)
+	active.tasks[1].next = "Updated action"
+	local unknown = observe({ board.unavailable(active, "unknown") })
+	check("an unverified update cannot notify", not next(unknown.active) and #unknown.notices == 0)
+	observe({ board.unavailable(active, "waking") })
+	check("wake does not replay old actions", #observe({ active }).notices == 0)
+	active.tasks[1].next = "Another step"
+	check("new actions after wake still notify", #observe({ active }).notices == 1)
+	local gap = parse(raw("alert", { writer_state = "running" }))
+	local quiet = observe({ board.unavailable(gap, "sleeping") })
+	check("a legacy Writer gap cannot retain a notification through sleep",
+		not next(quiet.active) and #observe({ active }).notices == 0)
 end
 
 -- retention of exited sessions

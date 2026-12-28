@@ -8,7 +8,8 @@ local toolbar = require("../toolbar")
 local version = navigation.VERSION
 local iso = "2026-12-27T06:23:00.000Z"
 local now = board.epoch(iso) :: number
-local function data(name: string, count: number, kind: string): any
+type Lifecycle = board.Lifecycle
+local function data(name: string, count: number, kind: string, lifecycle: Lifecycle?): any
 	local list: { board.Session } = {}
 	for n = 1, count do
 		local id = if n == 1 then "aa-bb" else "bb-" .. n
@@ -18,11 +19,14 @@ local function data(name: string, count: number, kind: string): any
 			tracking = false, turn = 1,
 		}))
 		row.location = name .. " > 1"
+		row.pane, row.lifecycle = 3, lifecycle
 		table.insert(list, row)
 	end
 	local model = board.build(list, { seen = {}, archived = {} }, { keep_exited = true, idle_after_s = 600 }, now)
 	local d = summary.build(model, now, name, false)
-	for _, row in d.rows do row.key = "key-" .. row.id end
+	for _, row in d.rows do
+		if row.go then row.key = (if row.wake then "sleep-" else "key-") .. row.id end
+	end
 	return d
 end
 
@@ -79,6 +83,7 @@ local calls: { any } = {}
 local receipts: { any } = {}
 local acks: { any } = {}
 local notices: { string } = {}
+local toast = ""
 local withdrawals = 0
 local boards: { number } = {}
 local timer, focusCalls = 0, 0
@@ -89,11 +94,11 @@ local cx: any = {
 		list = function() return hosts end,
 		current = function() return current end,
 		switch = function(_, id: number) current = if id == 0 then pc else mac end,
-		send = function(_, id: number, req: any)
+		send = function(_, id: number, req: any, opts: any)
 			assert(req.version == version)
 			if req.op == "visited" then table.insert(receipts, { id = id, req = req }) end
 			if req.op == "ack" then table.insert(acks, { id = id, req = req }) end
-			return { next = function(_, cb: any) table.insert(calls, { id = id, req = req, cb = cb }) end }
+			return { next = function(_, cb: any) table.insert(calls, { id = id, req = req, cb = cb, opts = opts }) end }
 		end,
 	},
 	agents = { list = function() return files end },
@@ -110,7 +115,7 @@ local cx: any = {
 		current = if p == 3 then pc else mac
 	end },
 	new_block = function() table.insert(boards, current.id); return 77 end,
-	toast = function() end,
+	toast = function(_, _, message: string) toast = message end,
 }
 local api: any = { plugin = { id = "session-board" }, chrome = { refresh = function() end },
 	now = function() return timer end, json = { encode = tostring }, sha256 = function(s: string) return s end }
@@ -124,8 +129,8 @@ local function take(id: number, op: string): any
 	end
 	error("missing " .. op .. " for " .. id)
 end
-local function reply(h: any, count: number, kind: string): any
-	return { version = version, route = h.name .. "-conn", how = "beside", data = data(h.name, count, kind), reminders = { claim = "a" } }
+local function reply(h: any, count: number, kind: string, lifecycle: Lifecycle?): any
+	return { version = version, route = h.name .. "-conn", how = "beside", data = data(h.name, count, kind, lifecycle), reminders = { claim = "a" } }
 end
 local function answer(h: any, count: number, kind: string)
 	take(h.id, "summary").cb(reply(h, count, kind), nil, cx)
@@ -224,13 +229,14 @@ bar.open(cx)
 assert(focused == 83 and #calls == 0, "ordinary open focuses the existing local board even without a summary")
 hosts = { pc, mac }
 current = pc
-for _, invalid in { "action", "fractional", "coverage", "groups" } do
+for _, invalid in { "action", "fractional", "coverage", "groups", "wake" } do
 	bar.poll(cx)
 	answer(pc, 1, "waiting")
 	local bad = reply(mac, 1, "waiting")
 	if invalid == "action" then bad.data.action = 3
 	elseif invalid == "fractional" then bad.data.working = 0.5
 	elseif invalid == "coverage" then bad.data.semantic = 1
+	elseif invalid == "wake" then bad.data.rows[1].wake = "false"
 	else bad.data.sections[1].count = 2 end
 	take(8, "summary").cb(bad, nil, cx)
 	assert(has(rows(), "widget.unavailable") and bar.render().text == "widget.actions(count=1) · widget.limited")
@@ -269,5 +275,88 @@ resume(4, false, function() bar.invalidate({ pane = 3 }) end)
 assert(focused == remotePane and current == mac and #receipts == 1, "no read receipt for waiting")
 resume(4, true)
 assert(#receipts == 2 and receipts[2].id == 8 and receipts[2].req.pane == 3 and receipts[2].req.route == "Mac-conn")
+local macFile = "/mac/b_aa-bb.jsonl"
+files[2].omp_session_file = macFile
+current = pc
+local function project(state: Lifecycle?, route: string?)
+	bar.poll(cx)
+	answer(pc, 1, "waiting")
+	local req = take(8, "summary")
+	assert(req.req.wake == true)
+	local report = reply(mac, 1, "idle", state)
+	if route then report.route = route end
+	req.cb(report, nil, cx)
+end
+local function startWake(): (any, WidgetActionEvent)
+	project("sleeping")
+	local ev = button(rows(), "Mac session 1")
+	bar.action(ev, cx)
+	local req = take(8, "wake")
+	assert(req.req.id == "aa-bb" and req.req.key == "sleep-aa-bb" and req.req.route == "Mac-conn")
+	assert(req.opts.timeout_ms == 45000)
+	local action = assert(field(rows(), "Mac session 1").actions)[1]
+	assert(action.selected and action.label == "browser.waking")
+	return req.cb, ev
+end
+local function awake(tab: number?): any
+	return { route = "Mac-conn", pane = 3, tab = tab, file = macFile, shared = true, unread = false }
+end
+local finish, repeatWake = startWake()
+bar.action(repeatWake, cx)
+assert(#calls == 0, "repeat wake must neither issue a second request nor cancel the first")
+project("waking")
+assert(not field(rows(), "Mac session 1").actions)
+bar.action(repeatWake, cx)
+project(nil)
+assert(not has(rows(), "Mac session 1") and #calls == 0)
+local priorFocus = focusCalls
+local verified = awake(4)
+verified.unread = true
+finish(verified, nil, cx)
+assert(focusCalls == priorFocus + 1 and focused == remotePane and current == mac and #receipts == 2,
+	"the sleeping key disappears before focus; wake is never a read receipt")
+
+priorFocus = focusCalls
+for _, reason in { "fileless", "different-file", "missing-tab", "changed-tab", "different-pane", "route", "split", "blocked", "timeout" } do
+	if reason == "fileless" then files[2].omp_session_file = nil end
+	local finishWake = startWake()
+	local result = awake(4)
+	if reason == "different-file" then files[2].omp_session_file = "/other/a_aa-bb.jsonl"
+	elseif reason == "missing-tab" then result.tab = nil
+	elseif reason == "changed-tab" then result.tab = 5
+	elseif reason == "different-pane" then result.pane = 4
+	elseif reason == "route" then result.route = "another-client"
+	elseif reason == "split" then split = true
+	elseif reason == "blocked" then result = { blocked = true }
+	elseif reason == "timeout" then result = nil end
+	toast = ""
+	finishWake(result, if reason == "timeout" then "timeout" else nil, cx)
+	assert(toast == (if reason == "split" or reason == "blocked" then "widget.shared_split" else "widget.wake_failed"), reason)
+	assert(focusCalls == priorFocus and #receipts == 2, reason)
+	split, files[2].omp_session_file = false, macFile
+end
+local staleWake = startWake()
+project("sleeping", "replacement-client")
+staleWake(awake(4), nil, cx)
+local oldWindow = startWake()
+window = "other"
+oldWindow(awake(4), nil, cx)
+window = ""
+local disconnected = startWake()
+mac.state = "reconnecting"; bar.sync(cx)
+mac.state = "connected"; bar.sync(cx)
+disconnected(awake(4), nil, cx)
+local switched = startWake()
+current = pc; bar.sync(cx)
+current = mac; bar.sync(cx)
+switched(awake(4), nil, cx)
+local superseded = startWake()
+press("PC session 1")
+local goNow = visit(pc, true)
+superseded(awake(4), nil, cx)
+assert(focusCalls == priorFocus and #receipts == 2, "a changed route, window, connection or click cancels wake")
+goNow()
+assert(focused == 3 and #receipts == 3, "a late wake cannot clear the newer Go")
+print("ok   widget wake: one request, retired key, exact remote target, cancellation and no receipt")
 print("ok   remote resume: missing identity, changed tab, shared split, failed focus, waiting and unread")
 print("ok   independent hosts, paging, scoped alerts, reconnect, last click, split and file guards, receipts, board routing")

@@ -419,4 +419,29 @@ batchTick(3, false)
 finish({ "bulk1" })
 batchTick(4, false)
 assert(#batches == 1 and cancelled == 3 and not pool.entries.bulk1.semantic)
+-- A lifecycle transition revokes queued and running classifications, even
+-- when the source snapshot still looks eligible and has the same generation.
+stop(8100)
+queue(8100)
+local previousLaunches, previousReads = launched, calls
+s.lifecycle = "sleeping"
+assert(#followups.project(cache, s, start + 8100).tasks == 0)
+local asleep = tick(8101)
+assert(asleep.counts.eligible == 0 and asleep.counts.follow == 0 and not cache.entries.a and launched == previousLaunches)
+s.lifecycle = "waking"
+tick(8102)
+s.lifecycle = "unknown"
+tick(8103)
+assert(calls == previousReads and not cache.entries.a)
+s.lifecycle = nil
+stop(8110)
+queue(8110)
+tick(8111)
+assert(launched == previousLaunches + 1)
+local previousCancelled = cancelled
+s.lifecycle = "sleeping"
+tick(8112)
+assert(cancelled == previousCancelled + 1 and not cache.entries.a)
+finish({ "a" })
+assert(tick(8113).counts.semantic == 0 and not cache.entries.a)
 print("all passed")

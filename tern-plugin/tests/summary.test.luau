@@ -155,6 +155,36 @@ for _, row in summary.native(noGo).card :: { WidgetCardRow } do
 	assert(not row.actions, "native action must neither trust a pane nor shorten an identity")
 end
 
+local sleeper = tasks(session("asleep", "idle", 60), { "review" })
+sleeper.lifecycle = "sleeping"
+local alone = session("quiet", "idle", 60)
+alone.lifecycle = "sleeping"
+local waking = tasks(session("waking", "idle", 60), { "continue" })
+waking.lifecycle = "waking"
+local uncertain = session("unknown", "idle", 60)
+uncertain.lifecycle = "unknown"
+local sleep = build({ sleeper, alone, waking, uncertain })
+assert(sleep.action == 1 and sleep.unfinished == 1 and sleep.working == 0 and #sleep.rows == 4)
+assert(sleep.rows[1].go and sleep.rows[1].wake and sleep.rows[1].reason == "Next 1")
+for _, row in sleep.rows do
+	if row.go then row.key = "wake-" .. row.id end
+end
+local states: { [string]: WidgetCardRow } = {}
+for _, row in assert(summary.native(sleep, "3", true).card) do
+	if row.text then states[row.text] = row end
+end
+assert(states["task asleep"].label == "browser.sleeping · widget.review")
+assert(states["task quiet"].label == "browser.sleeping" and assert(states["task quiet"].actions)[1].label == "browser.wake")
+assert(states["task waking"].label == "browser.waking · widget.continue" and not states["task waking"].actions)
+assert(states["task unknown"].label == "browser.unknown_lifecycle" and not states["task unknown"].actions)
+for _, row in assert(summary.native(sleep).card) do assert(not row.actions) end
+alone.location = nil
+local unavailable = build({ alone }).rows[1]
+assert(not unavailable.go and not unavailable.wake and not unavailable.id)
+table.insert(crowded, alone)
+local packed = build(crowded)
+assert(#packed.rows == 6 and packed.rows[6].id == "step" and #assert(summary.native(packed, "3", true).card) <= 32)
+
 local state = reminders.new()
 local function observe(sessions: { board.Session }, on: boolean, unreadable: { [string]: boolean }?)
 	reminders.observe(state, model(sessions), now, on, on, unreadable)

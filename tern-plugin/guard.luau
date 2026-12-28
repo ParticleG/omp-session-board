@@ -71,7 +71,7 @@ end
 -- Don't publish a second pane:N card or prune its preferences while the
 -- daemon still sees a shell. Keep the raw inventory for retention checks.
 function guard.align(ids: board.OmpOf, files: { [number]: string }, before: Evidence, current: Evidence,
-	digest: ((string) -> string)?): (board.OmpOf, boolean)
+	digest: ((string) -> string)?, owners: agents.Owners?): (board.OmpOf, boolean)
 	local aligned = ids
 	local changed = false
 	local function forget(pane: number)
@@ -103,11 +103,11 @@ function guard.align(ids: board.OmpOf, files: { [number]: string }, before: Evid
 	-- A second inspection can still see the shell. Only publish a
 	-- separate pane:N if the saved session actually runs elsewhere.
 	if claimed_shell then
-		-- Unlike the retention inventory, files excludes exited and hibernated panes.
+		-- Ownership while asleep is not evidence that this file runs elsewhere.
 		local located: { [string]: string } = {}
 		for pane, file in files do
 			local id = aligned[pane]
-			if type(id) == "string" then located[file] = id end
+			if type(id) == "string" and not (owners and owners[pane] and owners[pane].sleeping) then located[file] = id end
 		end
 		for pane, b in current do
 			if aligned[pane] == false and b.observed and b.file and located[b.file] ~= b.session then forget(pane) end

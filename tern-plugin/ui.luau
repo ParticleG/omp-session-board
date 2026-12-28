@@ -187,6 +187,20 @@ local function analysisLabel(id: string): string
 	return if id == "failed" then words.analysis_failed else words[id]
 end
 
+local function runLabel(id: string): string
+	return labels[id] or words[id]
+end
+
+local function jumpAction(row: any): string?
+	if not row.jump or row.exited then return nil end
+	if row.lifecycle == "sleeping" then return "wake" end
+	return if not row.lifecycle then "go" else nil
+end
+
+local function canTrack(row: any): boolean
+	return not row.lifecycle and not row.tracking and not row.exited and row.omp
+end
+
 local function trackingLabel(row: any): string
 	if row.semantic then return words.semantic end
 	if row.semantic == false then return words.semantic_unavailable end
@@ -294,7 +308,7 @@ local function findMatches()
 				local signal = entries["r" .. names[row.id] .. "-" .. row.run]
 				if signal then matchTask(signal) end
 			end
-		elseif (found or taskHit) and progress and (runFilter == "" or row.run == runFilter)
+		elseif (found or taskHit) and progress and (runFilter == "" or (row.lifecycle or row.run) == runFilter)
 			and (analysisFilter == "" or row.analysis == analysisFilter) then
 			counts[row.group] = (counts[row.group] or 0) + 1
 			if live(row.group) then counts.all += 1 end
@@ -383,7 +397,9 @@ local function sessionHeader(ui: PaneUI, item: Entry, parent: string)
 		end
 	end
 	if snippet == "" then snippet = if row.tracking and row.summary ~= "" then row.summary else "—" end
-	local hint = row.title .. " · " .. words[row.run] .. " · " .. words[status] .. " · " .. row.path
+	local state = row.lifecycle or row.run
+	local hint = row.title .. " · " .. runLabel(state) .. " · " .. words[status] .. " · " .. row.path
+	if jumpAction(row) == "wake" then hint ..= " · Enter: " .. labels.wake end
 	if row.tasks[1] and row.tasks[1].nativeKind then hint ..= " · " .. snippet end
 	local key = button(ui, "row-" .. id, header, "sb-session-row", "open", id, hint)
 	local name = el(ui, "name-" .. id, key, "span", "sb-cell sb-name")
@@ -391,9 +407,9 @@ local function sessionHeader(ui: PaneUI, item: Entry, parent: string)
 	marked(ui, "text-" .. id, identity, "sb-name-text", row.title)
 	place(ui, id, identity, row)
 	el(ui, "restart-" .. id, name, "span", if row.restart then "sb-warning" else "sb-hidden", labels.restart)
-	local run = el(ui, "run-" .. id, key, "span", "sb-cell sb-run sb-" .. row.run)
+	local run = el(ui, "run-" .. id, key, "span", "sb-cell sb-run sb-" .. state)
 	el(ui, "dot-" .. id, run, "span", "sb-dot")
-	caption(ui, run, words[row.run])
+	caption(ui, run, runLabel(state))
 	local progress = el(ui, "progress-" .. id, key, "span", "sb-cell sb-progress sb-" .. status)
 	if status ~= "unknown" and glyphs[status] then icon(ui, progress, glyphs[status]) end
 	caption(ui, progress, words[status] .. (if #row.tasks > 1 then " +" .. (#row.tasks - 1) else ""))
@@ -402,9 +418,10 @@ local function sessionHeader(ui: PaneUI, item: Entry, parent: string)
 	local analysis = el(ui, "analysis-" .. id, key, "span", "sb-cell sb-analysis sb-" .. row.analysis)
 	caption(ui, analysis, trackingLabel(row))
 	el(ui, "age-" .. id, key, "span", "sb-age sb-cut", row.age)
-	local retry = row.analysis == "failed" and row.supportsTasks and not row.exited
-	local again = button(ui, "retry-" .. id, header, if retry then "sb-retry" else "sb-hidden", "retry", id, words.retry)
-	caption(ui, again, words.retry)
+	if not row.lifecycle and row.analysis == "failed" and row.supportsTasks and not row.exited then
+		local again = button(ui, "retry-" .. id, header, "sb-retry", "retry", id, words.retry)
+		caption(ui, again, words.retry)
+	end
 	ellipsis(ui, "more-" .. id, header, id)
 end
 
@@ -422,14 +439,19 @@ local function taskHeader(ui: PaneUI, item: Entry, parent: string)
 	else
 		hint = words[item.status] .. " · " .. title .. " · " .. row.title .. " · " .. row.path
 	end
+	if row.lifecycle then
+		hint ..= " · " .. runLabel(row.lifecycle)
+		if jumpAction(row) == "wake" then hint ..= " · Enter: " .. labels.wake end
+	end
 	local key = button(ui, "row-" .. id, parent, "sb-task-row sb-" .. item.status, "open", id, hint)
 	icon(ui, key, glyphs[item.status])
 	local copy = el(ui, "copy-" .. id, key, "span", "sb-row-copy")
 	local line = el(ui, "line-" .. id, copy, "span", "sb-line")
 	marked(ui, "name-" .. id, line, "sb-name-text", title)
 	local old = row.analysis == "stale" or row.analysis == "failed"
-	el(ui, "age-" .. id, line, "span", if task and old then "sb-age sb-warning" else "sb-age",
-		if task and old then analysisLabel(row.analysis) elseif task then task.age else row.age)
+	local age = if task and old then analysisLabel(row.analysis) elseif task then task.age else row.age
+	el(ui, "age-" .. id, line, "span", if not row.lifecycle and task and old then "sb-age sb-warning" else "sb-age",
+		if row.lifecycle then runLabel(row.lifecycle) else age)
 	marked(ui, "summary-" .. id, copy, "sb-preview", if snippet ~= "" then snippet else words[item.status])
 	place(ui, id, copy, row)
 end
@@ -491,7 +513,8 @@ local function actionButton(ui: PaneUI, parent: string, item: Entry, act: string
 end
 
 local function canRetry(row: any): boolean
-	return row.supportsTasks and not row.exited and (row.analysis == "failed" or (row.analysis == "stale" and row.detail and row.detail.error ~= nil))
+	return not row.lifecycle and row.supportsTasks and not row.exited
+		and (row.analysis == "failed" or (row.analysis == "stale" and row.detail and row.detail.error ~= nil))
 end
 
 local function reopen(status: string): boolean
@@ -539,7 +562,7 @@ local function followup(ui: PaneUI, parent: string, item: Entry, task: any)
 	end
 	context("recap", words.follow_recap, task.recap)
 	context("prediction", words.follow_suggestion, task.prediction)
-	if row.omp and not row.exited then el(ui, source .. "-cost", parent, "div", "sb-meta", words.model_cost) end
+	if row.omp and not row.exited and not row.lifecycle then el(ui, source .. "-cost", parent, "div", "sb-meta", words.model_cost) end
 end
 
 local function timeline(ui: PaneUI, parent: string, item: Entry, task: any)
@@ -639,17 +662,19 @@ local function details(ui: PaneUI, parent: string, item: Entry, inline: boolean)
 		caption(ui, badge, words[item.status])
 	end
 	local bar = el(ui, "actions-" .. id, detail, "div", "sb-actions")
-	if row.exited then actionButton(ui, bar, item, "resume", labels.resume, "play", "sb-primary")
-	elseif row.jump then actionButton(ui, bar, item, "go", words.go, "open", "sb-primary") end
+	local jump = jumpAction(row)
+	if jump then actionButton(ui, bar, item, jump, if jump == "wake" then labels.wake else words.go, "open", "sb-primary")
+	elseif row.exited and not row.lifecycle then actionButton(ui, bar, item, "resume", labels.resume, "play", "sb-primary") end
 	if item.task and not native and not reopen(item.status) then
 		actionButton(ui, bar, item, "task-later", words.later, nil, "sb-compact-later")
-	elseif not row.tracking and not row.exited and row.omp then
+	elseif canTrack(row) then
 		actionButton(ui, bar, item, "track-menu", labels.track, "plus", "sb-outline")
 	end
 	ellipsis(ui, "actions-more-" .. id, bar, id)
-	local facts = el(ui, "facts-" .. id, reader, "div", "sb-facts sb-" .. row.run)
+	local run = row.lifecycle or row.run
+	local facts = el(ui, "facts-" .. id, reader, "div", "sb-facts sb-" .. run)
 	el(ui, "status-dot-" .. id, facts, "span", "sb-dot")
-	el(ui, "run-label-" .. id, facts, "span", "sb-status", words[row.run])
+	el(ui, "run-label-" .. id, facts, "span", "sb-status", runLabel(run))
 	local path = el(ui, "path-" .. id, facts, "span", "sb-cell sb-location")
 	icon(ui, path, "folder")
 	caption(ui, path, row.path)
@@ -708,7 +733,7 @@ local function details(ui: PaneUI, parent: string, item: Entry, inline: boolean)
 	else
 		local message = if d.message and d.message ~= "" then d.message elseif tasks then row.summary else ""
 		if message ~= "" then el(ui, "message-" .. id, body, "div", "sb-message", message) end
-		if not row.tracking and not row.exited and row.omp then
+		if canTrack(row) then
 			el(ui, "cost-" .. id, body, "div", "sb-meta", words.model_cost)
 		end
 		if #d.tasks > 0 then
@@ -781,7 +806,8 @@ local function navigation(ui: PaneUI, list: string)
 	el(ui, "filter-title", top, "span", "sb-index-title sb-cut", words.manage)
 	local filters = el(ui, "board-filters", top, "div", "sb-filters")
 	local function picker(name: string, value: string)
-		local label = if value == "" then words[name] elseif name == "tracking" then analysisLabel(value) else words[value]
+		local label = if value == "" then words[name] elseif name == "tracking" then analysisLabel(value)
+			elseif name == "run" then runLabel(value) else words[value]
 		local key = button(ui, "filter-" .. name, filters, if value == "" then "sb-filter" else "sb-filter is-active", name, nil, words[name] .. " · " .. label)
 		caption(ui, key, label)
 		icon(ui, key, "chev")
@@ -833,13 +859,21 @@ local function footer(ui: PaneUI, list: string)
 	end
 	local results = el(ui, "board-results", list, "div", if query ~= "" then "sb-results" else "sb-hidden")
 	el(ui, "results-count", results, "span", "sb-cut", labels.results .. "  " .. #matches)
-	el(ui, "results-keys", results, "span", "sb-cut sb-keys", labels.keys)
+	local item = matches[(cursor and indices[cursor]) or (selected and indices[selected]) or 1]
+	local jump = item and jumpAction(item.row)
+	el(ui, "results-keys", results, "span", "sb-cut sb-keys",
+		if jump == "wake" then labels.wakeKeys elseif jump then labels.keys else labels.readKeys)
+end
+
+local function rowPayload(act: string, row: any): string
+	local value = row.id .. "\n" .. row.since
+	if act == "wake" then value ..= "\n" .. row.wakeKey
+	elseif (act == "expand" or act == "select") and row.nativeLease then value ..= "\n" .. row.nativeLease end
+	return value
 end
 
 local function sendRow(ui: PaneUI, act: string, row: any)
-	local value = row.id .. "\n" .. row.since
-	if (act == "expand" or act == "select") and row.nativeLease then value ..= "\n" .. row.nativeLease end
-	ui.send("board", act, value)
+	ui.send("board", act, rowPayload(act, row))
 end
 
 local function draw(ui: PaneUI, sameResults: boolean?)
@@ -1023,11 +1057,12 @@ local function menu(ui: PaneUI, key: string, action: string, id: string, start: 
 		add(labels.alpha, "sort", "alpha", sort == "alpha")
 	elseif action == "run" or action == "progress" or action == "tracking" then
 		local currentFilter = if action == "run" then runFilter elseif action == "progress" then progressFilter else analysisFilter
-		local options: { string } = if action == "run" then { "failed", "waiting", "working", "done", "idle", "exited" }
+		local options: { string } = if action == "run" then { "failed", "waiting", "working", "done", "idle", "sleeping", "waking", "unknown", "exited" }
 			elseif action == "progress" then statuses else analyses
 		add(words.any, action, "", currentFilter == "")
 		for _, option in options do
-			add(if action == "tracking" then analysisLabel(option) else words[option], action, option, currentFilter == option)
+			local label = if action == "tracking" then analysisLabel(option) elseif action == "run" then runLabel(option) else words[option]
+			add(label, action, option, currentFilter == option)
 		end
 		if action == "progress" then add(words.not_detected, action, "not_detected", currentFilter == "not_detected") end
 	else
@@ -1039,15 +1074,16 @@ local function menu(ui: PaneUI, key: string, action: string, id: string, start: 
 			-- A native menu may outlive a refresh. Retain the exact version
 			-- presented when it opened; the host rejects a stale target.
 			local choice = menuChoices[#menuChoices]
-			choice.payload = row.id .. "\n" .. row.since
+			choice.payload = rowPayload(act, row)
 			if string.sub(act, 1, 5) == "task-" and item.task then
 				choice.payload ..= "\n" .. item.task.id .. "\n" .. item.task.revision
 			end
 		end
 		if action == "actions" then
 			if tasks or string.sub(key, 1, 5) == "more-" then add(words.view_session, "session", sessionKey(row)) end
-			if row.exited then offer(labels.resume, "resume")
-			elseif row.jump then offer(words.go, "go") end
+			local jump = jumpAction(row)
+			if jump then offer(if jump == "wake" then labels.wake else words.go, jump)
+			elseif row.exited and not row.lifecycle then offer(labels.resume, "resume") end
 			if item.task then
 				table.insert(items, "-")
 				if reopen(item.status) then
@@ -1061,7 +1097,7 @@ local function menu(ui: PaneUI, key: string, action: string, id: string, start: 
 			if #items > 0 then table.insert(items, "-") end
 			if canRetry(row) then offer(words.retry, "retry") end
 		end
-		if not row.tracking and row.omp and not row.exited then
+		if canTrack(row) then
 			if row.supportsTasks then offer(words.track_actions, "track-actions") end
 			offer(words.track_full, "track-full")
 			if action == "track-menu" then
@@ -1071,7 +1107,7 @@ local function menu(ui: PaneUI, key: string, action: string, id: string, start: 
 		end
 		if action == "actions" then
 			if row.group == "archived" then offer(labels.show, "show") else offer(labels.hide, "hide") end
-			if row.tracking then
+			if row.tracking and not row.lifecycle then
 				if row.exited then offer(labels.delete, "delete", true) else offer(labels.stop, "stop", true) end
 			end
 		end
@@ -1126,7 +1162,8 @@ local function shortcut(ui: PaneUI, ev: PaneEvent)
 	elseif act == "jump" or act == "read" then
 		local item = matches[pos or 1]
 		if not item then return end
-		if act == "jump" and item.row.jump then sendRow(ui, "go", item.row)
+		local jump = jumpAction(item.row)
+		if act == "jump" and jump then sendRow(ui, jump, item.row)
 		else open(ui, item) end
 	end
 end
@@ -1153,7 +1190,12 @@ local function event(ui: PaneUI, ev: PaneEvent)
 	if not choice then return end
 	local action, id = choice.action, choice.id
 	local item = entries[id]
-	if choice.payload then
+	if action == "go" or action == "wake" then
+		-- Never reinterpret a click from a previous render or native menu as a wake.
+		if not item or jumpAction(item.row) ~= action then return end
+		if choice.payload then ui.send("board", action, choice.payload) else sendRow(ui, action, item.row) end
+	elseif choice.payload then
+		if item and item.row.lifecycle and action ~= "hide" and action ~= "show" and string.sub(action, 1, 5) ~= "task-" then return end
 		ui.send("board", action, choice.payload)
 	elseif action == "find" then
 		find(ui)
@@ -1239,7 +1281,7 @@ local function event(ui: PaneUI, ev: PaneEvent)
 		ui.send("board", action, id)
 	elseif item and item.task and string.sub(action, 1, 5) == "task-" then
 		ui.send("board", action, item.row.id .. "\n" .. item.row.since .. "\n" .. item.task.id .. "\n" .. item.task.revision)
-	elseif item and (action == "go" or action == "resume" or action == "retry") then
+	elseif item and not item.row.lifecycle and (action == "resume" or action == "retry") then
 		sendRow(ui, action, item.row)
 	end
 end
