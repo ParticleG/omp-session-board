@@ -160,6 +160,16 @@ tracked without asking, except in-memory ones (`omp --no-session`: no session fi
 resume; `/board on` still tracks one. `/board off` still opts a session out. Tracking is stored in the session, so
 `omp --resume` continues it.
 
+Tracking also publishes structured [task progress](docs/contract.md#task-progress) to the session file.
+The Writer updates tasks and columns together. It can report unfinished work from a previous turn even
+after the agent stops. A tracked preset without prompt columns now also uses the Writer. Untracked
+sessions do not. The classic board displays preset columns, not the new task list.
+
+For tasks without preset commands, Git or raw columns, set `trackingMode` to `actions` in `v1/config.json`
+before starting tracking with the new extension. `autoTrackActions` is a separate opt-in; leave `autoTrack`
+off so an older extension cannot start full tracking. Existing tracked sessions keep their mode until
+tracking is stopped. Older backends ignore actions-only board requests.
+
 ## Settings
 
 The gear opens Tern-style preferences, with search: in place of the board (**Full page**, the default) or as a

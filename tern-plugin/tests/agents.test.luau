@@ -145,6 +145,16 @@ do
 	check("the state file itself is left as it was", s.activity == "done")
 	agents.observe(m, { raw(11, "idle", { alert = true }) }, T)
 	check("an agreeing state keeps the state file's since", board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1].since == iso)
+	s.activity = "failed"
+	s.pane = 3
+	for _, alert in { true, false } do
+		agents.observe(m, { raw(11, "idle", { alert = alert }) }, T)
+		local failure = board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1]
+		check("failed runs survive the idle or done feed and still follow pane changes",
+			failure.activity == "failed" and failure.since == iso and failure.pane == 11)
+	end
+	agents.observe(m, { raw(11, "working") }, T + 1)
+	check("a new run takes over after a failure", board.with_agents({ s }, agents.rows(m), omp_of, T + 1, true)[1].activity == "working")
 end
 
 do
@@ -161,7 +171,7 @@ do
 	local omp_of: board.OmpOf = { [6] = "omp-f", [7] = false }
 	check("ids settle once every pane is known", board.resolved(rows, omp_of))
 	local model = board.build(board.with_agents({}, rows, omp_of, T, true), p, settings, T)
-	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[8].cards[1].session.id == "omp-f")
+	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[9].cards[1].session.id == "omp-f")
 	check("another agent keeps its pane id", model.groups[4].cards[1].session.id == "pane:7")
 end
 
@@ -175,7 +185,7 @@ do
 	check("the daemon fallback never prunes", not board.can_prune(nil, omp_of))
 	local p: board.Prefs = { archived = { ["pane:9"] = true }, seen = {} }
 	local model = board.build(board.with_agents({}, window_rows, omp_of, T, true), p, { keep_exited = true, idle_after_s = 1800 }, T)
-	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[8].cards[1].session.id == "pane:9")
+	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[9].cards[1].session.id == "pane:9")
 end
 
 do

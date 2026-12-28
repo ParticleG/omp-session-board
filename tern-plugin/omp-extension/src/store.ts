@@ -70,7 +70,7 @@ export function writeJsonAtomic(file: string, value: unknown): Promise<void> {
 	return replaceJson(file, value, "shared");
 }
 
-async function replaceJson(file: string, value: unknown, kind: "shared" | "state"): Promise<void> {
+async function replaceJson(file: string, value: unknown, kind: "shared" | "state" | "revision"): Promise<void> {
 	const dir = path.dirname(file);
 	await fs.mkdir(dir, { recursive: true });
 	const tmp = path.join(dir, `.${path.basename(file)}.${process.pid}.${crypto.randomUUID()}.tmp`);
@@ -78,7 +78,7 @@ async function replaceJson(file: string, value: unknown, kind: "shared" | "state
 	try {
 		try {
 			await handle.writeFile(`${JSON.stringify(value, null, "\t")}\n`, "utf8");
-			await handle.sync();
+			if (kind !== "revision") await handle.sync();
 		} finally {
 			await handle.close();
 		}
@@ -89,7 +89,7 @@ async function replaceJson(file: string, value: unknown, kind: "shared" | "state
 				await fs.rename(tmp, file);
 				return;
 			} catch (error) {
-				if (process.platform !== "win32" || kind !== "state" || delay > 256
+				if (process.platform !== "win32" || kind === "shared" || delay > 256
 					|| !(error instanceof Error) || !("code" in error)
 					|| (error.code !== "EPERM" && error.code !== "EBUSY")) throw error;
 				await Bun.sleep(delay);
@@ -120,12 +120,21 @@ export async function readState(paths: BoardPaths, id: string): Promise<SessionS
 	return state;
 }
 
-export function writeState(paths: BoardPaths, state: SessionState): Promise<void> {
-	return replaceJson(sessionFile(paths, state.sessionId), state, "state");
+// The Tern host has no stat or file watcher. This optional, content-free hint lets it
+// skip unchanged transcripts. Publish last: a reader must never cache old data under
+// a new token. The state file remains authoritative, including after a crash.
+function revisionFile(paths: BoardPaths, id: string): string {
+	return path.join(paths.sessions, `.${safeId(id)}.rev`);
+}
+
+export async function writeState(paths: BoardPaths, state: SessionState): Promise<void> {
+	await replaceJson(sessionFile(paths, state.sessionId), state, "state");
+	await replaceJson(revisionFile(paths, state.sessionId), crypto.randomUUID(), "revision");
 }
 
 export async function removeState(paths: BoardPaths, id: string): Promise<void> {
 	await fs.rm(sessionFile(paths, id), { force: true });
+	await fs.rm(revisionFile(paths, id), { force: true });
 }
 
 /** Forgets the writer's conversation: tracking that starts again starts fresh. */

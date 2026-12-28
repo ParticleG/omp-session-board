@@ -32,7 +32,7 @@
 	/* Match the board's status colors, including its distinct To do magenta. */
 	.wgc-plugin-rows {
 		--sb-group: var(--t2);
-		&:has(.wgc-sh[data-id^="group-need"]) { --sb-group: var(--bad-ink); }
+		&:has(.wgc-sh[data-id^="group-need"], .wgc-sh[data-id^="group-failed"]) { --sb-group: var(--bad-ink); }
 		&:has(.wgc-sh[data-id^="group-decide"]) { --sb-group: var(--warn-ink); }
 		&:has(.wgc-sh[data-id^="group-act"]) { --sb-group: var(--ansi5); }
 		&:has(.wgc-sh[data-id^="group-working"]) { --sb-group: var(--accent-ink); }

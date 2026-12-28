@@ -115,6 +115,7 @@ test("every built-in id has a name", () => {
 		...COLUMN_METHODS.flatMap(m => [`methods.${m}.label`, `methods.${m}.detail`]),
 		...COLUMN_SOURCES.flatMap(s => [`sources.${s}.label`, `sources.${s}.detail`]),
 		...groups.flatMap(g => [`groups.${g}.title`, `groups.${g}.legend`]),
+		"card.failed",
 	];
 	expect(keys.filter(k => !en.has(k))).toEqual([]);
 });

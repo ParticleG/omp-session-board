@@ -98,6 +98,10 @@ legend = "待办"
 title = "工作中"
 legend = "工作中"
 
+[groups.failed]
+title = "运行失败"
+legend = "运行失败"
+
 [groups.done]
 title = "已完成"
 legend = "已完成"
@@ -142,6 +146,7 @@ resolved_model = "{role} · {model}"
 [card]
 question = "待回答"
 working = "工作中"
+failed = "运行失败"
 finished = "已完成"
 idle = "空闲"
 exited = "已退出"

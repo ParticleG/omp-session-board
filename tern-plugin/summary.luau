@@ -3,7 +3,7 @@
 local agents = require("./agents")
 local board = require("./board")
 local i18n = require("./i18n")
-local summary = { VERSION = "classic/1", PAGE = 4 }
+local summary = { VERSION = "classic/2", PAGE = 4 }
 
 export type Source = {
 	id: number, name: string, here: boolean, address: string?, connection: string,

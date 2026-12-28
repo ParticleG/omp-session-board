@@ -19,7 +19,7 @@ board.HEARTBEAT_STALE_S = 120
 -- An untracked session's file left by a crash is not shown and is cleaned up after this.
 board.UNTRACKED_GONE_S = 600
 
-export type GroupId = "need" | "decide" | "act" | "working" | "done" | "idle" | "exited" | "archived"
+export type GroupId = "need" | "decide" | "act" | "working" | "failed" | "done" | "idle" | "exited" | "archived"
 
 -- "need" is Tern's own Need you: the agent blocks on the user (a question or
 -- approval dialog, or a prompt Tern could not deliver). "decide" and "act" are
@@ -34,6 +34,7 @@ board.GROUPS = {
 	{ id = "decide", tone = "warning", token = "warning", open = true },
 	{ id = "act", tone = "info", token = "info", open = true },
 	{ id = "working", tone = "accent", token = "accent", open = true },
+	{ id = "failed", tone = "error", token = "error", open = true },
 	{ id = "done", tone = "success", token = "success", open = true },
 	{ id = "idle", tone = "muted", token = "muted", open = false },
 	{ id = "exited", tone = "muted", token = "dim", open = false },
@@ -358,7 +359,7 @@ function board.group(s: Session, prefs: Prefs, settings: Settings, now: number):
 	local attention: string?, ask: string? = nil, nil
 	if s.activity == "waiting" then
 		attention = s.question or i18n.t("session.waiting_for_you")
-	elseif s.tracking then
+	elseif s.tracking and s.activity ~= "failed" then
 		attention, ask = board.attention(s)
 	end
 	if prefs.archived[s.id] then
@@ -371,6 +372,8 @@ function board.group(s: Session, prefs: Prefs, settings: Settings, now: number):
 		return "need", attention, nil
 	elseif s.activity == "working" then
 		return "working", attention, ask
+	elseif s.activity == "failed" then
+		return "failed", nil, nil
 	elseif ask == "act" then
 		return "act", attention, ask
 	elseif ask then
@@ -445,7 +448,7 @@ function board.summary(m: { counts: { [string]: number } }, machine: string?): {
 	end
 	for _, g in board.GROUPS do
 		local n = m.counts[g.id] or 0
-		local shown = g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working"
+		local shown = g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working" or (g.id == "failed" and n > 0)
 		if shown and n > 0 then
 			table.insert(parts, i18n.t("widget.count", { count = n, group = i18n.t("groups." .. g.id .. ".legend") }))
 		end
@@ -455,12 +458,12 @@ function board.summary(m: { counts: { [string]: number } }, machine: string?): {
 	end
 	return {
 		text = table.concat(parts, " · "),
-		tone = if m.counts.need > 0 then "error" elseif m.counts.decide + m.counts.act > 0 then "warn" else nil,
+		tone = if m.counts.need > 0 or (m.counts.failed or 0) > 0 then "error" elseif m.counts.decide + m.counts.act > 0 then "warn" else nil,
 		title = table.concat(lines, "\n"),
 	}
 end
 
-local WIDGET_TONES = { need = "error", decide = "warn", act = "accent", working = "accent", done = "ok" }
+local WIDGET_TONES = { failed = "error", need = "error", decide = "warn", act = "accent", working = "accent", done = "ok" }
 
 board.PREVIEWS = 6
 export type Preview = {
@@ -469,7 +472,7 @@ export type Preview = {
 export type WidgetData = { source: string?, counts: { [string]: number }, rows: { Preview } }
 
 local function reason(c: Card): string?
-	if c.group == "working" then return nil end
+	if c.group == "working" or c.group == "failed" then return nil end
 	-- Neither an agent's last reply nor a raw/command column is a question.
 	if c.group == "need" and c.session.kind == "agent" then return i18n.t("session.waiting_for_you") end
 	if c.ask then
@@ -663,7 +666,12 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 			pane = nil
 		end
 		local activity = if r and from_tern then agents.activity(r) else nil
-		if pane ~= s.pane or (activity and activity ~= s.activity) then
+		-- Tern can report an ended turn as idle or done, but only the backend
+		-- knows it failed. A new run or a blocking question still takes over.
+		if s.activity == "failed" and activity and ENDED[activity] then
+			activity = nil
+		end
+				if pane ~= s.pane or (activity and activity ~= s.activity) then
 			local t = table.clone(s)
 			t.pane = pane
 			if r and activity and activity ~= s.activity then

@@ -81,6 +81,35 @@ do
 	check("editing old settings does not opt sh commands into a new interpreter", config.encode(sample()).commandShell == nil)
 end
 
+do
+	local fresh = config.read({ schema = config.SCHEMA }) :: config.Config
+	check("new sessions do not opt in to Writer or reminders", not fresh.autoTrack and not fresh.notifyForeground and not fresh.notifyBackground)
+	local legacy = config.read({ schema = config.SCHEMA, autoTrack = true }) :: config.Config
+	check("an existing Writer opt-in survives upgrade", legacy.autoTrack and legacy.trackingMode == "full")
+	-- The host's JSON probe substitutes false for a dropped null mode.
+	local invalid = config.read({ schema = config.SCHEMA, autoTrack = true, trackingMode = false }) :: config.Config
+	check("an explicit null mode cannot revive legacy full tracking after saving settings",
+		invalid.trackingMode == "basic" and not invalid.autoTrack and not config.encode(invalid).autoTrack)
+	local malformed = config.read({ schema = config.SCHEMA, trackingMode = "future", autoTrack = true,
+		notifyForeground = "true", notifyBackground = 1 }) :: config.Config
+	check("unknown modes and malformed opt-ins cannot enable analysis or reminders", malformed.trackingMode == "basic"
+		and not malformed.autoTrack and not malformed.notifyForeground and not malformed.notifyBackground)
+	check("an action-only default does not turn on automatic tracking", config.apply(fresh, "trackingMode", "actions") and not fresh.autoTrack)
+	assert(config.apply(fresh, "autoTrack", true) and config.apply(fresh, "notifyBackground", true))
+	local encoded = config.encode(fresh)
+	check("actions-only consent must not start a full preset in a pre-upgrade session", not encoded.autoTrack and encoded.autoTrackActions)
+	local again = config.read(encoded) :: config.Config
+	check("action-only tracking and system reminders round-trip independently", again.trackingMode == "actions"
+		and again.autoTrack and not again.notifyForeground and again.notifyBackground)
+	check("invalid changes leave the current opt-ins alone", not config.apply(again, "trackingMode", "all")
+		and not config.apply(again, "notifyBackground", "false") and again.trackingMode == "actions" and again.notifyBackground)
+	check("manual preset choice does not expand the automatic scope", config.apply(fresh, "trackingMode", "full")
+		and not fresh.autoTrack and not config.encode(fresh).autoTrack)
+	assert(config.apply(again, "trackingMode", "basic"))
+	check("basic clears auto tracking even for old extensions", not config.encode(again).autoTrack and not config.apply(again, "autoTrack", true))
+	check("returning to full requires a separate opt-in", config.apply(again, "trackingMode", "full") and not again.autoTrack)
+end
+
 local c = sample()
 check("read fills column defaults", c.presets[1].columns[2].height == 3 and c.presets[1].columns[2].icon == "note")
 check("unknown keys survive a write", (config.encode(c) :: any).futureKey.kept == true)

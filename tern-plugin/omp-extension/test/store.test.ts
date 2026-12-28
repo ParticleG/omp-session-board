@@ -1,8 +1,29 @@
 import { expect, test } from "bun:test";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
-import { boardRoot } from "../src/store";
+import { newState } from "../src/contract";
+import { boardRoot, boardPaths, readJson, readState, removeState, writeState } from "../src/store";
 import { tempDir } from "./helpers";
+
+test("two changes within one clock tick invalidate the host cache; removal leaves no hint", async () => {
+	const dir = tempDir("sb-revision");
+	try {
+		const paths = boardPaths(dir);
+		const state = newState({ sessionId: "s", title: "Board", cwd: dir, sessionFile: null,
+			backend: { kind: "omp", pid: 1 }, pane: 1, model: "@smol", now: "2026-12-19T00:00:00Z" });
+		const hint = path.join(paths.sessions, ".s.rev");
+		await writeState(paths, state);
+		const first = await readJson(hint);
+		state.activity.state = "waiting";
+		await writeState(paths, state);
+		expect(await readJson(hint)).not.toEqual(first);
+		expect((await readState(paths, "s"))?.activity.state).toBe("waiting");
+		await removeState(paths, "s");
+		expect(await fs.readdir(paths.sessions)).toEqual([]);
+	} finally {
+		await fs.rm(dir, { recursive: true, force: true });
+	}
+});
 
 test("explicit and XDG roots win; preserve an existing HOME board across Windows upgrades", async () => {
 	const dir = tempDir("sb-home");

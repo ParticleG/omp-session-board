@@ -91,6 +91,9 @@ check("parse reads activity", parse(raw("w", { activity = "waiting", question = 
 -- groups from activity
 check("waiting needs you", group_of(parse(raw("a", { activity = "waiting" }))) == "need")
 check("working", group_of(parse(raw("a", { activity = "working" }))) == "working")
+local failed, failureText, ask = board.group(parse(raw("a", { activity = "failed", waiting = "Pick one?", waiting_kind = "decide" })), prefs(), SETTINGS, NOW)
+check("a failed run does not inherit a decision or become done", failed == "failed" and failureText == nil and ask == nil)
+check("untracked runs can fail too", group_of(parse(raw("a", { activity = "failed", tracking = false }))) == "failed")
 check("a fresh finished run is done", group_of(parse(raw("a", { activity = "done" }))) == "done")
 check("a finished run you saw is idle", group_of(parse(raw("a", { activity = "done" })), prefs(nil, { a = iso(60) })) == "idle")
 check("an old finished run is idle", group_of(parse(raw("a", { activity = "done", since_ago = 4000 }))) == "idle")
@@ -138,6 +141,7 @@ local sessions = {
 	parse(raw("idle-1", { activity = "idle", since_ago = 500 })),
 	parse(raw("asks", { activity = "waiting", question = "Approve?" })),
 	parse(raw("busy", { activity = "working" })),
+	parse(raw("error", { activity = "failed" })),
 	parse(raw("done-old", { activity = "done", since_ago = 900 })),
 	parse(raw("done-new", { activity = "done", since_ago = 30 })),
 	parse(raw("gone", { live = false })),
@@ -149,10 +153,11 @@ local order = {}
 for _, g in m.groups do
 	table.insert(order, g.id)
 end
-check("groups in order", table.concat(order, ",") == "need,decide,act,working,done,idle,exited,archived")
-check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done == 2 and m.counts.idle == 1
-	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
-check("done sorted newest first", m.groups[5].cards[1].session.id == "done-new")
+check("groups in order", table.concat(order, ",") == "need,decide,act,working,failed,done,idle,exited,archived")
+check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.failed == 1 and m.counts.done == 2 and m.counts.idle == 1
+	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 8)
+check("failures have a distinct error group", m.groups[5].tone == "error" and m.groups[5].cards[1].session.id == "error")
+check("done sorted newest first", m.groups[6].cards[1].session.id == "done-new")
 check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
 check("a crashed untracked file is marked for cleanup", #m.remove == 1 and m.remove[1] == "crashed")
 
@@ -180,7 +185,7 @@ check("a crash counts from its last heartbeat", r["crashed-old"] == true)
 check("an archived exit is deleted too", r["hidden-old"] == true)
 check("a running session is never deleted, however old", r.running == nil)
 local kept = board.build(exits, prefs(), KEEP7, NOW)
-check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[7].cards[1].session.id == "recent")
+check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[8].cards[1].session.id == "recent")
 check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
 check("with Keep exited off a crash still goes after the retention",
 	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
@@ -192,7 +197,7 @@ do
 	local kept_one = parse(raw("kept", { live = false, ended_ago = 60 }))
 	local m2 = board.build({ deleted, kept_one }, prefs(), SETTINGS, NOW)
 	check("an exited session whose omp file is gone gets no card and is removed, retention or not",
-		m2.counts.exited == 1 and m2.groups[7].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
+		m2.counts.exited == 1 and m2.groups[8].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
 	local hidden = parse(raw("hidden-gone", { live = false, ended_ago = 60 }))
 	hidden.missing = true
 	check("archived ones too", board.build({ hidden }, prefs({ ["hidden-gone"] = true }), SETTINGS, NOW).remove[1] == "hidden-gone")

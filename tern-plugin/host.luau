@@ -114,7 +114,16 @@ local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
 
 local function read_json(path: string, max: number): any
 	local ok, value = pcall(function()
-		return tern.json.decode(tern.fs.read(path, max))
+		local text = tern.fs.read(path, max)
+		local raw = tern.json.decode(text)
+		-- Tern drops null object members. Probe only a missing mode, using the
+		-- decoder to distinguish the top-level key from nested or quoted text.
+		-- Nothing else from the probe is used, including any changed strings.
+		if path == CONFIG_FILE and type(raw) == "table" and raw.trackingMode == nil and string.find(text, ":%s*null") then
+			local probe = tern.json.decode((string.gsub(text, ":%s*null", ":false")))
+			raw.trackingMode = probe.trackingMode
+		end
+		return raw
 	end)
 	return if ok then value else nil
 end
@@ -154,10 +163,11 @@ local function board_settings(): board.Settings
 	}
 end
 
--- Deletes a session's state file and the writer's conversation. Only for a
+-- Deletes a session's state, revision hint and writer conversation. Only for a
 -- session no backend runs for: a live one would write them again.
 local function remove_files(id: string)
 	pcall(tern.fs.remove, SESSIONS .. "/" .. id .. ".json")
+	pcall(tern.fs.remove, SESSIONS .. "/." .. id .. ".rev")
 	pcall(tern.fs.remove, DIR .. "/writers/" .. id .. ".jsonl")
 end
 
@@ -486,7 +496,8 @@ end
 local function request(id: string, action: string, after: (boolean) -> ())
 	write_json(CONTROL .. "/" .. id .. ".json", {
 		schema = "omp-session-board/control@1",
-		action = action,
+		-- A pre-mode backend ignores track-actions; it would treat track as full consent.
+		action = if action == "track" and cfg and cfg.trackingMode == "actions" then "track-actions" else action,
 		at = os.date("!%Y-%m-%dT%H:%M:%S.000Z"),
 	}, after)
 end

@@ -170,6 +170,7 @@ end
 local STATUS = {
 	need = { key = "card.question", tone = "error" },
 	working = { key = "card.working", tone = "accent" },
+	failed = { key = "card.failed", tone = "error" },
 	done = { key = "card.finished", tone = "success" },
 	idle = { key = "card.idle", tone = "muted" },
 	exited = { key = "card.exited", tone = "muted" },
@@ -185,6 +186,8 @@ local function status_of(c: board.Card): { key: string, tone: string }
 		return STATUS.need
 	elseif s.activity == "working" then
 		return STATUS.working
+	elseif s.activity == "failed" then
+		return STATUS.failed
 	elseif c.ask == "act" then
 		-- The turn ended, and the attention column names a step only you can take.
 		return STATUS.act

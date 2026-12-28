@@ -1,6 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import * as fs from "node:fs";
-import type { CommandRunner } from "../src/command";
+import type { CommandResult, CommandRunner } from "../src/command";
 import { type BoardConfig, defaultConfig } from "../src/config";
 import type { ColumnState, SessionState } from "../src/contract";
 import type { Entry } from "../src/delta";
@@ -18,7 +18,7 @@ import { type ModelRunner, type Persisted, type RunnerSpec, Tracker, type Tracke
 import { assistant, git, schemaErrors, tempDir, user } from "./helpers";
 
 /** A writer reply: text, a failure, or a promise of text (to hold an update open). */
-type Reply = string | Error | Promise<string>;
+type Reply = string | Error | Promise<string> | (() => Promise<string>);
 
 interface Harness {
 	tracker: Tracker;
@@ -40,7 +40,7 @@ interface Harness {
 
 const ID = "019a-test-session";
 let clock = Date.parse("2026-11-17T00:00:00.000Z");
-const EMPTY = '{"goal":null,"inProgress":null,"waitingOnMe":null,"next":null}';
+const EMPTY = '{"$tasks":[],"goal":null,"inProgress":null,"waitingOnMe":null,"next":null}';
 
 /** An omp session file on disk, as omp leaves one for a session with a reply. */
 function ompSessionFile(): string {
@@ -53,9 +53,9 @@ function harness(
 	cwd: string,
 	restored: Persisted | null = null,
 	ompFile: string | null = ompSessionFile(),
-	options: Partial<Pick<TrackerDeps, "command" | "log">> = {},
+	options: Pick<TrackerDeps, "git" | "command"> & Partial<Pick<TrackerDeps, "log">> & { paths?: BoardPaths } = {},
 ): Harness {
-	const paths = boardPaths(tempDir("sb-board"));
+	const paths = options.paths ?? boardPaths(tempDir("sb-board"));
 	const config = defaultConfig();
 	const h: Omit<Harness, "tracker" | "read"> = {
 		branch: [],
@@ -95,7 +95,8 @@ function harness(
 					async run(prompt) {
 						h.prompts.push(prompt);
 						h.history.push(`user: ${prompt}`);
-						const reply = (await h.replies.shift()) ?? EMPTY;
+						const next = h.replies.shift();
+						const reply = (await (typeof next === "function" ? next() : next)) ?? EMPTY;
 						if (reply instanceof Error) throw reply;
 						h.history.push(`assistant: ${reply}`);
 						return reply;
@@ -110,6 +111,7 @@ function harness(
 			},
 			persist: p => h.persisted.push(p),
 			log: options.log ?? (() => {}),
+			git: options.git,
 			command: options.command ?? command,
 			sleep: async () => {},
 			retryDelaysMs: [0, 0],
@@ -144,8 +146,8 @@ function col(state: SessionState, id: string): ColumnState {
 	return c;
 }
 
-async function request(paths: BoardPaths, action: "track" | "untrack"): Promise<void> {
-	await writeJsonAtomic(controlFile(paths, ID), { schema: "omp-session-board/control@1", action, at: "2026-11-17T00:00:00.000Z" });
+async function request(paths: BoardPaths, action: "track" | "track-actions" | "untrack" | "retry", mode?: string): Promise<void> {
+	await writeJsonAtomic(controlFile(paths, ID), { schema: "omp-session-board/control@1", action, mode, at: "2026-11-17T00:00:00.000Z" });
 }
 
 describe("presence", () => {
@@ -164,9 +166,10 @@ describe("presence", () => {
 		});
 
 		await h.tracker.onInput("please do X");
-		await h.tracker.onActivity("waiting", "Pick A or B?");
+		await h.tracker.onWait("ask:1", "Pick A or B?");
 		state = await h.read();
 		expect(state.activity).toMatchObject({ state: "waiting", question: "Pick A or B?" });
+		await h.tracker.onWait("ask:1", null);
 		h.branch.push(user("please do X"), assistant("Did X.\nMore detail."));
 		await h.tracker.onRunEnd();
 		state = await h.read();
@@ -205,7 +208,7 @@ describe("presence", () => {
 		const dir = repo();
 		const first = harness(dir);
 		await first.tracker.start();
-		await first.tracker.onActivity("waiting", "A or B?");
+		await first.tracker.onWait("ask:1", "A or B?");
 		await first.read();
 		const again = new Tracker(
 			{
@@ -233,7 +236,7 @@ describe("tracking", () => {
 		const h = harness(repo());
 		await h.tracker.start();
 		h.replies.push(
-			JSON.stringify({ goal: { kind: "decide", text: "g" }, inProgress: "idle", waitingOnMe: { kind: "act", text: "Run `make deploy`." }, next: "n" }),
+			JSON.stringify({ $tasks: [], goal: { kind: "decide", text: "g" }, inProgress: "idle", waitingOnMe: { kind: "act", text: "Run `make deploy`." }, next: "n" }),
 		);
 		await h.tracker.enable(null);
 		let state = await h.read();
@@ -246,7 +249,7 @@ describe("tracking", () => {
 		state = await h.read();
 		expect(col(state, "waitingOnMe")).toMatchObject({ attentionKind: "act", status: "fresh" });
 
-		h.replies.push(JSON.stringify({ waitingOnMe: { kind: "none", text: "none" } }));
+		h.replies.push(JSON.stringify({ $tasks: [], waitingOnMe: { kind: "none", text: "none" } }));
 		await h.tracker.onRunEnd();
 		expect(col(await h.read(), "waitingOnMe")).toMatchObject({ text: "none", attentionKind: "none" });
 	});
@@ -255,7 +258,7 @@ describe("tracking", () => {
 		const dir = repo();
 		const h = harness(dir);
 		await h.tracker.start();
-		h.replies.push('{"goal":"Build the board","inProgress":"idle","waitingOnMe":"none","next":"wait"}');
+		h.replies.push('{"$tasks":[],"goal":"Build the board","inProgress":"idle","waitingOnMe":"none","next":"wait"}');
 		await h.tracker.enable(null);
 		let state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
@@ -276,7 +279,7 @@ describe("tracking", () => {
 		fs.writeFileSync(`${dir}/b.txt`, "b\n");
 		git(dir, "add", "b.txt");
 		git(dir, "commit", "-q", "-m", "add b");
-		h.replies.push('{"goal":null,"inProgress":"committing","waitingOnMe":"none","next":"open PR"}');
+		h.replies.push('{"$tasks":[],"goal":null,"inProgress":"committing","waitingOnMe":"none","next":"open PR"}');
 		await h.tracker.onRunEnd();
 		state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
@@ -332,7 +335,7 @@ describe("tracking", () => {
 	test("a failing writer marks the behind prompt columns failed, then recovers", async () => {
 		const h = harness(repo());
 		await h.tracker.start();
-		h.replies.push('{"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}');
+		h.replies.push('{"$tasks":[],"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}');
 		await h.tracker.enable(null);
 		await h.read();
 		h.replies.push("not json", new Error("rate limited"));
@@ -346,7 +349,7 @@ describe("tracking", () => {
 		expect(col(state, "goal").text).toBe("G");
 
 		// The turn ending within the retry wait waits with it; the retry covers that turn too.
-		h.replies.push('{"goal":null,"inProgress":"back","waitingOnMe":null,"next":null}');
+		h.replies.push('{"$tasks":[],"goal":null,"inProgress":"back","waitingOnMe":null,"next":null}');
 		await h.tracker.onRunEnd();
 		clock = Date.parse(state.writer.retryAt ?? "");
 		await h.tracker.heartbeat();
@@ -416,7 +419,7 @@ describe("tracking", () => {
 			],
 		});
 		h.config.activePreset = "mine";
-		h.replies.push('{"goal":null,"risks":"none yet"}');
+		h.replies.push('{"$tasks":[],"goal":null,"risks":"none yet"}');
 		await h.tracker.heartbeat();
 		const state = await h.read();
 		expect(schemaErrors(state)).toEqual([]);
@@ -453,8 +456,616 @@ describe("tracking", () => {
 	});
 });
 
+describe("task analysis", () => {
+	const noRepo = async () => ({ code: 1, stdout: "", stderr: "not a repository" });
+	const build = {
+		id: "build", title: "Release", goal: "Build, test and deploy", status: "continue", owner: "agent",
+		next: "Test", delivered: ["Build"], remaining: ["Test", "Deploy"], evidence: "Build committed",
+	};
+	const approval = {
+		id: "approval", title: "Region", goal: "Select a region", status: "decide", owner: "me",
+		next: "Pick a region", delivered: [], remaining: ["Pick a region"], evidence: "Which region?",
+	};
+
+	test("actions-only waits for a transcript and keeps each scope decision on the selected branch", async () => {
+		const h = harness(tempDir("sb-empty-actions"));
+		h.config.autoTrack = true;
+		h.config.trackingMode = "actions";
+		h.branch.push({ type: "custom", id: "settings" });
+		await h.tracker.start();
+		expect((await h.read()).tasks).toBeUndefined();
+		expect(h.prompts).toEqual([]);
+		h.branch.push(assistant("Build committed"));
+		h.replies.push(JSON.stringify({ $tasks: [build] }));
+		await h.tracker.onRunEnd();
+		expect((await h.read()).tasks?.items).toMatchObject([build]);
+		h.persisted.length = 0;
+		await h.tracker.resetContext(true);
+		expect(h.persisted.at(-1)).toMatchObject({ enabled: true, trackingMode: "actions" });
+		await h.tracker.disable();
+		h.persisted.length = 0;
+		await h.tracker.resetContext(true);
+		expect(h.persisted.at(-1)?.enabled).toBe(false);
+	});
+
+	test("basic stays private; manual actions reads the first tail but never runs columns or records messages", async () => {
+		const h = harness(tempDir("sb-actions"), null, ompSessionFile(), {
+			git: async () => { throw new Error("unexpected git access"); },
+		});
+		h.config.trackingMode = "basic";
+		h.config.autoTrack = true;
+		h.config.activePreset = "review";
+		h.branch.push(user("Build, test and deploy"), assistant("Build committed"));
+		await h.tracker.start();
+		await request(h.paths, "track", "typo");
+		await h.tracker.heartbeat();
+		expect(await h.read()).toMatchObject({ tracking: false, trackingMode: "basic", writer: { state: "disabled" } });
+		expect(h.prompts).toEqual([]);
+		h.replies.push(JSON.stringify({ $tasks: [build] }));
+		await request(h.paths, "track-actions");
+		await Promise.all([h.tracker.applyControl(), h.tracker.heartbeat()]);
+		const state = await h.read();
+		expect(schemaErrors(state)).toEqual([]);
+		expect(state).toMatchObject({
+			trackingMode: "actions", tracking: true, preset: null, columns: [], messages: { items: [] },
+			writer: { coveredTurn: 0, lastDelta: { fromEntry: null, entries: 2 } },
+			tasks: { version: 1, items: [build] },
+		});
+		expect(h.prompts).toHaveLength(1);
+		expect(h.prompts[0]).toContain("Build, test and deploy");
+		expect(h.prompts[0]).not.toContain("## Columns");
+		expect(h.persisted.at(-1)?.trackingMode).toBe("actions");
+		h.config.trackingMode = "full";
+		await h.tracker.onInput("Don't store me as raw input");
+		await h.tracker.heartbeat();
+		await h.tracker.onRunEnd();
+		await h.read();
+		expect(h.prompts).toHaveLength(1);
+		h.branch.push(assistant("Waiting for CI"));
+		await h.tracker.onRunEnd();
+		expect((await h.read()).messages.items).toEqual([]);
+		expect(h.commands).toEqual([]);
+		expect(h.prompts).toHaveLength(2);
+		expect(h.prompts[1]).not.toContain("Don't store me as raw input");
+		await request(h.paths, "untrack");
+		await h.tracker.applyControl();
+		const cleared = await h.read();
+		expect(cleared).toMatchObject({ trackingMode: "basic", tracking: false, writer: { state: "disabled", lastDelta: null } });
+		expect(cleared.tasks).toBeUndefined();
+		expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
+	});
+
+	test("one writer serves custom columns and independent tasks; omission, repeated results and resolution preserve unrelated items", async () => {
+		const h = harness(tempDir("sb-custom"), null, ompSessionFile(), { git: noRepo });
+		h.config.presets[0]!.columns = [{ ...h.config.presets[0]!.columns[0]!, id: "tasks" }];
+		h.branch.push(user("Build, test and deploy"), assistant("Build committed. Which region?"));
+		h.replies.push(JSON.stringify({ tasks: "Custom column text", $tasks: [build, approval] }));
+		await h.tracker.start();
+		await h.tracker.enable(null, "full");
+		const first = await h.read();
+		expect(first.trackingMode).toBe("full");
+		expect(col(first, "tasks").text).toBe("Custom column text");
+		expect(first.tasks?.items).toMatchObject([build, approval]);
+		expect(h.prompts).toHaveLength(1);
+		h.config.presets[0]!.columns = [];
+		await h.tracker.heartbeat();
+		await h.read();
+		expect(h.prompts).toHaveLength(1);
+		h.branch.push(user("What time is it?"), assistant("Noon"));
+		h.replies.push(JSON.stringify({ $tasks: [build] }));
+		await h.tracker.onRunEnd();
+		const repeated = await h.read();
+		expect(repeated.tasks?.items).toEqual(first.tasks!.items);
+		expect(repeated.tasks?.updatedAt).not.toBe(first.tasks!.updatedAt);
+		const selected = { ...approval, status: "completed", owner: "none", next: "", remaining: [], delivered: ["EU"], evidence: "Use EU" };
+		h.branch.push(user("Use EU"));
+		h.replies.push(JSON.stringify({ $tasks: [selected] }));
+		await h.tracker.onRunEnd();
+		const done = await h.read();
+		expect(done.tasks?.items[0]).toEqual(first.tasks!.items[0]);
+		expect(done.tasks?.items[1]).toMatchObject({ ...selected, updatedAt: done.tasks?.updatedAt });
+		expect(done.tasks?.items[1]?.updatedAt).not.toBe(first.tasks!.items[1]!.updatedAt);
+		expect(h.prompts).toHaveLength(3);
+		expect(h.prompts[2]).toContain("USER: Use EU");
+		expect(h.prompts[2]).not.toContain("What time is it?");
+		expect(schemaErrors(done)).toEqual([]);
+	});
+
+	test("an interruption before append preserves the same branch's tasks, columns and Writer history", async () => {
+		const h = harness(tempDir("sb-before-append"), null, ompSessionFile(), { git: noRepo });
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		await h.read();
+		await h.tracker.onInput("Build it");
+		h.branch.push(user("Build it"), assistant("Build committed"));
+		h.replies.push(JSON.stringify({ goal: "Release", $tasks: [build] }));
+		await h.tracker.onRunEnd();
+		const first = await h.read();
+		await h.tracker.onInput("Never appended");
+		await h.tracker.onRunStart();
+		await h.tracker.onRunInterrupted();
+		await h.tracker.shutdown();
+
+		const resumed = harness(first.cwd, h.persisted.at(-1), first.sessionFile, { git: noRepo, paths: h.paths });
+		resumed.branch.push(...h.branch);
+		await resumed.tracker.start();
+		const restored = await resumed.read();
+		expect(restored.messages).toEqual(first.messages);
+		expect(col(restored, "decided").items).toEqual(col(first, "decided").items);
+		expect(restored.tasks).toEqual(first.tasks);
+		expect(restored.tasks?.items).toMatchObject([build]);
+		expect(col(restored, "goal")).toMatchObject({ text: "Release", status: "stale" });
+		expect(restored.writer.lastDelta).toEqual(first.writer.lastDelta);
+		expect(fs.existsSync(writerFile(h.paths, ID))).toBe(true);
+		expect(resumed.prompts).toEqual([]);
+	});
+
+	test("a refused request replays context but cannot use an old instruction to pause a task", async () => {
+		const h = harness(tempDir("sb-replay"));
+		h.branch.push(user("Pause deployment"), user("Resume deployment"), assistant("Build committed"));
+		h.replies.push(JSON.stringify({ $tasks: [build] }));
+		await h.tracker.start();
+		await h.tracker.enable(null, "actions");
+		const first = await h.read();
+		h.branch.push(user("Status?"), assistant("Testing now"));
+		const paused = { ...build, status: "paused", owner: "none", evidence: "Pause deployment" };
+		const testing = { ...build, status: "active", evidence: "Testing now" };
+		h.replies.push(new Error("413 too large"), JSON.stringify({ $tasks: [paused] }), JSON.stringify({ $tasks: [testing] }));
+		await h.tracker.onRunEnd();
+		const updated = await h.read();
+		expect(h.prompts[1]).not.toContain("Pause deployment");
+		expect(h.prompts[2]).toContain("USER: Pause deployment");
+		expect(h.prompts[3]).toContain("evidence for build");
+		expect(updated.tasks?.items).toMatchObject([testing]);
+		expect(updated.writer.lastDelta).toMatchObject({ fromEntry: first.writer.lastDelta!.toEntry, toEntry: h.branch.at(-1)!.id, entries: 2 });
+	});
+
+	test("a failed analysis preserves tasks, columns, cursor and history until explicit retry succeeds", async () => {
+		const h = harness(tempDir("sb-retry"), null, ompSessionFile(), { git: noRepo });
+		h.branch.push(assistant("Build committed"));
+		h.replies.push(JSON.stringify({ goal: "Build", $tasks: [build] }));
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		const first = await h.read();
+		const history = [...h.history];
+		h.branch.push(user("Pause deployment"));
+		const bogus = JSON.stringify({ goal: "unpublished", $tasks: [{ ...build, status: "paused", owner: "none", evidence: "fake" }] });
+		h.replies.push(bogus, bogus, bogus);
+		await h.tracker.onRunEnd();
+		const failed = await h.read();
+		expect(failed.activity.state).toBe("done");
+		expect(failed.writer).toMatchObject({ state: "failed", lastDelta: first.writer.lastDelta, coveredTurn: 0 });
+		expect(failed.tasks).toEqual(first.tasks);
+		expect(col(failed, "goal")).toMatchObject({ status: "failed", text: "Build" });
+		expect(h.history).toEqual(history);
+		const paused = { ...build, status: "paused", owner: "none", evidence: "Pause deployment" };
+		h.replies.push(JSON.stringify({ $tasks: [paused] }));
+		await request(h.paths, "retry");
+		await h.tracker.applyControl();
+		const retried = await h.read();
+		expect(retried.writer).toMatchObject({ state: "idle", retryAt: null, coveredTurn: 1 });
+		expect(retried.tasks?.items[0]).toMatchObject(paused);
+		expect(h.prompts.at(-1)).toContain("USER: Pause deployment");
+		await request(h.paths, "retry");
+		await h.tracker.applyControl();
+		await h.read();
+		expect(h.prompts).toHaveLength(5);
+	});
+
+	test("an older result rolls back; a failed run and a cancellation do not close or refresh tasks", async () => {
+		const h = harness(tempDir("sb-order"));
+		h.config.autoTrack = true;
+		h.config.trackingMode = "actions";
+		h.branch.push(assistant("Build committed"));
+		h.replies.push(JSON.stringify({ $tasks: [build] }));
+		await h.tracker.start();
+		await h.read();
+		const pending = Promise.withResolvers<string>();
+		const started = Promise.withResolvers<void>();
+		h.branch.push(user("Pause deployment"));
+		h.replies.push(() => { started.resolve(); return pending.promise; });
+		await h.tracker.onRunEnd();
+		await started.promise;
+		h.branch.push(user("Cancel deployment"));
+		const abandoned = { ...build, status: "abandoned", owner: "none", remaining: [], next: "", evidence: "Cancel deployment" };
+		h.replies.push(JSON.stringify({ $tasks: [abandoned] }));
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		pending.resolve(JSON.stringify({ $tasks: [{ ...build, status: "paused", owner: "none", evidence: "Pause deployment" }] }));
+		const latest = await h.read();
+		expect(latest.tasks?.items[0]).toMatchObject(abandoned);
+		expect(h.history).toHaveLength(4);
+		for (const failed of [true, false]) {
+			await h.tracker.onRunStart();
+			await h.tracker.onRunInterrupted(failed);
+			const state = await h.read();
+			expect(state.activity.state).toBe(failed ? "failed" : "idle");
+			expect(state.writer.invalidatedThrough).toBe(latest.turn);
+			expect(state.tasks).toEqual(latest.tasks);
+		}
+		expect(h.prompts).toHaveLength(3);
+	});
+
+	test("archive and resume keep actions with no extra call; branch rollback and clear cannot revive discarded tasks", async () => {
+		const h = harness(tempDir("sb-reopen"));
+		h.branch.push(assistant("Build committed"));
+		h.replies.push(JSON.stringify({ $tasks: [build] }));
+		await h.tracker.start();
+		await h.tracker.enable(null, "actions");
+		const first = await h.read();
+		await h.tracker.shutdown();
+		const resumed = harness(first.cwd, h.persisted.at(-1), first.sessionFile, { paths: h.paths });
+		resumed.branch.push(...h.branch);
+		await resumed.tracker.start();
+		expect(await resumed.read()).toMatchObject({ trackingMode: "actions", tasks: first.tasks });
+		expect(resumed.prompts).toEqual([]);
+		await resumed.tracker.shutdown();
+		const moved = harness(first.cwd, resumed.persisted.at(-1), first.sessionFile, { paths: h.paths });
+		moved.branch.push({ id: "discarded", type: "branch_summary", summary: "Build committed" }, assistant("Which region?"));
+		moved.replies.push(JSON.stringify({ $tasks: [approval] }));
+		await moved.tracker.start();
+		expect((await moved.read()).tasks?.items).toMatchObject([approval]);
+		expect(moved.prompts[0]).not.toContain("Build committed");
+		await moved.tracker.resetContext();
+		const cleared = await moved.read();
+		expect(cleared.tasks).toBeUndefined();
+		expect(cleared.trackingMode).toBe("actions");
+		expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
+	});
+
+	test("legacy card waits for the next normal update, then gets a bounded first task analysis", async () => {
+		const h = harness(tempDir("sb-legacy"), null, ompSessionFile(), { git: noRepo });
+		h.branch.push(assistant("Build committed"));
+		await h.tracker.start();
+		h.replies.push('{"goal":"Build","waitingOnMe":"none","$tasks":[]}');
+		await h.tracker.enable(null);
+		const state = await h.read();
+		await h.tracker.shutdown();
+		delete state.tasks;
+		delete state.trackingMode;
+		expect(schemaErrors(state)).toEqual([]);
+		await writeJsonAtomic(sessionFile(h.paths, ID), state);
+		const legacy = h.persisted.at(-1)!;
+		delete legacy.trackingMode;
+		const resumed = harness(state.cwd, legacy, state.sessionFile, { git: noRepo, paths: h.paths });
+		resumed.config.trackingMode = "actions";
+		resumed.branch.push(...h.branch);
+		await resumed.tracker.start();
+		const restored = await resumed.read();
+		expect(restored.trackingMode).toBe("full");
+		expect(col(restored, "goal").text).toBe("Build");
+		expect(resumed.prompts).toEqual([]);
+		resumed.replies.push(JSON.stringify({ $tasks: [build] }));
+		resumed.branch.push(user("Status?"));
+		await resumed.tracker.onRunEnd();
+		expect((await resumed.read()).tasks?.items).toMatchObject([build]);
+		expect(resumed.prompts).toHaveLength(1);
+		expect(resumed.prompts[0]).toContain("ASSISTANT: Build committed");
+	});
+});
+
+describe("run lifecycle", () => {
+	const decision = '{"$tasks":[],"waitingOnMe":{"kind":"decide","text":"Ship?"}}';
+	const manual = '{"$tasks":[],"waitingOnMe":{"kind":"act","text":"Deploy."}}';
+	const noRepo = async () => ({ code: 1, stdout: "", stderr: "not a git repository" });
+
+	async function started(): Promise<Harness> {
+		const h = harness(tempDir("sb-plain"), null, ompSessionFile(), { git: noRepo });
+		await h.tracker.start();
+		h.replies.push(decision);
+		await h.tracker.enable(null);
+		expect(col(await h.read(), "waitingOnMe")).toMatchObject({ status: "fresh", attentionKind: "decide" });
+		return h;
+	}
+
+	test("an interruption invalidates attention through re-layout and restart without advancing the turn", async () => {
+		const h = await started();
+		await h.tracker.onRunStart();
+		expect(col(await h.read(), "waitingOnMe").status).toBe("stale");
+		await h.tracker.onWait("ask:1", "Keep going?");
+		await h.tracker.onRunInterrupted();
+		h.config.presets[0]!.name = "Renamed";
+		await h.tracker.heartbeat();
+		const state = await h.read();
+		expect(state).toMatchObject({ turn: 0, activity: { state: "idle", question: null, message: null } });
+		expect(col(state, "waitingOnMe")).toMatchObject({ status: "stale", text: "Ship?" });
+		expect(h.prompts).toHaveLength(1);
+
+		await h.tracker.shutdown();
+		expect(await readState(h.paths, ID)).toMatchObject({ live: false, tern: { pane: null } });
+		const resumed = harness(state.cwd, h.persisted.at(-1), state.sessionFile, { git: noRepo, paths: h.paths });
+		await resumed.tracker.start();
+		await resumed.tracker.heartbeat();
+		expect(col(await resumed.read(), "waitingOnMe").status).toBe("stale");
+		expect(resumed.prompts).toEqual([]);
+		resumed.replies.push(EMPTY, manual);
+		await resumed.tracker.onRunStart();
+		await resumed.tracker.onRunEnd();
+		expect(col(await resumed.read(), "waitingOnMe")).toMatchObject({ status: "stale", coversTurn: 0 });
+		await resumed.tracker.onRunStart();
+		await resumed.tracker.onRunEnd();
+		expect(col(await resumed.read(), "waitingOnMe")).toMatchObject({ status: "fresh", attentionKind: "act", coversTurn: 2 });
+	});
+
+	test("a failed writer can retry after restart without null confirming a cancelled decision", async () => {
+		const h = await started();
+		await h.tracker.onRunStart();
+		await h.tracker.onRunInterrupted();
+		h.replies.push(new Error("503 busy"));
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		const failed = await h.read();
+		expect(failed).toMatchObject({ turn: 1, activity: { state: "done" }, writer: { state: "failed", coveredTurn: 0 } });
+		expect(schemaErrors(failed)).toEqual([]);
+		await h.tracker.shutdown();
+
+		const resumed = harness(failed.cwd, h.persisted.at(-1), failed.sessionFile, { git: noRepo, paths: h.paths });
+		resumed.replies.push(EMPTY, manual);
+		await resumed.tracker.start();
+		expect((await resumed.read()).writer.retryAt).toBe(failed.writer.retryAt);
+		clock = Date.parse(failed.writer.retryAt!);
+		await resumed.tracker.heartbeat();
+		const retried = await resumed.read();
+		expect(retried.writer).toMatchObject({ state: "idle", coveredTurn: 1, retryAt: null });
+		expect(resumed.prompts[0]).not.toContain("Now: Ship?");
+		expect(col(retried, "waitingOnMe")).toMatchObject({ status: "stale", text: "Ship?", coversTurn: 0 });
+		expect(schemaErrors(retried)).toEqual([]);
+
+		await resumed.tracker.onRunStart();
+		await resumed.tracker.onRunEnd();
+		expect(col(await resumed.read(), "waitingOnMe")).toMatchObject({ status: "fresh", text: "Deploy.", coversTurn: 2 });
+	});
+
+	test("shutdown during the initial writer update does not suspend it on resume", async () => {
+		const h = harness(tempDir("sb-plain"), null, ompSessionFile(), { git: noRepo });
+		const writing = Promise.withResolvers<void>();
+		const pending = Promise.withResolvers<string>();
+		await h.tracker.start();
+		h.replies.push(() => {
+			writing.resolve();
+			return pending.promise;
+		});
+		await h.tracker.enable(null);
+		await writing.promise;
+		await h.tracker.shutdown();
+		pending.resolve(decision);
+		const exited = await h.read();
+		expect(exited).toMatchObject({ live: false, turn: 0, activity: { state: "idle" }, writer: { state: "idle" } });
+		expect(col(exited, "waitingOnMe").status).toBe("pending");
+		expect(schemaErrors(exited)).toEqual([]);
+
+		const resumed = harness(exited.cwd, h.persisted.at(-1), exited.sessionFile, { git: noRepo, paths: h.paths });
+		resumed.replies.push(manual);
+		await resumed.tracker.start();
+		const ready = await resumed.read();
+		expect(col(ready, "waitingOnMe")).toMatchObject({ status: "fresh", text: "Deploy.", coversTurn: 0 });
+		expect(schemaErrors(ready)).toEqual([]);
+	});
+
+	test("a tree move retains only recorded inputs on the selected branch, even with repeated text", async () => {
+		const h = harness(tempDir("sb-plain"), null, ompSessionFile(), { git: noRepo });
+		h.branch.push(user("Before tracking"), user("Repeat"));
+		await h.tracker.start();
+		h.replies.push(decision);
+		await h.tracker.enable(null);
+		await h.read();
+		await h.tracker.onInput("  Repeat  ");
+		await h.tracker.onRunStart();
+		h.branch.push(user("Repeat"), assistant("Kept reply"));
+		await h.tracker.onRunEnd();
+		const kept = await h.read();
+		const fork = h.branch.length;
+
+		await h.tracker.onInput("Repeat");
+		await h.tracker.onInput("Abandoned");
+		await h.tracker.onRunStart();
+		h.branch.push(user("Repeat"), user("Abandoned"), assistant("Old branch"));
+		h.replies.push(manual);
+		await h.tracker.onRunEnd();
+		expect(col(await h.read(), "waitingOnMe").text).toBe("Deploy.");
+
+		h.branch.splice(fork, h.branch.length - fork, user("Repeat"), user("Unrecorded"), assistant("Other branch"));
+		await h.tracker.resetContext(true);
+		const moved = await h.read();
+		expect(moved.messages.items).toEqual(kept.messages.items);
+		expect(col(moved, "decided").items).toEqual([{ text: "Repeat", detail: null, icon: "user", at: kept.messages.items[0]!.at }]);
+		expect(moved.writer).toMatchObject({ state: "idle", lastDelta: null, retryAt: null });
+		expect(col(moved, "waitingOnMe")).toMatchObject({ status: "pending", text: null });
+		expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
+		expect(schemaErrors(moved)).toEqual([]);
+
+		await h.tracker.onRunStart();
+		h.branch.push(assistant("New answer"));
+		await h.tracker.onRunEnd();
+		await h.read();
+		expect(h.prompts.at(-1)).toContain("## Human messages since last update (verbatim)\n- Repeat\n\n## Git");
+		expect(h.prompts.at(-1)).not.toContain("Abandoned");
+		expect(h.prompts.at(-1)).not.toContain("Deploy.");
+		await h.tracker.resetContext();
+		const cleared = await h.read();
+		expect(cleared.messages).toEqual({ items: [], dropped: 0 });
+		expect(schemaErrors(cleared)).toEqual([]);
+	});
+
+	test("an interrupted submission without an entry cannot bind to a pre-tracking duplicate on resume", async () => {
+		const h = harness(tempDir("sb-unlinked"), null, ompSessionFile(), { git: noRepo });
+		h.branch.push(user("Repeat"), assistant("Shared answer"));
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		const first = await h.read();
+		await h.tracker.onInput("Repeat");
+		await h.tracker.onRunStart();
+		await h.tracker.onRunInterrupted();
+		await h.tracker.shutdown();
+		const resumed = harness(first.cwd, h.persisted.at(-1), first.sessionFile, { git: noRepo, paths: h.paths });
+		resumed.branch.push(...h.branch, assistant("Selected answer"));
+		await resumed.tracker.start();
+		const moved = await resumed.read();
+		expect(moved.messages.items).toEqual([]);
+		expect(col(moved, "decided").items).toEqual([]);
+		expect(resumed.prompts).toEqual([]);
+	});
+
+	for (const outcome of ["aborted", "failed", "writer failed"] as const) {
+		test(`resume drops linked inputs after a shared cursor when a run ${outcome}`, async () => {
+			const h = await started();
+			await h.tracker.onInput("Kept");
+			h.branch.push(user("Kept"), assistant("Shared answer"));
+			await h.tracker.onRunEnd();
+			const shared = await h.read();
+			const fork = h.branch.length;
+			await h.tracker.onInput("Discarded");
+			await h.tracker.onRunStart();
+			h.branch.push(user("Discarded"));
+			if (outcome === "writer failed") {
+				h.branch.push(assistant("Other answer"));
+				h.replies.push(new Error("503 busy"));
+				await h.tracker.onRunEnd();
+			} else {
+				await h.tracker.onRunInterrupted(outcome === "failed");
+			}
+			const old = await h.read();
+			expect(old.messages.items.at(-1)!.entryId).toBe(h.branch[fork]!.id);
+			expect(old.writer.lastDelta).toEqual(shared.writer.lastDelta);
+			await h.tracker.shutdown();
+
+			const resumed = harness(old.cwd, h.persisted.at(-1), old.sessionFile, { git: noRepo, paths: h.paths });
+			resumed.branch.push(...h.branch.slice(0, fork), assistant("Selected answer"));
+			const columns = resumed.config.presets[0]!.columns;
+			columns.push({ ...columns[0]!, method: "command", id: "echo", command: "cat", source: "user_messages" });
+			columns[0]!.source = "user_messages";
+			await resumed.tracker.start();
+			const moved = await resumed.read();
+			expect(moved.messages).toEqual(shared.messages);
+			expect(col(moved, "decided").items).toEqual(col(shared, "decided").items);
+			if (outcome !== "writer failed") expect(resumed.prompts).toEqual([]);
+			await resumed.tracker.onRunStart();
+			resumed.branch.push(assistant("New reply"));
+			await resumed.tracker.onRunEnd();
+			await resumed.read();
+			expect(resumed.commands.at(-1)?.stdin).toBe("Kept");
+			expect(resumed.commands.every(c => !c.stdin.includes("Discarded"))).toBe(true);
+			expect(resumed.prompts.at(-1)).toContain("Kept");
+			expect(resumed.prompts.join("\n")).not.toContain("Discarded");
+		});
+	}
+
+	test("resuming an omitted or invalidated attention column costs nothing; a new prompt still runs", async () => {
+		for (const kind of ["first omission", "later omission", "interrupted"]) {
+			const h = harness(tempDir("sb-plain"), null, ompSessionFile(), { git: noRepo });
+			h.replies.push(kind === "first omission" ? '{"$tasks":[]}' : decision);
+			await h.tracker.start();
+			await h.tracker.enable(null);
+			await h.read();
+			if (kind !== "first omission") {
+				if (kind === "interrupted") await h.tracker.onRunInterrupted();
+				h.replies.push(kind === "interrupted" ? EMPTY : '{"$tasks":[]}');
+				await h.tracker.onRunStart();
+				await h.tracker.onRunEnd();
+			}
+			const before = await h.read();
+			await h.tracker.shutdown();
+			const resumed = harness(before.cwd, h.persisted.at(-1), before.sessionFile, { git: noRepo, paths: h.paths });
+			await resumed.tracker.start();
+			const restored = await resumed.read();
+			expect(resumed.prompts).toEqual([]);
+			expect(col(restored, "waitingOnMe")).toMatchObject({ status: "stale", updatedAt: col(before, "waitingOnMe").updatedAt });
+			resumed.config.presets[0]!.columns.push({ ...resumed.config.presets[0]!.columns[0]!, id: "added" });
+			resumed.replies.push('{"$tasks":[],"added":"New result"}');
+			await resumed.tracker.heartbeat();
+			expect(col(await resumed.read(), "added").text).toBe("New result");
+			expect(resumed.prompts).toHaveLength(1);
+		}
+	});
+
+	test("a missing attention key never confirms the previous decision", async () => {
+		const h = await started();
+		h.replies.push('{"$tasks":[],"goal":"review"}');
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		const state = await h.read();
+		expect(state.writer).toMatchObject({ state: "idle", coveredTurn: 1 });
+		expect(col(state, "waitingOnMe")).toMatchObject({ status: "stale", coversTurn: 0, text: "Ship?" });
+	});
+
+	test("a writer still in flight cannot settle a later cancelled run or leave a retry behind", async () => {
+		const h = await started();
+		const pending = Promise.withResolvers<string>();
+		const writing = Promise.withResolvers<void>();
+		h.replies.push(() => {
+			writing.resolve();
+			return pending.promise;
+		});
+		const history = [...h.history];
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		await writing.promise;
+		expect(col(h.tracker.state!, "waitingOnMe").status).toBe("stale");
+		await h.tracker.onRunStart();
+		await h.tracker.onRunInterrupted();
+		pending.resolve(manual);
+		const state = await h.read();
+		expect(state).toMatchObject({ turn: 1, activity: { state: "idle" }, writer: { state: "idle", coveredTurn: 0, retryAt: null } });
+		expect(col(state, "waitingOnMe")).toMatchObject({ status: "stale", text: "Ship?" });
+		expect(h.history).toEqual(history);
+		expect(schemaErrors(state)).toEqual([]);
+	});
+
+	test("retries wait through open runs and a clear drops their context, not the tracking choice", async () => {
+		const h = await started();
+		h.replies.push(new Error("503 unavailable"));
+		await h.tracker.onInput("old input");
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		const failed = await h.read();
+		expect(col(failed, "waitingOnMe").status).toBe("failed");
+		clock = Date.parse(failed.writer.retryAt!);
+		await h.tracker.onRunStart();
+		await h.tracker.onWait("approval:1", "Approve?");
+		await h.tracker.heartbeat();
+		await h.tracker.resetContext();
+		await h.tracker.heartbeat();
+		const cleared = await h.read();
+		expect(cleared).toMatchObject({
+			tracking: true, activity: { state: "idle", question: null, message: null },
+			messages: { items: [] }, writer: { state: "idle", retryAt: null, lastDelta: null },
+		});
+		expect(col(cleared, "waitingOnMe")).toMatchObject({ status: "pending", text: null, attentionKind: null });
+		expect(h.prompts).toHaveLength(2);
+		expect(fs.existsSync(writerFile(h.paths, ID))).toBe(false);
+		await h.tracker.onRunStart();
+		h.replies.push(manual);
+		await h.tracker.onRunEnd();
+		expect(col(await h.read(), "waitingOnMe")).toMatchObject({ status: "fresh", text: "Deploy." });
+		expect(h.prompts.at(-1)).not.toContain("old input");
+		expect(h.prompts.at(-1)).not.toContain("Ship?");
+	});
+
+	test("a late command cannot replace a newer turn's attention or publish after shutdown", async () => {
+		const first = Promise.withResolvers<CommandResult>();
+		const last = Promise.withResolvers<CommandResult>();
+		const replies = [first.promise, Promise.resolve({ ok: true, text: "new", error: null }), last.promise];
+		const h = harness(tempDir("sb-plain"), null, ompSessionFile(), { git: noRepo, command: () => replies.shift()! });
+		const preset = h.config.presets[0]!;
+		preset.columns = [{ ...preset.columns[0]!, method: "command", command: "read-status", attention: true }];
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		first.resolve({ ok: true, text: "old", error: null });
+		expect((await h.read()).columns[0]).toMatchObject({ status: "fresh", coversTurn: 1, text: "new" });
+		await h.tracker.onRunStart();
+		await h.tracker.onRunEnd();
+		await h.tracker.shutdown();
+		last.resolve({ ok: true, text: "late", error: null });
+		const state = await h.read();
+		expect(state).toMatchObject({ live: false, tern: { pane: null } });
+		expect(state.columns[0]).toMatchObject({ status: "stale", coversTurn: 1, text: "new" });
+	});
+});
+
 describe("writer failures", () => {
-	const OK = '{"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}';
+	const OK = '{"$tasks":[],"goal":"G","inProgress":"I","waitingOnMe":"none","next":"N"}';
 
 	async function started(): Promise<Harness> {
 		const h = harness(repo());
@@ -483,7 +1094,7 @@ describe("writer failures", () => {
 	test("a refused request starts the writer's conversation over; the columns keep their values", async () => {
 		const h = await started();
 		h.branch.push(user("a"), assistant("b"));
-		h.replies.push(new Error("400 Invalid request (type=bad_response_status_code)"), '{"inProgress":"after"}');
+		h.replies.push(new Error("400 Invalid request (type=bad_response_status_code)"), '{"$tasks":[],"inProgress":"after"}');
 		await h.tracker.onRunEnd();
 		const state = await h.read();
 		expect(h.history.length).toBe(2);
@@ -556,6 +1167,38 @@ describe("writer failures", () => {
 		expect(state.writer).toMatchObject({ state: "idle", retries: 0, retryAt: null, coveredTurn: state.turn });
 	});
 
+	test("a requested retry during a run waits for its result rather than the old timer", async () => {
+		const h = await started();
+		h.replies.push(new Error("503 busy"));
+		await h.tracker.onRunEnd();
+		const failed = await h.read();
+		const sent = h.prompts.length;
+		await h.tracker.onRunStart();
+		await request(h.paths, "retry");
+		await h.tracker.applyControl();
+		expect((await h.read()).writer.retryAt).not.toBe(failed.writer.retryAt);
+		expect(h.prompts.length).toBe(sent);
+		h.branch.push(assistant("New result"));
+		await h.tracker.onRunEnd();
+		expect((await h.read()).writer.state).toBe("idle");
+		expect(h.prompts.at(-1)).toContain("New result");
+	});
+
+	test("changing model while closed gives a failed session a new retry budget", async () => {
+		const h = await started();
+		h.config.writerRetries = 0;
+		h.replies.push(new Error("503 busy"));
+		await h.tracker.onRunEnd();
+		const failed = await h.read();
+		expect(failed.writer).toMatchObject({ state: "failed", retryAt: null });
+		await h.tracker.shutdown();
+		const resumed = harness(failed.cwd, h.persisted.at(-1), failed.sessionFile, { paths: h.paths });
+		resumed.config.writerModel = "@other";
+		await resumed.tracker.start();
+		expect((await resumed.read()).writer).toMatchObject({ state: "idle", model: "@other", retries: 0 });
+		expect(resumed.models).toEqual(["@other"]);
+	});
+
 	test("another writer model ends a wait", async () => {
 		const h = await started();
 		h.replies.push(new Error("503 auth_unavailable: quota exceeded retry-after-ms=1500000"));
@@ -593,6 +1236,16 @@ describe("board requests and exit", () => {
 		state = await h.read();
 		expect(state.tracking).toBe(true);
 		expect(state.columns.length).toBeGreaterThan(0);
+	});
+
+	test("an actions-only request left while closed never runs the default full preset", async () => {
+		const h = harness(tempDir("sb-closed-actions"));
+		h.branch.push(user("Review the build"));
+		await request(h.paths, "track-actions");
+		await h.tracker.start();
+		expect(await h.read()).toMatchObject({ tracking: true, trackingMode: "actions", preset: null, columns: [] });
+		expect(h.prompts[0]).not.toContain("## Columns");
+		expect(h.commands).toEqual([]);
 	});
 
 	test("a request left while the session was closed applies when it starts", async () => {
@@ -673,7 +1326,7 @@ describe("board requests and exit", () => {
 		for (const [, file] of cases) {
 			const h = harness(repo(), null, file);
 			await h.tracker.start();
-			h.replies.push('{"goal":"g","inProgress":"idle","waitingOnMe":"none","next":"n"}');
+			h.replies.push('{"$tasks":[],"goal":"g","inProgress":"idle","waitingOnMe":"none","next":"n"}');
 			await h.tracker.enable(null);
 			await h.tracker.onRunEnd();
 			await h.read();
@@ -763,38 +1416,49 @@ async function withReader(file: string, run: (release: () => void) => Promise<vo
 	}
 }
 
-test.if(process.platform === "win32")("a persistent lock preserves the previous state and leaves no temporary files", async () => {
+test.if(process.platform === "win32")("a locked snapshot fails without replacing state or advancing its revision", async () => {
 	const h = harness(tempDir("sb-lock"));
 	await h.tracker.start();
 	const prior = await h.read();
-	await withReader(sessionFile(h.paths, ID), async () => {
+	const file = sessionFile(h.paths, ID);
+	const hint = `${h.paths.sessions}/.${ID}.rev`;
+	const rev = fs.readFileSync(hint, "utf8");
+	await withReader(file, async () => {
 		await expect(writeState(h.paths, { ...prior, title: "blocked" })).rejects.toThrow(/EPERM|EBUSY/);
 		expect(await h.read()).toEqual(prior);
+		expect(fs.readFileSync(hint, "utf8")).toBe(rev);
 		expect(fs.readdirSync(h.paths.sessions).filter(name => name.endsWith(".tmp"))).toEqual([]);
 	});
 }, 10_000);
 
-test.if(process.platform === "win32")("queued snapshots stay ordered across a temporary lock", async () => {
-	const errors: string[] = [];
-	const h = harness(tempDir("sb-order"), null, ompSessionFile(), { log: line => errors.push(line) });
-	await h.tracker.start();
-	await withReader(sessionFile(h.paths, ID), async release => {
-		h.tracker.setTitle("first");
-		const first = h.tracker.heartbeat();
-		// A real lock in another process outlives the first rename attempts;
-		// fake timers cannot advance filesystem operations or the reader.
-		const until = Date.now() + 2000;
-		while (!fs.readdirSync(h.paths.sessions).some(n => n.startsWith(`.${ID}.json.`) && n.endsWith(".tmp"))) {
-			if (Date.now() >= until) throw new Error("no pending replacement");
-			await Bun.sleep(2);
-		}
-		h.tracker.setTitle("second");
-		const second = h.tracker.heartbeat();
-		await Bun.sleep(30); // keep the handle across the first rename attempts
-		expect((await readState(h.paths, ID))?.title).toBe("demo");
-		release();
-		await Promise.all([first, second]);
-		expect(errors).toEqual([]);
-		expect((await h.read()).title).toBe("second");
-	});
-}, 10_000);
+for (const part of ["state", "revision"]) {
+	test.if(process.platform === "win32")(`queued snapshots stay ordered across a temporary ${part} lock`, async () => {
+		const errors: string[] = [];
+		const h = harness(tempDir("sb-order"), null, ompSessionFile(), { log: line => errors.push(line) });
+		await h.tracker.start();
+		const file = sessionFile(h.paths, ID);
+		const hint = `${h.paths.sessions}/.${ID}.rev`;
+		const rev = fs.readFileSync(hint, "utf8");
+		const name = part === "state" ? `${ID}.json` : `.${ID}.rev`;
+		await withReader(part === "state" ? file : hint, async release => {
+			h.tracker.setTitle("first");
+			const first = h.tracker.heartbeat();
+			// The other process owns the handle; fake clocks can't drive kernel I/O.
+			const until = Date.now() + 2000;
+			while (!fs.readdirSync(h.paths.sessions).some(n => n.startsWith(`.${name}.`) && n.endsWith(".tmp"))) {
+				if (Date.now() >= until) throw new Error("no pending replacement");
+				await Bun.sleep(2);
+			}
+			h.tracker.setTitle("second");
+			const second = h.tracker.heartbeat();
+			await Bun.sleep(30); // keep the handle across the first rename attempts
+			expect((await readState(h.paths, ID))?.title).toBe(part === "state" ? "demo" : "first");
+			expect(fs.readFileSync(hint, "utf8")).toBe(rev);
+			release();
+			await Promise.all([first, second]);
+			expect(errors).toEqual([]);
+			expect((await h.read()).title).toBe("second");
+			expect(fs.readFileSync(hint, "utf8")).not.toBe(rev);
+		});
+	}, 10_000);
+}

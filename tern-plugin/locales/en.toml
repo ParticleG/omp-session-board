@@ -103,6 +103,10 @@ legend = "to do"
 title = "Working"
 legend = "working"
 
+[groups.failed]
+title = "Failed"
+legend = "failed"
+
 [groups.done]
 title = "Done"
 legend = "done"
@@ -147,6 +151,7 @@ resolved_model = "{role} · {model}"
 [card]
 question = "Question"
 working = "Working"
+failed = "Failed"
 finished = "Finished"
 idle = "Idle"
 exited = "Exited"

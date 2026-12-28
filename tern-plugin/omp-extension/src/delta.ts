@@ -176,12 +176,15 @@ export function computeDelta(branch: readonly Entry[], cursor: string | null, op
 	}
 	const slice = branch.slice(start);
 	const lines: string[] = [];
-	for (const entry of slice) lines.push(...renderEntry(entry, opts));
+	for (const entry of slice) {
+		// Keep abandoned branch notes available to raw columns, never as task evidence.
+		if (entry.type !== "branch_summary") lines.push(...renderEntry(entry, opts));
+	}
 	const text = fit(lines, opts.maxBytes);
 	return {
 		text,
 		fromEntry: reset ? null : cursor,
-		toEntry: slice.at(-1)?.id ?? cursor,
+		toEntry: slice.at(-1)?.id ?? (reset ? null : cursor),
 		entries: slice.length,
 		bytes: new TextEncoder().encode(text).length,
 		reset,

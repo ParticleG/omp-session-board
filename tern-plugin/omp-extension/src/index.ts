@@ -41,6 +41,8 @@ interface Ctx {
 	cwd: string;
 	agent?: { kind: "main" | "sub" };
 	sessionManager: SessionManagerView;
+	getPendingToolApprovals?(): readonly ApprovalEvent[];
+	getPendingPlanReview?(): ReviewEvent | undefined;
 	models: { resolve(spec: string): unknown; list(): unknown[] };
 	modelRegistry: unknown;
 	ui: {
@@ -57,8 +59,41 @@ interface InputEvent {
 }
 
 interface ToolEvent {
+	toolCallId: string;
 	toolName: string;
 	args?: unknown;
+}
+
+interface ApprovalEvent {
+	sessionId: string;
+	approvalId: string;
+	toolName: string;
+}
+
+interface ReviewEvent {
+	sessionId: string;
+	reviewId: string;
+}
+
+interface AgentEndEvent {
+	messages: readonly unknown[];
+	willContinue?: boolean;
+	awaitingAsyncWork?: boolean;
+}
+
+// OMP 19.8.4 sends the whole active context, not the delta. A previous
+// assistant reply before an unanswered user message is not this run's answer.
+function answered(message: unknown): boolean {
+	if (!isRecord(message) || message.role !== "assistant") return false;
+	if (message.stopReason !== "stop" && message.stopReason !== "length") return false;
+	return !Array.isArray(message.content) || !message.content.some(block => isRecord(block) && block.type === "toolCall");
+}
+
+function activeBranch(sm: SessionManagerView): Entry[] {
+	const branch = sm.getBranch();
+	// /clear keeps the file, tracking preferences and session id.
+	const boundary = branch.findLastIndex(entry => entry.type === "reset_boundary");
+	return boundary < 0 ? branch : branch.slice(boundary + 1);
 }
 
 interface Pi {
@@ -119,7 +154,10 @@ function restorePersisted(branch: readonly Entry[]): Persisted | null {
 		// Version 1 stored the writer model it was turned on with as `model`; that
 		// was the default, not a per-session choice, so it does not carry over.
 		const modelOverride = typeof data.modelOverride === "string" ? data.modelOverride : null;
-		return { enabled: data.enabled, modelOverride, baseline };
+		const trackingMode = data.trackingMode === "actions" ? "actions" : "full";
+		const enabled = trackingMode === "actions" ? data.actionsEnabled === true
+			: data.enabled && (!Object.hasOwn(data, "trackingMode") || data.trackingMode === "full");
+		return { enabled, modelOverride, baseline, trackingMode };
 	}
 	return null;
 }
@@ -153,7 +191,7 @@ export default function sessionBoard(pi: Pi): void {
 	let tracker: Tracker | null = null;
 	let heartbeat: { ctx: Ctx; handle: unknown } | null = null;
 	let watcher: fs.FSWatcher | null = null;
-	let runOpen = false;
+	let run: { answered?: boolean; failed?: boolean; stopSignal: AbortSignal | null } | null = null;
 	let restartShown = false;
 
 	const log = (message: string) => pi.logger.warn(`[session-board] ${message}`);
@@ -210,12 +248,18 @@ export default function sessionBoard(pi: Pi): void {
 		ctx.ui.setStatus("session-board", "board update: /restart");
 	}
 
-	function watchControl(sessionId: string): void {
+	function current(ctx: Ctx, sessionId?: string): Tracker | null {
+		if (ctx.agent?.kind === "sub" || !tracker) return null;
+		const id = ctx.sessionManager.getSessionId();
+		return tracker.state?.sessionId === id && (sessionId === undefined || id === sessionId) ? tracker : null;
+	}
+
+	function watchControl(t: Tracker, sessionId: string): void {
 		const file = path.basename(controlFile(paths, sessionId));
 		try {
 			fs.mkdirSync(paths.control, { recursive: true });
 			watcher = fs.watch(paths.control, (_event, name) => {
-				if (name === file) void tracker?.applyControl();
+				if (name === file) void t.applyControl();
 			});
 			watcher.on("error", () => watcher?.close());
 		} catch (error) {
@@ -223,16 +267,18 @@ export default function sessionBoard(pi: Pi): void {
 		}
 	}
 
-	async function attach(ctx: Ctx): Promise<void> {
-		if (ctx.agent && ctx.agent.kind !== "main") return;
+	async function attach(ctx: Ctx, branched = false): Promise<void> {
+		if (ctx.agent?.kind === "sub") return;
+		const meta = metaOf(ctx);
 		await detach();
 		await ensureConfig();
-		const meta = metaOf(ctx);
-		const t = new Tracker(
+		if (ctx.sessionManager.getSessionId() !== meta.sessionId) return;
+		const t: Tracker = new Tracker(
 			{
 				paths,
 				now: () => new Date().toISOString(),
-				branch: () => ctx.sessionManager.getBranch(),
+				branch: () => activeBranch(ctx.sessionManager),
+				isCurrent: () => tracker === t && ctx.sessionManager.getSessionId() === meta.sessionId,
 				config: () => config.load(),
 				createRunner: async (spec, sessionId) =>
 					createOmpRunner(
@@ -242,7 +288,8 @@ export default function sessionBoard(pi: Pi): void {
 						writerFile(paths, sessionId),
 						paths.writers,
 					),
-				persist: p => pi.appendEntry(STATE_ENTRY, p),
+				// A running older extension must never resume an actions-only opt-in as a full preset.
+				persist: p => pi.appendEntry(STATE_ENTRY, p.trackingMode === "actions" ? { ...p, enabled: false, actionsEnabled: p.enabled } : p),
 				log,
 				// While this session is still omp's current one; after a switch the last path seen stands.
 				sessionFile: () =>
@@ -252,15 +299,20 @@ export default function sessionBoard(pi: Pi): void {
 			restorePersisted(ctx.sessionManager.getBranch()),
 		);
 		tracker = t;
-		await t.start();
+		await t.start(branched);
+		if (current(ctx) !== t) return;
+		for (const approval of ctx.getPendingToolApprovals?.() ?? []) await approvalRequested(approval, ctx);
+		const review = ctx.getPendingPlanReview?.();
+		if (review) await reviewRequested(review, ctx);
+		if (current(ctx) !== t) return;
 		heartbeat = {
 			ctx,
 			handle: ctx.setInterval(() => {
 				checkBuild(ctx);
-				return tracker?.heartbeat();
+				return t.heartbeat();
 			}, HEARTBEAT_MS),
 		};
-		watchControl(meta.sessionId);
+		watchControl(t, meta.sessionId);
 		void publishModels(ctx);
 	}
 
@@ -271,47 +323,90 @@ export default function sessionBoard(pi: Pi): void {
 		watcher = null;
 		const old = tracker;
 		tracker = null;
-		runOpen = false;
+		run = null;
 		if (old) await old.shutdown();
 	}
 
-	async function endRun(ctx: Ctx): Promise<void> {
-		if (!runOpen) return;
-		runOpen = false;
-		const name = ctx.sessionManager.getSessionName();
-		if (name) tracker?.setTitle(name);
-		await tracker?.onRunEnd();
+	function resetContext(event: { type: "session_branch" | "session_tree" | "session_clear" }, ctx: Ctx): Promise<void> | undefined {
+		if (ctx.agent?.kind === "sub") return;
+		const t = current(ctx);
+		if (!t) return attach(ctx, true);
+		run = null;
+		t.setTitle(metaOf(ctx).title);
+		return t.resetContext(event.type !== "session_clear");
 	}
 
-	pi.on("session_start", (_event: never, ctx: Ctx) => attach(ctx));
-	pi.on("session_switch", (_event: never, ctx: Ctx) => attach(ctx));
-	pi.on("session_shutdown", () => detach());
-
-	pi.on("input", (event: InputEvent) => {
-		if (event.source === "extension") return;
-		return tracker?.onInput(event.text);
+	pi.on("session_start", (_event, ctx) => attach(ctx));
+	pi.on("session_switch", (event: { reason: string }, ctx) => attach(ctx, event.reason === "fork"));
+	pi.on("session_branch", resetContext);
+	pi.on("session_tree", resetContext);
+	pi.on("session_clear", resetContext);
+	pi.on("session_shutdown", (_event, ctx) => {
+		if (ctx.agent?.kind !== "sub") return detach();
 	});
 
-	pi.on("agent_start", () => {
-		runOpen = true;
-		return tracker?.onActivity("working");
+	pi.on("input", (event: InputEvent, ctx) => {
+		if (event.source !== "extension") return current(ctx)?.onInput(event.text);
 	});
-	// session_stop is awaited before the run settles; agent_end covers runs that
-	// end without it (an interrupt).
-	pi.on("session_stop", (_event: never, ctx: Ctx) => endRun(ctx));
-	pi.on("agent_end", (_event: never, ctx: Ctx) => endRun(ctx));
 
-	// What the agent waits on: an `ask` form, a tool approval, a plan review.
-	pi.on("tool_execution_start", (event: ToolEvent, ctx: Ctx) => {
-		if (event.toolName === "ask" && ctx.agent?.kind !== "sub") return tracker?.onActivity("waiting", askQuestion(event.args));
+	pi.on("agent_start", (_event, ctx) => {
+		const t = current(ctx);
+		if (!t) return;
+		const opening = !run;
+		run = { stopSignal: null };
+		if (opening) return t.onRunStart();
 	});
-	pi.on("tool_execution_end", (event: ToolEvent, ctx: Ctx) => {
-		if (event.toolName === "ask" && ctx.agent?.kind !== "sub") return tracker?.onActivity("working");
+	// An interrupted turn can lack a reply, or OMP can prune its terminal
+	// error from the active context before agent_end.
+	pi.on("turn_start", (_event, ctx) => {
+		if (!run || !current(ctx)) return;
+		run.answered = false;
+		run.failed = false;
+		run.stopSignal = null;
 	});
-	pi.on("tool_approval_requested", (event: ToolEvent) => tracker?.onActivity("waiting", `Approve ${event.toolName}?`));
-	pi.on("tool_approval_resolved", () => tracker?.onActivity("working"));
-	pi.on("plan_review_requested", () => tracker?.onActivity("waiting", "Review the plan"));
-	pi.on("plan_review_resolved", () => tracker?.onActivity("working"));
+	pi.on("turn_end", (event: { message: unknown }, ctx) => {
+		if (!run || !current(ctx)) return;
+		run.answered = answered(event.message);
+		run.failed = isRecord(event.message) && event.message.role === "assistant" && event.message.stopReason === "error";
+	});
+	// Other stop hooks may continue the run or be interrupted after a clean
+	// reply. Keep the live signal until the next turn or the final agent_end.
+	pi.on("session_stop", (event: { session_id: string; signal: AbortSignal }, ctx) => {
+		if (run && current(ctx, event.session_id)) run.stopSignal = event.signal;
+	});
+	// The final agent_end can follow a pause without another agent_start.
+	pi.on("agent_end", (event: AgentEndEvent, ctx) => {
+		const t = current(ctx);
+		if (!t || !run || event.willContinue || event.awaitingAsyncWork) return;
+		const last = event.messages.findLast(m => isRecord(m) && (m.role === "assistant" || m.role === "user" || m.role === "toolResult"));
+		const aborted = run.stopSignal?.aborted || (isRecord(last) && last.stopReason === "aborted");
+		const success = !aborted && run.answered !== false && answered(last);
+		// Prefer turn_end: a pruned error may leave an older reply at the end of the context.
+		const failed = !aborted && (run.failed ?? (isRecord(last) && last.role === "assistant" && last.stopReason === "error"));
+		run = null;
+		const name = ctx.sessionManager.getSessionName();
+		if (name) t.setTitle(name);
+		return success ? t.onRunEnd() : t.onRunInterrupted(failed);
+	});
+
+	function approvalRequested(event: ApprovalEvent, ctx: Ctx) {
+		return current(ctx, event.sessionId)?.onWait(`approval:${event.approvalId}`, `Approve ${event.toolName}?`);
+	}
+
+	function reviewRequested(event: ReviewEvent, ctx: Ctx) {
+		return current(ctx, event.sessionId)?.onWait(`review:${event.reviewId}`, "Review the plan");
+	}
+
+	pi.on("tool_execution_start", (event: ToolEvent, ctx) => {
+		if (event.toolName === "ask") return current(ctx)?.onWait(`ask:${event.toolCallId}`, askQuestion(event.args));
+	});
+	pi.on("tool_execution_end", (event: ToolEvent, ctx) => {
+		if (event.toolName === "ask") return current(ctx)?.onWait(`ask:${event.toolCallId}`, null);
+	});
+	pi.on("tool_approval_requested", approvalRequested);
+	pi.on("tool_approval_resolved", (event: ApprovalEvent, ctx) => current(ctx, event.sessionId)?.onWait(`approval:${event.approvalId}`, null));
+	pi.on("plan_review_requested", reviewRequested);
+	pi.on("plan_review_resolved", (event: ReviewEvent, ctx) => current(ctx, event.sessionId)?.onWait(`review:${event.reviewId}`, null));
 
 	pi.registerCommand("board", {
 		description: "Session board tracking: /board [on [model]|off|status|model <selector>|model default]",
@@ -323,8 +418,8 @@ export default function sessionBoard(pi: Pi): void {
 				{ value: "model", label: "model", description: "This session's writer model (e.g. @smol:high), or default" },
 			].filter(item => item.value.startsWith(prefix.trim())),
 		handler: async (args, ctx) => {
-			if (!tracker) await attach(ctx);
-			const t = tracker;
+			if (!current(ctx)) await attach(ctx);
+			const t = current(ctx);
 			if (!t) {
 				ctx.ui.notify("The session board tracks the main session only.", "warning");
 				return;
@@ -335,7 +430,7 @@ export default function sessionBoard(pi: Pi): void {
 			switch (action) {
 				case "on":
 					await t.enable(arg || t.modelOverride);
-					ctx.ui.notify(`Session board: tracking on (writer ${t.model}).`, "info");
+					ctx.ui.notify(`Session board: tracking on (${t.state?.trackingMode}, writer ${t.model}).`, "info");
 					return;
 				case "off":
 					await t.disable();
@@ -357,7 +452,7 @@ export default function sessionBoard(pi: Pi): void {
 					const s = t.state;
 					const w = s?.writer;
 					const line = t.enabled
-						? `tracking on · preset ${s?.preset ? s.preset.name || s.preset.id : "?"} · turn ${s?.turn ?? 0} · writer ${w?.state ?? "idle"} (${w?.resolved ?? t.model}, covers turn ${w?.coveredTurn ?? 0})${w?.lastError ? ` · last error: ${w.lastError}` : ""}`
+						? `tracking on · ${s?.preset ? `preset ${s.preset.name || s.preset.id}` : "actions"} · turn ${s?.turn ?? 0} · writer ${w?.state ?? "idle"} (${w?.resolved ?? t.model}, covers turn ${w?.coveredTurn ?? 0})${w?.lastError ? ` · last error: ${w.lastError}` : ""}`
 						: "tracking off";
 					ctx.ui.notify(`Session board: ${line}`, "info");
 					return;

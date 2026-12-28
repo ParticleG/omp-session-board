@@ -1,7 +1,8 @@
 // Data contract v2 shared with frontends (docs/contract.md,
 // schema/session.v2.schema.json). Everything here is pure: no I/O.
 
-import type { ColumnDef, ColumnMethod, ColumnSource, Preset } from "./config";
+import type { ColumnDef, ColumnMethod, ColumnSource, Preset, TrackingMode } from "./config";
+import type { Tasks } from "./tasks";
 
 export const SESSION_SCHEMA = "omp-session-board/session@2";
 export const CONTROL_SCHEMA = "omp-session-board/control@1";
@@ -13,7 +14,7 @@ export const MESSAGES_LIMIT = 200;
 export type ColumnStatus = "pending" | "fresh" | "stale" | "failed";
 
 /** What the agent is doing, from omp's own events (no model involved). */
-export type ActivityState = "idle" | "working" | "waiting" | "done";
+export type ActivityState = "idle" | "working" | "waiting" | "done" | "failed";
 
 /**
  * What an attention column says waits on the human, as the writer reads it:
@@ -74,6 +75,8 @@ export interface WriterInfo {
 	resolved: string | null;
 	state: WriterState;
 	coveredTurn: number;
+	/** Last completed turn invalidated by an interruption, including turn zero. */
+	invalidatedThrough?: number;
 	lastRunAt: string | null;
 	lastError: string | null;
 	lastDelta: DeltaInfo | null;
@@ -86,6 +89,8 @@ export interface WriterInfo {
 export interface MessageItem {
 	at: string;
 	text: string;
+	/** The matching user entry, once omp has appended it to the branch. */
+	entryId?: string;
 }
 
 export interface SessionState {
@@ -102,6 +107,9 @@ export interface SessionState {
 	tern: { pane: number | null };
 	/** False: presence only (no columns, no writer); the session is listed but not summarised. */
 	tracking: boolean;
+	/** Absent on older backends. Presence alone never implies a content mode. */
+	trackingMode?: TrackingMode;
+	tasks?: Tasks;
 	live: boolean;
 	startedAt: string;
 	heartbeatAt: string;
@@ -117,11 +125,12 @@ export interface SessionState {
 	writer: WriterInfo;
 }
 
-export type ControlAction = "track" | "untrack";
+export type ControlAction = "track" | "track-actions" | "untrack" | "retry";
 
 export interface ControlRequest {
 	schema: typeof CONTROL_SCHEMA;
 	action: ControlAction;
+	mode?: "full";
 	at: string;
 }
 
@@ -146,6 +155,7 @@ export function newState(input: NewStateInput): SessionState {
 		backend: input.backend,
 		tern: { pane: input.pane },
 		tracking: false,
+		trackingMode: "basic",
 		live: true,
 		startedAt: input.now,
 		heartbeatAt: input.now,
@@ -173,12 +183,14 @@ export function newState(input: NewStateInput): SessionState {
 /** Drops every tracking field, keeping the presence part (identity, liveness, activity). */
 export function clearTracking(state: SessionState): void {
 	state.tracking = false;
+	state.trackingMode = "basic";
+	delete state.tasks;
 	state.turn = 0;
 	state.preset = null;
 	state.messages = { items: [], dropped: 0 };
 	state.columns = [];
 	state.writer = {
-		...state.writer,
+		model: state.writer.model,
 		resolved: null,
 		state: "disabled",
 		coveredTurn: 0,
@@ -251,7 +263,7 @@ export function isMessageText(text: string): boolean {
 
 /** Appends the user's message verbatim (outer whitespace trimmed). */
 export function recordMessage(state: SessionState, text: string, now: string): boolean {
-	if (!state.tracking || !isMessageText(text)) return false;
+	if (!state.tracking || state.trackingMode === "actions" || !isMessageText(text)) return false;
 	state.messages.items.push({ at: now, text: text.trim() });
 	const over = state.messages.items.length - MESSAGES_LIMIT;
 	if (over > 0) {
@@ -261,18 +273,24 @@ export function recordMessage(state: SessionState, text: string, now: string): b
 	return true;
 }
 
+/** The column still belongs to the writer's last valid update. */
+export function matchesWriter(col: ColumnState, writer: WriterInfo): boolean {
+	return col.coversTurn === writer.coveredTurn && col.coversTurn > (writer.invalidatedThrough ?? -1);
+}
+
 /**
  * Recomputes the writer columns' status from `turn` and the writer state: a
  * column covering the latest turn is fresh; a behind column is failed when
  * its own update or the writer failed, stale otherwise; one never written is
- * pending. Deterministic columns (raw, command) set their status directly.
+ * pending until analyzed, then stale if left unconfirmed. Deterministic
+ * columns (raw, command) set their status directly.
  */
 export function refreshStatuses(state: SessionState): void {
 	for (const col of state.columns) {
 		if (col.method !== "prompt") continue;
-		if (col.updatedAt !== null && col.coversTurn >= state.turn) col.status = "fresh";
-		else if (state.writer.state === "failed") col.status = "failed";
-		else if (col.updatedAt === null) col.status = "pending";
+		if (state.writer.state === "failed") col.status = "failed";
+		else if (state.writer.state === "idle" && col.updatedAt !== null && col.coversTurn === state.turn && matchesWriter(col, state.writer)) col.status = "fresh";
+		else if (col.updatedAt === null && col.status !== "stale") col.status = "pending";
 		else col.status = "stale";
 	}
 }
@@ -295,8 +313,16 @@ export type ColumnValues = Record<string, ColumnValue | null>;
 /** Applies a successful writer reply covering `coveredTurn` to the prompt columns. */
 export function applyColumns(state: SessionState, values: ColumnValues, coveredTurn: number, now: string): void {
 	for (const col of state.columns) {
-		if (col.method !== "prompt" || !(col.id in values)) continue;
+		if (col.method !== "prompt") continue;
 		const value = values[col.id];
+		// Only an explicit null confirms the previous value. After an
+		// interruption no old request for attention can be confirmed this way.
+		if (col.attention && (value === undefined || (value === null && !matchesWriter(col, state.writer)))) {
+			// Even the first omission has been analyzed. Keep its timestamp and
+			// coverage untouched without billing for it again on every resume.
+			col.status = "stale";
+			continue;
+		}
 		if (value) {
 			col.text = value.text;
 			col.attentionKind = col.attention ? value.kind : null;
@@ -341,7 +367,8 @@ export function isControlRequest(value: unknown): value is ControlRequest {
 	if (!("schema" in value) || !("action" in value) || !("at" in value)) return false;
 	return (
 		value.schema === CONTROL_SCHEMA &&
-		(value.action === "track" || value.action === "untrack") &&
+		(value.action === "track" || value.action === "track-actions" || value.action === "untrack" || value.action === "retry") &&
+		(!("mode" in value) || (value.action === "track" && value.mode === "full")) &&
 		typeof value.at === "string"
 	);
 }

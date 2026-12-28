@@ -64,12 +64,18 @@ export interface CommandTemplate {
 
 export const DEFAULT_COMMAND_SHELL = process.platform === "win32" ? "pwsh" : "sh";
 
+export type TrackingMode = "basic" | "actions" | "full";
+export type ContentMode = Exclude<TrackingMode, "basic">;
+
 export interface BoardConfig {
 	schema: typeof CONFIG_SCHEMA;
 	/** Missing in old files (sh); null means an unrecognized interpreter, never a platform default. */
 	commandShell?: "sh" | "pwsh" | null;
 	/** Track every new main session without `/board on`; `/board off` still opts one out. */
 	autoTrack: boolean;
+	trackingMode: TrackingMode;
+	notifyForeground: boolean;
+	notifyBackground: boolean;
 	/** Keep tracked sessions on the board after their omp process exits. */
 	keepExited: boolean;
 	/** Days an exited tracked session stays before a frontend deletes its files; 0 keeps it. */
@@ -214,6 +220,9 @@ export function defaultConfig(): BoardConfig {
 		schema: CONFIG_SCHEMA,
 		commandShell: DEFAULT_COMMAND_SHELL,
 		autoTrack: false,
+		trackingMode: "full",
+		notifyForeground: false,
+		notifyBackground: false,
 		keepExited: true,
 		exitedRetentionDays: 7,
 		idleAfterMinutes: 30,
@@ -298,10 +307,15 @@ export function parseConfig(value: unknown): BoardConfig {
 		? value.commandShell : null;
 	const templateShell = commandShell ?? "sh";
 	if (commands.length === 0 && templateShell !== DEFAULT_COMMAND_SHELL) d.templates.commands = commandTemplates(templateShell);
+	// A pre-mode config keeps its behavior. Unknown modes never opt into content capture.
+	const trackingMode = Object.hasOwn(value, "trackingMode") ? oneOf(value.trackingMode, ["actions", "full"], "basic") : d.trackingMode;
 	const config: BoardConfig = {
 		schema: CONFIG_SCHEMA,
 		commandShell,
-		autoTrack: typeof value.autoTrack === "boolean" ? value.autoTrack : d.autoTrack,
+		autoTrack: trackingMode === "actions" ? value.autoTrackActions === true : trackingMode === "full" && value.autoTrack === true,
+		trackingMode,
+		notifyForeground: value.notifyForeground === true,
+		notifyBackground: value.notifyBackground === true,
 		keepExited: typeof value.keepExited === "boolean" ? value.keepExited : d.keepExited,
 		exitedRetentionDays: int(value.exitedRetentionDays, d.exitedRetentionDays, 0, 365),
 		idleAfterMinutes: int(value.idleAfterMinutes, d.idleAfterMinutes, 1, 1440),
