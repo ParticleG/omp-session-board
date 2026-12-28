@@ -90,20 +90,8 @@ reply.tab = 14585708937239
 assert(resolve() == opaque)
 local clicked = nav.fileless(cx, remote, id)
 assert(clicked and clicked[opaque] == windowTab)
-local pendingOpens: { () -> boolean } = {}
-local requests = nav.requests(function(_, current) table.insert(pendingOpens, current) end)
-local first = requests.begin(clicked)
-requests.open(cx)
-assert(pendingOpens[1]() and not requests.take(first), "opening the board cancels a pending Go on the same host")
-requests.open(cx)
-assert(not pendingOpens[1]() and pendingOpens[2](), "only the current Open may use its remote layout reply")
-local second = requests.begin(clicked)
-assert(not pendingOpens[2](), "a delayed open_how cannot steal focus after Go")
-local latest = requests.begin(clicked)
-assert(not requests.take(second), "an old answer must not consume the newer click")
-requests.invalidate({ pane = opaque })
-local accepted, remaining = requests.take(latest)
-assert(accepted and not nav.window_target(cx, remote, id, reply, digest, remaining), "a replacement must not inherit the click")
+clicked[opaque] = nil
+assert(not nav.window_target(cx, remote, id, reply, digest, clicked), "a replacement must not inherit the click")
 resumed.omp_session_file = file
 local named = nav.fileless(cx, remote, id)
 resumed.omp_session_file = nil

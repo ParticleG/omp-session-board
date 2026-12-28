@@ -123,32 +123,6 @@ function navigation.fileless(cx: WindowCx, host: ManagedHost, id: string): Filel
 	return candidates
 end
 
--- Open and Go are competing focus requests. An answer may arrive after a
--- newer request, even on the same connection and with the same window key.
-function navigation.requests(open: (WindowCx, () -> boolean) -> ())
-	local serial = 0
-	local candidates: Fileless? = nil
-	local function begin(files: Fileless?): number
-		serial += 1
-		candidates = files
-		return serial
-	end
-	local function take(request: number): (boolean, Fileless?)
-		if serial ~= request then return false, nil end
-		local files = candidates
-		begin(nil)
-		return true, files
-	end
-	local function invalidate(ev: { pane: number })
-		if candidates then candidates[ev.pane] = nil end
-	end
-	local function show(cx: WindowCx)
-		local request = begin(nil)
-		open(cx, function() return serial == request end)
-	end
-	return { open = show, begin = begin, take = take, invalidate = invalidate }
-end
-
 -- A remote Window can miss the file announcement when omp -r runs in an
 -- existing shell. Only a freshly verified backend can supply the tab witness.
 -- A conflicting file (including the right file on another pane) always wins

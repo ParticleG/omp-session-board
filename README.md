@@ -104,29 +104,30 @@ Tern's widget bar can hold a **Session Board** widget: add it with **Edit widget
 sessions waiting for input, a decision or a manual step, and those working. It leaves out zeros and keeps its
 icon when there are none. The counts stay current with no board open. Click to open or focus the board.
 
-With the plugin on both the host and the client, hover for up to six previews, with questions and actions
-first. The card shows session titles, tab locations when known and the first line of a pending question or
-action. Group headings use the board's status colors. **View N more** opens the full board, even
-for groups with no room for previews. A client without the plugin gets counts only.
+With the plugin on the client, the widget adds up the counts from all connected hosts running a compatible
+version. Hover to see up to four hosts per page and six previews shared among them, with questions and
+actions first. **Next hosts** cycles through the pages without changing the totals. Each host lists its
+own session titles, tab locations when known and the first line of a pending question or action.
+Group headings use the board's status colors. **Open board** and **View N more** open that host's board.
+If a board is showing Settings, these buttons leave it alone and find or open a session list.
+Clicking the widget itself or using the shortcut opens the focused host's board.
 
 On the **local** board, choose **Settings › General › Toolbar card width**: Compact (360 px),
 Standard (480 px, the default), Wide (560 px), or Custom (320–720 px). The setting stays on that
 machine, even when its widget shows another host. The card fits within 90% of the window. Drag its
 lower-right corner to resize it until it closes. Long titles shorten before the **Go** button.
 
-**Go** finds the live omp session on the current host and moves focus in the window you clicked in.
+**Go** finds the live omp session on the host listed above it and moves focus in the window you clicked in.
 If a remote window missed the session file after `omp -r`, Go can still find the pane when the running
 extension and host agree and the same pane and tab are still there. It won't guess between duplicate IDs,
 jump to a different file with the same ID, or resume an exited session. When several clients
 share a Tern window key, Go refuses split tabs: Tern syncs the selected pane within a tab. Only a
 confirmed visit to a finished reply clears its unread mark. Visiting does not resolve a to-do.
 
-Each machine counts its own sessions. The widget shows those of the focused pane's machine, and a click opens or
-goes to that machine's board. Where the plugin is not installed on the focused machine, Tern shows another
-connected machine's widget instead; its card names the machine. While the focused machine is unreachable, the widget
-says **Not connected**, within 3 seconds, instead of its last counts. A Tern window on a machine without the plugin
-shows the counts of a remote host that has it, but this notice and the click need the plugin on both: open the board
-from the palette there.
+When a host disconnects or stops answering, its previews and counts drop out. The other hosts still update.
+An older host may have no previews; you can still open its board. A client without the plugin gets a
+single host's counts only and can open the board from the palette. Each machine keeps its agent feed local.
+Hosts send their previews to the client, not to each other.
 
 ## Tracking
 
@@ -222,7 +223,8 @@ Checks:
 (cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       agents.luau board.luau cardwidth.luau guard.luau navigation.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
+       agents.luau board.luau cardwidth.luau guard.luau navigation.luau summary.luau toolbar.luau \
+       config.luau view.luau settings.luau host.luau window.luau i18n.luau \
        release.luau update.luau extension.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)
 ```

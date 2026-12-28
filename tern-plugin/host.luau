@@ -16,6 +16,7 @@ local i18n = require("./i18n")
 local navigation = require("./navigation")
 local release = require("./release")
 local settings = require("./settings")
+local summary = require("./summary")
 local update = require("./update")
 local view = require("./view")
 
@@ -77,6 +78,7 @@ local cfg: config.Config? = nil
 local models: settings.Models = { roles = {}, models = {} }
 local model: board.Model = board.build({}, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, 0)
 local exported = ""
+local scanned_at = 0
 -- Whether a window on this machine wrote the agent feed lately.
 local feed_fresh = false
 -- What each agent pane runs, from `tern inspect`: its omp session id, or false.
@@ -267,6 +269,7 @@ local function scan(): Scan
 	models = { roles = roles, models = names }
 	local p = prefs()
 	model = board.build(sessions, p, board_settings(), now)
+	scanned_at = now
 	return {
 		now = now,
 		present = present,
@@ -511,12 +514,32 @@ local function tern_cli(args: { string }, done: (ProcessResult) -> ())
 	end
 end
 
+local function editing_panes(): { number }
+	local editing = tern.json.array()
+	for pane, block in blocks do
+		if block.state.mode == "settings" then table.insert(editing, pane) end
+	end
+	return editing
+end
+
 -- A window key can be shared by several clients. Only the requesting window
 -- moves focus; the host verifies the file and connection, never runs `focus`.
-local function widget_message(ev: HostMessage): any
+local instance = tostring(os.time()) .. ":" .. tostring(tern.now())
+local function widget_message(ev: HostMessage, how: string): any
 	local data = ev.data
 	local client = ev.client
 	local window = ev.window
+	local route: string? = nil
+	if data.version ~= nil then
+		if data.version ~= summary.VERSION or not tern.sha256 then return { version = summary.VERSION } end
+		-- Bind the card to this plugin instance and the sending connection,
+		-- including for Hosts with no actionable sessions.
+		route = tern.sha256(instance .. "\0" .. tostring(client) .. "\0" .. tostring(window))
+		if data.op ~= "summary" and data.route ~= route then return false end
+	elseif data.op == "summary" then
+		return { version = summary.VERSION }
+	end
+	if data.op == "open_how" then return summary.open_how(data, how, route, editing_panes) end
 	local receipt = data.op == "visited"
 	local function action(s: board.Session, file: string): string?
 		if type(client) ~= "number" or not window or not tern.sha256 or not s.pane or omp_of[s.pane] ~= s.id
@@ -525,7 +548,14 @@ local function widget_message(ev: HostMessage): any
 		if s.kind == "agent" and feed_fresh and s.file_digest ~= tern.sha256(file) then return nil end
 		return tern.sha256(navigation.key(s, file, client, receipt))
 	end
-	if data.op == "widget" then
+	if data.op == "summary" then
+		local now = os.time()
+		return {
+			version = summary.VERSION, route = route,
+			data = if now >= scanned_at and now - scanned_at <= agents.STALE_S
+				then board.widget_data(model, machine, locations, pane_files, action, now) else nil,
+		}
+	elseif data.op == "widget" then
 		local view = board.summary(model, machine)
 		local generation = if type(data.generation) == "number" then data.generation else nil
 		return {
@@ -564,7 +594,7 @@ local function widget_message(ev: HostMessage): any
 		end
 		local unread = navigation.unread(s, prefs().seen[s.id], receipt)
 		if not receipt then
-			ev:reply({ file = tern.sha256(file), pane = pane, tab = witness, unread = unread, shared = shared })
+			ev:reply({ route = route, file = tern.sha256(file), pane = pane, tab = witness, unread = unread, shared = shared })
 		elseif data.pane == pane and unread then
 			mark_seen(s)
 			ev:reply(true)
@@ -1097,15 +1127,9 @@ pcall(function()
 	tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 		if type(ev.data) ~= "table" then return nil end
 		local op = ev.data.op
-		if op == "open_how" then
-			if ev.data.list ~= true then return ui_prefs.open_how end
-			local editing = tern.json.array()
-			for pane, block in blocks do
-				if block.state.mode == "settings" then table.insert(editing, pane) end
-			end
-			return { how = ui_prefs.open_how, editing = editing }
+		if op == "open_how" or op == "summary" or op == "widget" or op == "locate" or op == "visited" then
+			return widget_message(ev, ui_prefs.open_how)
 		end
-		if op == "widget" or op == "locate" or op == "visited" then return widget_message(ev) end
 		return nil
 	end)
 end)

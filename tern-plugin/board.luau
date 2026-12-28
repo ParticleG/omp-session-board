@@ -428,20 +428,20 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 end
 
 -- Keep title as a plain-text fallback for windows without interactive cards.
-function board.summary(m: Model, machine: string?): { text: string, tone: string?, title: string }
+function board.summary(m: { counts: { [string]: number } }, machine: string?): { text: string, tone: string?, title: string }
 	local parts: { string } = {}
 	local lines: { string } = {}
 	if machine then
 		table.insert(lines, i18n.t("widget.machine", { name = machine }))
 	end
-	for _, g in m.groups do
-		local n = m.counts[g.id]
+	for _, g in board.GROUPS do
+		local n = m.counts[g.id] or 0
 		local shown = g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working"
 		if shown and n > 0 then
-			table.insert(parts, i18n.t("widget.count", { count = n, group = g.label }))
+			table.insert(parts, i18n.t("widget.count", { count = n, group = i18n.t("groups." .. g.id .. ".legend") }))
 		end
 		if shown or (n > 0 and g.id ~= "archived") then
-			table.insert(lines, i18n.t("widget.line", { count = n, group = g.title }))
+			table.insert(lines, i18n.t("widget.line", { count = n, group = i18n.t("groups." .. g.id .. ".title") }))
 		end
 	end
 	return {
@@ -453,70 +453,111 @@ end
 
 local WIDGET_TONES = { need = "error", decide = "warn", act = "accent", working = "accent", done = "ok" }
 
--- Six previews of at most three rows, plus the machine and seven counts, fit Tern's 32 rows.
--- Only windows that send their connection generation know how to open a group overflow.
-function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
-	action: (Session, string) -> string?, now: number, generation: number?): { WidgetCardRow }
-	local rows: { WidgetCardRow } = {}
-	if machine then
-		table.insert(rows, { text = agents.preview(machine), tone = "muted" })
+board.PREVIEWS = 6
+export type Preview = {
+	group: string, title: string, age: string?, reason: string?, location: string?, id: string?, key: string?,
+}
+export type WidgetData = { source: string?, counts: { [string]: number }, rows: { Preview } }
+
+local function reason(c: Card): string?
+	if c.group == "working" then return nil end
+	-- Neither an agent's last reply nor a raw/command column is a question.
+	if c.group == "need" and c.session.kind == "agent" then return i18n.t("session.waiting_for_you") end
+	if c.ask then
+		for _, column in c.session.columns do
+			if column.attention and column.text == c.attention and column.method ~= "prompt" then return nil end
+		end
 	end
-	local left = 6
-	-- Leave space for one decision and one manual step even on a busy host.
+	local text = agents.preview(c.attention)
+	if not text then return nil end
+	local plain = board.plain(text)
+	return if plain ~= "" then plain else nil
+end
+
+-- The only session data sent to a Window. Keep group counts independent of
+-- how many previews this Host or the combined card can fit.
+function board.widget_data(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
+	action: (Session, string) -> string?, now: number): WidgetData
+	local data: WidgetData = { source = agents.preview(machine), counts = {}, rows = {} }
 	local reserved = (if m.counts.decide > 0 then 1 else 0) + (if m.counts.act > 0 then 1 else 0)
-	local go = i18n.t("widget.go")
 	for _, g in m.groups do
-		local n = #g.cards
-		if n == 0 or g.id == "archived" then continue end
+		if g.id == "archived" then continue end
+		data.counts[g.id] = #g.cards
+		if g.id == "idle" or g.id == "exited" then continue end
 		if g.id == "decide" or g.id == "act" then reserved -= 1 end
-		local count = if g.id == "idle" or g.id == "exited" then 0 else math.min(n, left - reserved)
-		local title = if g.id == "done" then i18n.t("widget.replies") else g.title
+		for i = 1, math.min(#g.cards, board.PREVIEWS - #data.rows - reserved) do
+			local c = g.cards[i]
+			local s = c.session
+			local since = s.since_s or s.heartbeat
+			local short = g.id == "working" or g.id == "done"
+			local pane = s.pane
+			local file = if not pane or not s.omp_id then nil elseif s.kind == "agent" then files[pane] else s.session_file
+			local key = if file then action(s, file) else nil
+			local row: Preview = {
+				group = g.id, title = agents.preview(s.title) or g.title,
+				age = if short and since then i18n.ago(since, now) else nil,
+				reason = reason(c), key = key, id = if key then s.omp_id else nil,
+				location = if key and pane and file and files[pane] == file then agents.preview(locations[pane]) else nil,
+			}
+			table.insert(data.rows, row)
+		end
+	end
+	return data
+end
+
+-- A combined card has one overflow button per Host. With one Host, show
+-- every non-empty group and its overflow, even groups with no previews.
+function board.widget_rows(rows: { WidgetCardRow }, data: WidgetData, limit: number, combined: boolean,
+	generation: number?, epoch: string?)
+	local index, left = 1, limit
+	local reserved = (if data.counts.decide > 0 then 1 else 0) + (if data.counts.act > 0 then 1 else 0)
+	local suffix = if epoch then ":" .. epoch else ""
+	for _, g in board.GROUPS do
+		local n = data.counts[g.id]
+		if not n or n == 0 then continue end
+		local start = index
+		while data.rows[index] and data.rows[index].group == g.id do index += 1 end
+		if g.id == "decide" or g.id == "act" then reserved -= 1 end
+		local count = math.min(index - start, left, math.max(1, left - reserved))
+		if combined and count == 0 then continue end
+		local title = i18n.t("groups." .. g.id .. ".title")
 		local heading: WidgetCardRow = {
-			id = "group-" .. g.id, heading = true, text = title, label = i18n.t("widget.total", { count = n }),
+			id = "group-" .. g.id .. suffix, heading = true,
+			text = if g.id == "done" then i18n.t("widget.replies") else title, label = i18n.t("widget.total", { count = n }),
 		}
 		local hidden = n - count
-		if hidden > 0 then
-			if generation then
-				heading.id = "group-" .. g.id .. ":" .. generation
+		if hidden > 0 and not combined then
+			if generation or epoch then
+				if generation then heading.id = "group-" .. g.id .. ":" .. generation end
 				heading.actions = { { id = "open", label = i18n.t("widget.more", { count = hidden }) } }
 			else
 				heading.label = i18n.t("widget.preview", { total = n, hidden = hidden })
 			end
 		end
 		table.insert(rows, heading)
-		for i = 1, count do
-			local c = g.cards[i]
-			local s = c.session
-			local since = s.since_s or s.heartbeat
-			local short = g.id == "working" or g.id == "done"
-			local row: WidgetCardRow = {
-				text = agents.preview(s.title) or title, tone = WIDGET_TONES[g.id],
-				label = if short and since then i18n.ago(since, now) else g.title,
-			}
-			local pane = s.pane
-			local file = if not pane or not s.omp_id then nil elseif s.kind == "agent" then files[pane] else s.session_file
-			local key = if file then action(s, file) else nil
-			if key then
-				row.id = s.omp_id
-				row.actions = { { id = key, label = go } }
+		for i = start, start + count - 1 do
+			local item = data.rows[i]
+			local row: WidgetCardRow = { text = item.title, tone = WIDGET_TONES[g.id], label = item.age or title }
+			if item.key then
+				row.id = if epoch then epoch .. ":" .. i else item.id
+				row.actions = { { id = item.key, label = i18n.t("widget.go") } }
 			end
 			table.insert(rows, row)
-			if key and pane and file and files[pane] == file and locations[pane] then
-				table.insert(rows, { id = "place-" .. #rows, text = agents.preview(locations[pane]), tone = "muted" })
-			end
-			-- Tern's last message need not be the question in a blocking overlay.
-			local reason = if g.id == "working" then nil
-				elseif s.kind == "agent" and g.id == "need" then i18n.t("session.waiting_for_you")
-				else agents.preview(c.attention)
-			if reason then
-				table.insert(rows, { id = "reason-" .. #rows, text = board.plain(reason), tone = "muted" })
-			end
+			if item.location then table.insert(rows, { id = "place-" .. #rows, text = item.location, tone = "muted" }) end
+			if item.reason then table.insert(rows, { id = "reason-" .. #rows, text = item.reason, tone = "muted" }) end
 		end
 		left -= count
 	end
-	if m.total == m.counts.archived then
-		table.insert(rows, { text = i18n.t("widget.empty"), tone = "muted" })
-	end
+end
+
+-- Older interactive Windows ask for an already rendered, single-Host card.
+function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
+	action: (Session, string) -> string?, now: number, generation: number?): { WidgetCardRow }
+	local data = board.widget_data(m, machine, locations, files, action, now)
+	local rows: { WidgetCardRow } = {}
+	if data.source then table.insert(rows, { text = data.source, tone = "muted" }) end
+	board.widget_rows(rows, data, board.PREVIEWS, false, generation, nil)
+	if m.total == m.counts.archived then table.insert(rows, { text = i18n.t("widget.empty"), tone = "muted" }) end
 	return rows
 end
 

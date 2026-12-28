@@ -14,9 +14,9 @@
 local agents = require("./agents")
 local width = require("./cardwidth")
 local i18n = require("./i18n")
-local navigation = require("./navigation")
+local toolbar = require("./toolbar")
 
-local KIND = tern.plugin.id .. ".board"
+local bar = toolbar.new(tern)
 local OPEN = "plugin." .. tern.plugin.id .. ".open"
 local FEED = tern.plugin.data .. "/" .. agents.FILE
 local TICK_MS = 1500
@@ -26,65 +26,23 @@ local REMOTE_PANES = 2 ^ 44
 
 local need = 0
 
--- Opens a board on the current host. `how` is Settings › General › Open the board: a split beside the focused
--- pane, or a floating window over the tab (Tern's glimpse: a click outside or Esc closes it, dragging its
--- header keeps it).
-local function open_new(cx: WindowCx, how: any)
-	local pane = if how == "glimpse"
-		then cx:new_block(KIND, nil, "glimpse", { focus = true })
-		else cx:new_block(KIND, nil, "beside", { focus = false, dir = "right", ratio = 0.4 })
-	if pane == nil then
-		cx:toast("error", i18n.t("window.open_failed"), i18n.t("window.block_not_ready"))
-	end
-end
-
--- Goes to the current host's board, or opens one there: a board on another host shows that host's sessions.
-local function open(cx: WindowCx, current: () -> boolean)
-	local host = cx.hosts:current()
-	local here: { [number]: boolean } = {}
-	for _, id in host.panes do
-		here[id] = true
-	end
-	for _, p in cx.session:panes() do
-		if here[p.pane] and ((p :: any).block == KIND or (p :: any).kind == KIND) then
-			cx.layout:focus(p.pane)
-			return
-		end
-	end
-	local ok, own = pcall(tern.kv.get, "open_how")
-	local how = if ok then own else nil
-	if host.kind == "local" then
-		open_new(cx, how)
-		return
-	end
-	-- A remote host's board follows that host's setting; without an answer, this machine's.
-	local asked = pcall(function()
-		cx.hosts:send(host.id, { op = "open_how" }, { timeout_ms = 3000 }):next(function(answer: any, err: any, later: WindowCx?)
-			if current() and later and later.hosts:current().id == host.id then
-				open_new(later, if err then how else answer)
-			end
-		end)
-	end)
-	if not asked then
-		open_new(cx, how)
-	end
-end
-
-local requests = navigation.requests(open)
-local card: WidgetView? = nil
-local function register_widget()
-	tern.chrome.widget("board", if card then {
-		name = i18n.t("window.board"),
-		description = i18n.t("widget.description"),
-		icon = "columns",
-		render = function(): WidgetView? return card end,
-	} else nil)
-end
+-- A Window widget wins over the count-only Host provider of the same id.
+-- Leave that provider in place on older clients without interactive cards.
+local interactive = pcall(function()
+	tern.on("command_started", bar.invalidate)
+	tern.on("command_finished", bar.invalidate)
+	tern.on("pane_closed", bar.invalidate)
+	tern.on("widget_action", bar.action)
+end) and tern.sha256 ~= nil
 
 local function register_open(keys: { string }?)
 	local title = i18n.t("window.board")
-	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = requests.open })
-	if card then register_widget() end
+	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = bar.open })
+	if interactive then
+		tern.chrome.widget("board", {
+			name = title, description = i18n.t("widget.description"), icon = "columns", render = bar.render,
+		})
+	end
 end
 -- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys. As of 1.0.2
 -- that is every ctrl+alt+shift letter but q and z, some of them not in its docs.
@@ -92,7 +50,7 @@ register_open({ "ctrl+alt+shift+z" })
 tern.on("locale", function()
 	-- Replacing the row preserves the chord registered at startup.
 	register_open(nil)
-	tern.chrome.refresh()
+	if interactive then bar.repaint() else tern.chrome.refresh() end
 end)
 
 -- The board's own language (Settings › General › Language), which the host half keeps in tern.kv.
@@ -103,7 +61,7 @@ local function follow_language()
 	if picked ~= language then
 		language = picked
 		register_open(nil)
-		tern.chrome.refresh()
+		if interactive then bar.repaint() else tern.chrome.refresh() end
 	end
 end
 follow_language()
@@ -205,7 +163,7 @@ local function local_agents(cx: WindowCx): { agents.Raw }
 	for _, raw in cx.agents:list() do
 		-- Fields beyond tern.d.luau's (`host`, `alive`, `title`, `alert`) come at runtime.
 		local a: { [string]: any } = raw :: any
-		if type(a.pane) == "number" and (type(a.host) ~= "number" or here == nil or a.host == here) then
+		if type(a.pane) == "number" and a.pane < REMOTE_PANES and (a.host == nil or a.host == here) then
 			table.insert(out, {
 				pane = a.pane,
 				state = if a.alive == false then "exited" else str(a.state) or "idle",
@@ -238,9 +196,8 @@ local function safe_tick(cx: WindowCx)
 	end
 end
 
--- A shell may start another agent before the host answers a click.
 tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
-	if not ev.old or ev.old == "exited" or ev.new == "exited" then requests.invalidate(ev) end
+	if not ev.old or ev.old == "exited" or ev.new == "exited" then bar.invalidate(ev) end
 	safe_tick(cx)
 end)
 
@@ -254,150 +211,8 @@ local function loop(cx: WindowCx?)
 end
 tern.timer(200, loop)
 
--- ---- the interactive widget ----
-
--- A window's widget wins over the host's count-only widget of the same id.
--- Ask only the current host, on the existing status tick. Responses from a
--- previous host or connection must not restore its card or steal focus.
-local source = -1
-local online = false
-local pending = false
-local generation = 0
-local probe_after = 0
-local function show_widget(view: WidgetView?)
-	if not view and not card then return end
-	local changed = (card == nil) ~= (view == nil)
-	card = view
-	if changed then
-		register_widget()
-	else
-		tern.chrome.refresh()
-	end
-end
-
-local interactive = false
-local function widget(cx: WindowCx, only_changed: boolean)
-	local host = cx.hosts:current()
-	local connected = host.state == "connected"
-	if host.id ~= source or connected ~= online then
-		if source ~= -1 then requests.begin(nil) end
-		source, online = host.id, connected
-		generation += 1
-		probe_after = 0
-		pending = false
-		show_widget(if online then nil else {
-			text = i18n.t("widget.offline"), tone = "muted", title = i18n.t("widget.machine", { name = host.name }),
-		})
-	elseif only_changed then
-		return
-	end
-	if not interactive or not online or pending or os.time() < probe_after then return end
-	local ticket = generation
-	pending = true
-	local ok = pcall(function()
-		cx.hosts:send(source, { op = "widget", generation = ticket }, { timeout_ms = 2500 }):next(function(view, err, fresh)
-			if ticket ~= generation then return end
-			pending = false
-			if not fresh then return end
-			local now = fresh.hosts:current()
-			if now.id ~= source or now.state ~= "connected" then
-				widget(fresh, true)
-			elseif err or type(view) ~= "table" or type(view.card) ~= "table" then
-				-- An older host handles open_how but never answers widget.
-				probe_after = os.time() + 60
-				show_widget(nil)
-			else
-				view.command = OPEN
-				show_widget(view)
-			end
-		end)
-	end)
-	if not ok then
-		pending = false
-		probe_after = os.time() + 60
-		show_widget(nil)
-	end
-end
-
-local function offered(ev: WidgetActionEvent): boolean
-	local view = card
-	if not view or not view.card then return false end
-	for _, row in view.card do
-		if row.id == ev.row and row.actions and row.actions[1] and row.actions[1].id == ev.act then return true end
-	end
-	return false
-end
-
-local function visit(ev: WidgetActionEvent, cx: WindowCx): boolean
-	if ev.widget ~= "board" then return false end
-	local host = cx.hosts:current()
-	local function unavailable(c: WindowCx)
-		c:toast("error", i18n.t("widget.unavailable"))
-	end
-	if host.id ~= source or host.state ~= "connected" or not offered(ev) or not tern.sha256 then
-		requests.begin(nil)
-		unavailable(cx)
-		return true
-	end
-	if ev.act == "open" then
-		-- Preserve any settings drafts and reveal a session list, not a settings page.
-		local request = requests.begin(nil)
-		cx.hosts:send(source, { op = "open_how", list = true }, { timeout_ms = 3000 }):next(function(reply, err, fresh)
-			if not requests.take(request) or not fresh then return end
-			local now = fresh.hosts:current()
-			if now.id ~= source or now.state ~= "connected" then return end
-			if err or type(reply) ~= "table" or type(reply.editing) ~= "table" then
-				unavailable(fresh)
-				return
-			end
-			for _, p in fresh.session:panes() do
-				if p.block ~= KIND and (p :: any).kind ~= KIND then continue end
-				if not table.find(now.panes, p.pane) then continue end
-				local editing = false
-				for _, pane in reply.editing do
-					if navigation.samePlace(p.pane, now, pane) then editing = true; break end
-				end
-				if not editing then fresh.layout:focus(p.pane); return end
-			end
-			open_new(fresh, reply.how)
-		end)
-		return true
-	end
-	local window = cx:window_key()
-	local request = requests.begin(navigation.fileless(cx, host, ev.row))
-	cx.hosts:send(source, { op = "locate", id = ev.row, key = ev.act }, { timeout_ms = 5000 }):next(function(reply, err, fresh)
-		local current, fileless = requests.take(request)
-		if not current or not fresh or fresh:window_key() ~= window then return end
-		local now = fresh.hosts:current()
-		if now.id ~= source or now.state ~= "connected" or not offered(ev) then return end
-		if err or type(reply) ~= "table" or type(reply.file) ~= "string"
-			or type(reply.pane) ~= "number" or type(reply.shared) ~= "boolean" then
-			unavailable(fresh)
-			return
-		end
-		local pane, tab = navigation.window_target(fresh, now, ev.row, reply, tern.sha256, fileless)
-		if not pane or not tab or (reply.shared and not navigation.single(fresh.session:layout(tab), pane)) then
-			unavailable(fresh)
-			return
-		end
-		local ok = pcall(function() fresh.layout:focus(pane) end)
-		if not ok or fresh.session:focused() ~= pane or fresh.hosts:current().id ~= source then
-			unavailable(fresh)
-		elseif reply.unread == true then
-			fresh.hosts:send(source, { op = "visited", id = ev.row, key = ev.act, pane = reply.pane }, { timeout_ms = 5000 })
-		end
-	end)
-	return true
-end
-
-interactive = pcall(function()
-	tern.on("command_started", requests.invalidate)
-	tern.on("command_finished", requests.invalidate)
-	tern.on("pane_closed", requests.invalidate)
-	tern.on("widget_action", visit)
-end)
 tern.on("focus", function(_, cx: WindowCx)
-	if interactive then widget(cx, true) end
+	if interactive and bar.sync(cx) then bar.poll(cx) end
 end)
 
 -- ---- status line ----
@@ -414,7 +229,7 @@ local function poll(cx: WindowCx?)
 		if not ok then
 			tern.log.error("session-board: publishing the shortcut failed:", err)
 		end
-		widget(cx, false)
+		if interactive then bar.poll(cx) end
 	end
 	local ok, raw = pcall(function()
 		return tern.json.decode(tern.fs.read(tern.plugin.data .. "/rendered.json", 4 * 1024 * 1024))
