@@ -79,6 +79,8 @@ do
 		check("settings keep the configured command interpreter: " .. shell, config.encode(configWithShell).commandShell == shell)
 	end
 	check("editing old settings does not opt sh commands into a new interpreter", config.encode(sample()).commandShell == nil)
+	local invalid = config.read({ schema = config.SCHEMA, commandShell = false }) :: config.Config
+	check("an invalid interpreter never becomes an implicit legacy shell", config.encode(invalid).commandShell == false)
 end
 
 do

@@ -11,6 +11,7 @@ local board = require("./board")
 local width = require("./cardwidth")
 local config = require("./config")
 local extension = require("./extension")
+local followups = require("./followups")
 local guard = require("./guard")
 local i18n = require("./i18n")
 local navigation = require("./navigation")
@@ -84,6 +85,8 @@ type BlockState = {
 -- ---- shared data, refreshed by the tick ----
 
 local sessions: { board.Session } = {}
+local native = followups.new()
+local ui_prefs: settings.Ui
 local cfg: config.Config? = nil
 local models: settings.Models = { roles = {}, models = {} }
 local model: board.Model = board.build({}, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 1800 }, 0)
@@ -116,12 +119,13 @@ local function read_json(path: string, max: number): any
 	local ok, value = pcall(function()
 		local text = tern.fs.read(path, max)
 		local raw = tern.json.decode(text)
-		-- Tern drops null object members. Probe only a missing mode, using the
+		-- Tern drops null object members. Probe missing mode and shell keys, using the
 		-- decoder to distinguish the top-level key from nested or quoted text.
 		-- Nothing else from the probe is used, including any changed strings.
-		if path == CONFIG_FILE and type(raw) == "table" and raw.trackingMode == nil and string.find(text, ":%s*null") then
+		if path == CONFIG_FILE and type(raw) == "table" and string.find(text, ":%s*null") then
 			local probe = tern.json.decode((string.gsub(text, ":%s*null", ":false")))
-			raw.trackingMode = probe.trackingMode
+			if raw.trackingMode == nil and probe.trackingMode == false then raw.trackingMode = false end
+			if raw.commandShell == nil and probe.commandShell == false then raw.commandShell = tern.json.null end
 		end
 		return raw
 	end)
@@ -130,27 +134,15 @@ end
 
 local function prefs(): board.Prefs
 	local ok, raw = pcall(tern.kv.get, "prefs")
-	local p: { [string]: any } = if ok and type(raw) == "table" then raw else {}
-	local archived: { [string]: boolean } = {}
-	local seen: { [string]: string } = {}
-	for k, v in (if type(p.archived) == "table" then p.archived else {}) do
-		if v == true then
-			archived[tostring(k)] = true
-		end
-	end
-	for k, v in (if type(p.seen) == "table" then p.seen else {}) do
-		if type(v) == "string" then
-			seen[tostring(k)] = v
-		end
-	end
-	return { archived = archived, seen = seen }
+	return board.preferences(ok, raw, tern.json.null)
 end
 
 local function save_prefs(p: board.Prefs)
+	if p.unavailable then return end
 	local function obj(t: { [string]: any }): any
 		return if next(t) == nil then tern.json.null else t
 	end
-	tern.kv.set("prefs", { archived = obj(p.archived), seen = obj(p.seen) })
+	tern.kv.set("prefs", { archived = obj(p.archived), seen = obj(p.seen), dismissed = if p.dismissed then obj(p.dismissed) else nil })
 end
 
 local function board_settings(): board.Settings
@@ -222,6 +214,61 @@ local function feed(now: number): { agents.Row }?
 	return agents.rows(agents.decode(raw))
 end
 
+local function native_helper(input: any, timeout: number, done: (any) -> ())
+	local install = tern.getenv("BUN_INSTALL") or (HOME and HOME .. "/.bun")
+	local exe = if tern.getenv("OS") == "Windows_NT" then "bun.exe" else "bun"
+	if install and tern.fs.exists(install .. "/bin/" .. exe) then exe = install .. "/bin/" .. exe end
+	local dir = tern.plugin.dir
+	local ok = pcall(tern.process.run, { exe, "--no-env-file", "--no-install", dir .. "/omp-extension/src/native-scan.ts" },
+		{ cwd = dir, stdin = tern.json.encode(input), timeout_ms = timeout }, function(r: ProcessResult)
+			local decoded, rows = pcall(tern.json.decode, r.stdout)
+			done(if r.status == 0 and decoded and type(rows) == "table" then rows else nil)
+		end)
+	if not ok then done(nil) end
+end
+
+-- A run child can outlive this VM. Revoke its permission on disable, reload
+-- or invalidation; the worker checks it before launching omp and while it runs.
+local LEASE = tern.plugin.data .. "/semantic.lease"
+local function revoke()
+	if not pcall(tern.fs.write, LEASE, "null") then
+		tern.log.warn("session-board: could not revoke the active model request")
+	end
+end
+if tern.fs.exists(LEASE) then revoke() end
+pcall(function()
+	tern.on("unload", function(_cx: EffectCx)
+		if native.cancel then native.cancel() end
+	end)
+end)
+
+local function sync_followups(p: board.Prefs, now: number)
+	local opts, worker = nil, nil
+	if ui_prefs.native and ui_prefs.semantic then
+		-- Invalidate the in-memory queue on an updated model catalog. The
+		-- helper resolves the live role independently before every request.
+		local selected = "@smol"
+		for _, role in models.roles do
+			if role.id == "@smol" then selected = role.model; break end
+		end
+		opts = { dir = tern.plugin.data, state = DIR }
+		worker = {
+			model = selected, cancel = revoke,
+			run = function(jobs: { followups.Job }, done: ({ string }?) -> ())
+				local permit = tostring(os.time()) .. ":" .. tostring(tern.now())
+				if not pcall(tern.fs.write, LEASE, tern.json.encode(permit)) then done(nil); return end
+				native_helper({ requests = jobs, semantic = opts, permit = permit }, 65000, function(ids)
+					revoke()
+					done(ids)
+				end)
+			end,
+		}
+	end
+	followups.sync(native, sessions, p, ui_prefs.native == true, now, function(requests, done)
+		native_helper({ requests = requests, semantic = opts }, 8000, done)
+	end, worker)
+end
+
 -- What a scan leaves for `tidy`.
 type Scan = {
 	now: number,
@@ -248,6 +295,7 @@ local function scan(): Scan
 				names[string.sub(name, 1, -6)] = true
 				local s = board.parse(read_json(SESSIONS .. "/" .. name, MAX_STATE_BYTES))
 				if s then
+					if name ~= s.id .. ".json" then s.native_eligible = false end
 					-- Resume needs the omp session file: an exited session without one has no card.
 					if s.tracking and board.exited(s, now) then
 						local file = s.session_file
@@ -291,6 +339,7 @@ local function scan(): Scan
 	end
 	models = { roles = roles, models = names }
 	local p = prefs()
+	sync_followups(p, now)
 	model = board.build(sessions, p, board_settings(), now)
 	scanned_at = now
 	return {
@@ -312,23 +361,12 @@ local function tidy(found: Scan)
 	-- the window feed no longer lists (see board.can_prune).
 	local p = found.prefs
 	local present = found.present
-	local pruned = false
 	if present and board.can_prune(found.rows, omp_of) then
 		local known = present :: { [string]: boolean }
 		for _, s in sessions do
 			known[s.id] = true
 		end
-		for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
-			for id in map do
-				if not known[id] then
-					map[id] = nil
-					pruned = true
-				end
-			end
-		end
-	end
-	if pruned then
-		save_prefs(p)
+		if board.prune(p, known) then save_prefs(p) end
 	end
 	-- Crashed untracked sessions, and tracked ones exited past the retention,
 	-- once they have qualified for a while; never one Tern shows in a pane.
@@ -606,7 +644,7 @@ local function widget_message(ev: HostMessage, how: string): any
 		return {
 			version = summary.VERSION, route = route,
 			data = if now >= scanned_at and now - scanned_at <= agents.STALE_S
-				then board.widget_data(model, machine, locations, pane_files, action, now) else nil,
+				then board.widget_data(model, machine, locations, pane_files, action, now, data.follow ~= true) else nil,
 		}
 	elseif data.op == "widget" then
 		local view = board.summary(model, machine)
@@ -810,9 +848,13 @@ local UI_VALUES: { [string]: { [string]: boolean } } = {
 	settings_view = { page = true, window = true },
 	open_how = { beside = true, glimpse = true },
 }
-local ui_prefs: settings.Ui = table.clone(UI_DEFAULTS)
+ui_prefs = table.clone(UI_DEFAULTS)
 
 local function load_ui_prefs()
+	local loaded, native_pref = pcall(tern.kv.get, "native")
+	ui_prefs.native = loaded and native_pref == true
+	local available, semantic_pref = pcall(tern.kv.get, "semantic")
+	ui_prefs.semantic = ui_prefs.native == true and available and semantic_pref == true
 	for key, allowed in UI_VALUES do
 		local ok, v = pcall(tern.kv.get, key)
 		local value = if ok and type(v) == "string" and allowed[v] then v else (UI_DEFAULTS :: any)[key]
@@ -846,7 +888,28 @@ local function load_open_keys()
 	ui_prefs.open_keys = keys
 end
 
-local function apply_setting(state: BlockState, row: string, value: any)
+local function apply_setting(cx: BlockCx, state: BlockState, row: string, value: any)
+	if row == "native" or row == "semantic" then
+		local enabled = value == true
+		if row == "semantic" and enabled and not ui_prefs.native then return end
+		local ok, err = pcall(function()
+			if row == "native" and not enabled then tern.kv.set("semantic", nil) end
+			tern.kv.set(row, if enabled then true else nil)
+		end)
+		if not ok then
+			tern.log.error("session-board: saving follow-ups failed:", err)
+			toast(cx, "error", i18n.t("toast.follow_save_failed"))
+			if enabled then return end
+		end
+		if row == "native" then
+			ui_prefs.native = enabled
+			if not enabled then ui_prefs.semantic = false end
+		else
+			ui_prefs.semantic = enabled
+		end
+		refresh()
+		return
+	end
 	if row == "cardWidth" or row == "cardCustom" then
 		local key = if row == "cardWidth" then "card_width" else "card_custom"
 		if not pcall(tern.kv.set, key, value) then
@@ -943,7 +1006,7 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 		return
 	elseif string.sub(act, 1, 6) == "model:" then
 		state.model_menu = false
-		apply_setting(state, "model", string.sub(act, 7))
+		apply_setting(cx, state, "model", string.sub(act, 7))
 		return
 	elseif act == "cancel" then
 		state.confirm = nil
@@ -964,6 +1027,21 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 		return
 	elseif act == "confirm" then
 		run_confirm(state, cx)
+		return
+	end
+	if (act == "dismiss" or act == "restore") and value then
+		local id, revision = string.match(value, "^([^:]+):(.+)$")
+		local s = if id then find(id) else nil
+		if not s or not s.hint or s.hint.passive or s.hint.revision ~= revision then return end
+		local p = prefs()
+		local marks = p.dismissed :: { [string]: string }
+		if act == "dismiss" then
+			followups.dismiss(marks, s.id, s.hint.revision)
+		elseif marks[s.id] == revision then
+			marks[s.id] = nil
+		end
+		save_prefs(p)
+		refresh()
 		return
 	end
 	local s = if value then find(value) else nil
@@ -1033,7 +1111,7 @@ local function on_event(state: BlockState, ev: UiEvent, cx: BlockCx)
 		if out.kind == "close" then
 			state.mode = "board"
 		elseif out.kind == "apply" then
-			apply_setting(state, out.row, out.value)
+			apply_setting(cx, state, out.row, out.value)
 		end
 		return
 	end
@@ -1044,7 +1122,7 @@ local function on_event(state: BlockState, ev: UiEvent, cx: BlockCx)
 			if id then
 				state.open[id] = not ev.collapsed
 				local s = find(id)
-				if s and not ev.collapsed then
+				if s and s.tracking and not ev.collapsed then
 					mark_seen(s)
 				end
 			elseif key == "model" then
@@ -1080,6 +1158,7 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 	local short = if resolved then string.match(resolved, "([^/]+)$") else nil
 	local now = os.time()
 	local notices: { string } = {}
+	if native.unavailable then table.insert(notices, i18n.t("follow.unavailable")) end
 	if not feed_fresh then
 		table.insert(notices, if inventory
 			then i18n.t("notice.no_feed_inventory")
@@ -1184,7 +1263,7 @@ tern.block.define("board", {
 			if out.kind == "close" then
 				state.mode = "board"
 			elseif out.kind == "apply" then
-				apply_setting(state, out.row, out.value)
+				apply_setting(cx, state, out.row, out.value)
 			end
 			return nil
 		end

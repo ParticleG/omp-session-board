@@ -19,7 +19,7 @@ board.HEARTBEAT_STALE_S = 120
 -- An untracked session's file left by a crash is not shown and is cleaned up after this.
 board.UNTRACKED_GONE_S = 600
 
-export type GroupId = "need" | "decide" | "act" | "working" | "failed" | "done" | "idle" | "exited" | "archived"
+export type GroupId = "need" | "decide" | "act" | "follow" | "working" | "failed" | "done" | "idle" | "exited" | "archived"
 
 -- "need" is Tern's own Need you: the agent blocks on the user (a question or
 -- approval dialog, or a prompt Tern could not deliver). "decide" and "act" are
@@ -33,6 +33,7 @@ board.GROUPS = {
 	{ id = "need", tone = "error", token = "error", open = true },
 	{ id = "decide", tone = "warning", token = "warning", open = true },
 	{ id = "act", tone = "info", token = "info", open = true },
+	{ id = "follow", tone = "muted", token = "muted", open = true },
 	{ id = "working", tone = "accent", token = "accent", open = true },
 	{ id = "failed", tone = "error", token = "error", open = true },
 	{ id = "done", tone = "success", token = "success", open = true },
@@ -58,6 +59,12 @@ export type Column = {
 	kind: string?,
 	updatedAt: string?,
 	error: string?,
+}
+
+-- Host-only, never decoded from the writer's columns or session state.
+export type Hint = {
+	kind: string, at: string, revision: string, reason: string, historical: boolean,
+	recap: string?, prediction: string?, semantic: boolean?, passive: boolean?,
 }
 
 export type Session = {
@@ -101,6 +108,9 @@ export type Session = {
 	resume_cwd: string,
 	-- The omp session file `omp --resume` reopens; nil for an in-memory session.
 	session_file: string?,
+	native_eligible: boolean?,
+	hint: Hint?,
+	analysis: ("pending" | "unavailable")?,
 	-- Set by the host for an exited session whose omp session file is gone:
 	-- deleted (`/delete`, or by hand), never written (no reply yet), or none.
 	missing: boolean,
@@ -112,11 +122,35 @@ export type Session = {
 }
 
 export type Prefs = {
+	-- A missing preferences record is empty. An unreadable archive is not.
+	unavailable: boolean?,
 	archived: { [string]: boolean },
 	-- The activity `since` the user last looked at, per session: a finished run
 	-- they have seen is idle rather than done.
 	seen: { [string]: string },
+	-- Only this answer is dismissed, even if a later relay carries it forward.
+	dismissed: { [string]: string }?,
 }
+
+function board.preferences(ok: boolean, raw: any, null: any): Prefs
+	local p: { [string]: any } = if ok and type(raw) == "table" then raw else {}
+	local unavailable = not ok or (raw ~= nil and type(raw) ~= "table")
+		or (p.archived ~= nil and p.archived ~= null and type(p.archived) ~= "table")
+	local archived: { [string]: boolean } = {}
+	local seen: { [string]: string } = {}
+	for k, v in (if type(p.archived) == "table" then p.archived else {}) do
+		if type(v) ~= "boolean" then unavailable = true end
+		if v == true then archived[tostring(k)] = true end
+	end
+	for k, v in (if type(p.seen) == "table" then p.seen else {}) do
+		if type(v) == "string" then seen[tostring(k)] = v end
+	end
+	local dismissed: { [string]: string } = {}
+	for k, v in (if type(p.dismissed) == "table" then p.dismissed else {}) do
+		if type(v) == "string" then dismissed[tostring(k)] = v end
+	end
+	return { archived = archived, seen = seen, dismissed = dismissed, unavailable = unavailable }
+end
 
 export type Settings = {
 	keep_exited: boolean,
@@ -266,6 +300,8 @@ function board.parse(raw: any): Session?
 		resume_argv = argv,
 		resume_cwd = str(tbl(raw.resume).cwd) or str(raw.cwd) or "",
 		session_file = str(raw.sessionFile),
+		native_eligible = raw.tracking == false and (raw.trackingMode == nil or raw.trackingMode == "basic")
+			and backend.kind == "omp" and (activity.state == "idle" or activity.state == "done"),
 		missing = false,
 		backend_version = str(backend.version),
 		backend_commit = str(backend.commit),
@@ -378,6 +414,8 @@ function board.group(s: Session, prefs: Prefs, settings: Settings, now: number):
 		return "act", attention, ask
 	elseif ask then
 		return "decide", attention, ask
+	elseif s.hint and not s.hint.passive and not s.tracking and (not prefs.dismissed or prefs.dismissed[s.id] ~= s.hint.revision) then
+		return "follow", nil, nil
 	end
 	if s.activity == "done" and prefs.seen[s.id] ~= s.since and (s.since_s == nil or now - s.since_s < settings.idle_after_s) then
 		return "done", nil
@@ -448,7 +486,7 @@ function board.summary(m: { counts: { [string]: number } }, machine: string?): {
 	end
 	for _, g in board.GROUPS do
 		local n = m.counts[g.id] or 0
-		local shown = g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working" or (g.id == "failed" and n > 0)
+		local shown = g.id == "need" or g.id == "decide" or g.id == "act" or g.id == "working" or ((g.id == "failed" or g.id == "follow") and n > 0)
 		if shown and n > 0 then
 			table.insert(parts, i18n.t("widget.count", { count = n, group = i18n.t("groups." .. g.id .. ".legend") }))
 		end
@@ -465,9 +503,19 @@ end
 
 local WIDGET_TONES = { failed = "error", need = "error", decide = "warn", act = "accent", working = "accent", done = "ok" }
 
+local function hint_source_key(h: Hint): string
+	return if h.semantic then (if h.historical then "model_earlier" else "model_source")
+		else (if h.historical then "earlier" else "source")
+end
+
+function board.hint_source(h: Hint, now: number): string
+	return i18n.t("follow." .. hint_source_key(h), { age = i18n.ago(board.epoch(h.at) :: number, now) })
+end
+
 board.PREVIEWS = 6
 export type Preview = {
 	group: string, title: string, age: string?, reason: string?, location: string?, id: string?, key: string?,
+	hint_kind: string?, hint_source: string?,
 }
 export type WidgetData = { source: string?, counts: { [string]: number }, rows: { Preview } }
 
@@ -489,26 +537,32 @@ end
 -- The only session data sent to a Window. Keep group counts independent of
 -- how many previews this Host or the combined card can fit.
 function board.widget_data(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
-	action: (Session, string) -> string?, now: number): WidgetData
+	action: (Session, string) -> string?, now: number, hideFollow: boolean?): WidgetData
 	local data: WidgetData = { source = agents.preview(machine), counts = {}, rows = {} }
 	local reserved = (if m.counts.decide > 0 then 1 else 0) + (if m.counts.act > 0 then 1 else 0)
 	for _, g in m.groups do
 		if g.id == "archived" then continue end
+		-- Older classic/2 clients cannot decode follow-up rows.
+		local follow = g.id == "follow"
+		if hideFollow and follow then continue end
 		data.counts[g.id] = #g.cards
-		if g.id == "idle" or g.id == "exited" then continue end
+		if #g.cards == 0 or g.id == "idle" or g.id == "exited" then continue end
 		if g.id == "decide" or g.id == "act" then reserved -= 1 end
 		for i = 1, math.min(#g.cards, board.PREVIEWS - #data.rows - reserved) do
 			local c = g.cards[i]
 			local s = c.session
-			local since = s.since_s or s.heartbeat
-			local short = g.id == "working" or g.id == "done"
+			local hint = if follow then s.hint else nil
+			local since = if hint then board.epoch(hint.at) elseif g.id == "working" or g.id == "done" then s.since_s or s.heartbeat else nil
 			local pane = s.pane
 			local file = if not pane or not s.omp_id then nil elseif s.kind == "agent" then files[pane] else s.session_file
 			local key = if file then action(s, file) else nil
 			local row: Preview = {
 				group = g.id, title = agents.preview(s.title) or g.title,
-				age = if short and since then i18n.ago(since, now) else nil,
-				reason = reason(c), key = key, id = if key then s.omp_id else nil,
+				age = if since then i18n.ago(since, now) else nil,
+				hint_kind = if hint then hint.kind else nil,
+				hint_source = if hint then hint_source_key(hint) else nil,
+				reason = if hint then agents.preview(board.plain(hint.reason)) else reason(c),
+				key = key, id = if key then s.omp_id else nil,
 				location = if key and pane and file and files[pane] == file then agents.preview(locations[pane]) else nil,
 			}
 			table.insert(data.rows, row)
@@ -549,14 +603,20 @@ function board.widget_rows(rows: { WidgetCardRow }, data: WidgetData, limit: num
 		table.insert(rows, heading)
 		for i = start, start + count - 1 do
 			local item = data.rows[i]
-			local row: WidgetCardRow = { text = item.title, tone = WIDGET_TONES[g.id], label = item.age or title }
+			local label = if item.hint_kind then i18n.t("follow." .. item.hint_kind) else item.age or title
+			local row: WidgetCardRow = { text = item.title, tone = WIDGET_TONES[g.id], label = label }
 			if item.key then
 				row.id = if epoch then epoch .. ":" .. i else item.id
 				row.actions = { { id = item.key, label = i18n.t("widget.go") } }
 			end
 			table.insert(rows, row)
 			if item.location then table.insert(rows, { id = "place-" .. #rows, text = item.location, tone = "muted" }) end
-			if item.reason then table.insert(rows, { id = "reason-" .. #rows, text = item.reason, tone = "muted" }) end
+			if item.reason then
+				table.insert(rows, {
+					id = "reason-" .. #rows, text = item.reason, tone = "muted",
+					label = if item.hint_source then i18n.t("follow." .. item.hint_source, { age = item.age }) else nil,
+				})
+			end
 		end
 		left -= count
 	end
@@ -630,6 +690,21 @@ end
 -- fresh window feed, nil when the board shows the fallback or nothing.
 function board.can_prune(window_rows: { agents.Row }?, omp_of: OmpOf): boolean
 	return window_rows ~= nil and board.resolved(window_rows, omp_of)
+end
+
+-- An untracked session loses its state file on exit, but its conversation
+-- can be resumed. Only preferences tied to the transient card expire here.
+function board.prune(p: Prefs, known: { [string]: boolean }): boolean
+	local changed = false
+	for _, map in { p.archived :: { [string]: any }, p.seen :: { [string]: any } } do
+		for id in map do
+			if not known[id] then
+				map[id] = nil
+				changed = true
+			end
+		end
+	end
+	return changed
 end
 
 -- The activities of an agent whose turn ended.

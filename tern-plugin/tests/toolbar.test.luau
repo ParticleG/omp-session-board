@@ -1,6 +1,6 @@
 --!strict
 -- Drive the Window callbacks in different orders without a daemon or network.
-require("./i18n_stub")
+local i18n = require("./i18n_stub")
 local board = require("../board")
 local summary = require("../summary")
 local toolbar = require("../toolbar")
@@ -25,6 +25,10 @@ local function data(name: string, count: number, kind: string, prompt: string?):
 	local model = board.build(list, { seen = {}, archived = {} }, { keep_exited = true, idle_after_s = 600 }, now)
 	return board.widget_data(model, name, places, files, function() return key end, now)
 end
+
+local busy = data("busy", 9, "working")
+assert(summary.valid(busy) and busy.counts.working == 9 and #busy.rows == 6,
+	"empty decision groups must not expand the projection beyond the Window's six-row limit")
 
 local function has(card: { WidgetCardRow }, text: string): boolean
 	for _, row in card do if row.text == text then return true end end
@@ -70,6 +74,66 @@ for page = 1, 2 do
 		if row.actions and row.actions[1].id == key then previews += 1 end
 	end
 	assert(previews <= 6)
+end
+
+-- Same session ID and action key on two machines: keep the local and
+-- historical model labels, not the age of either machine's latest activity.
+local function suggested(name: string, semantic: boolean, passive: boolean?, legacy: boolean?): board.WidgetData
+	local file = "/private/" .. name .. "_aa-bb.jsonl"
+	local s = assert(board.parse({
+		schema = board.SCHEMA, sessionId = "aa-bb", title = name, live = true, heartbeatAt = iso,
+		tracking = false, sessionFile = file, tern = { pane = 3 }, backend = { kind = "omp" },
+		activity = { state = "done", since = iso, message = "private reply" },
+	}))
+	s.hint = {
+		kind = if passive then "waiting" elseif semantic then "next" else "reply",
+		reason = name .. " reason", revision = "private revision", recap = "private recap", prediction = "private draft",
+		at = if semantic then "2026-12-27T06:18:00.000Z" else iso, historical = semantic, semantic = semantic, passive = passive,
+	}
+	local model = board.build({ s }, { archived = {}, seen = {} }, { keep_exited = true, idle_after_s = 600 }, now)
+	return board.widget_data(model, name, {}, { [3] = file }, function() return key end, now, legacy)
+end
+
+do
+	local a, b = source(1, 0), source(2, 0)
+	local localHint, modelHint = suggested("desk", false), suggested("lab", true)
+	local legacy = suggested("desk", false, false, true)
+	assert(summary.valid(legacy) and not legacy.counts.follow and #legacy.rows == 0)
+	assert(summary.valid(localHint) and summary.valid(modelHint) and not private(localHint) and not private(modelHint))
+	a.data, b.data = localHint, modelHint
+	local both = summary.aggregate({ a, b }, 1)
+	assert(both.text == "widget.count(count=2, group=groups.follow.legend)" and not both.tone)
+	local previews = assert(both.card)
+	assert(button(previews, "desk").row == "1:1" and button(previews, "lab").row == "2:1")
+	local origins: { [string]: string } = {}
+	for _, row in previews do
+		if row.text and row.label then origins[row.text] = row.label end
+		if row.actions then
+			assert(#row.actions == 1 and (row.actions[1].id == key or row.actions[1].id == "open"))
+		end
+	end
+	assert(origins.desk == "follow.reply" and origins.lab == "follow.next")
+	assert(origins["desk reason"] == i18n.t("follow.source", { age = i18n.ago(now, now) }))
+	assert(origins["lab reason"] == i18n.t("follow.model_earlier", { age = i18n.ago(now - 300, now) }))
+	local passive = suggested("lab", true, true)
+	assert(summary.valid(passive) and passive.counts.done == 1 and passive.counts.follow == 0)
+	assert(not passive.rows[1].reason and not passive.rows[1].hint_source and not passive.rows[1].hint_kind)
+	local old: any = data("old", 20, "waiting")
+	old.counts.follow = nil
+	assert(summary.valid(old))
+	a.data = old
+	local mixed = summary.aggregate({ a, b }, 1)
+	assert(mixed.tone == "error" and has(assert(mixed.card), "lab reason") and #assert(mixed.card) <= 32)
+	assert(button(assert(mixed.card), "widget.more(count=15)").row == "1")
+	local bad = modelHint.rows[1]
+	bad.hint_kind = "waiting"
+	assert(not summary.valid(modelHint))
+	bad.hint_kind, bad.hint_source = "choice", "decide"
+	assert(not summary.valid(modelHint))
+	bad.hint_source, bad.age = "model_source", nil
+	assert(not summary.valid(modelHint))
+	passive.rows[1].hint_kind = "choice"
+	assert(not summary.valid(passive))
 end
 
 local remotePane = 2^52 + 8 * 2^46 + 3

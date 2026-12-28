@@ -978,6 +978,32 @@ describe("run lifecycle", () => {
 		}
 	});
 
+	test("same-turn reanalysis cannot silently reconfirm an omitted decision on resume", async () => {
+		const h = await started();
+		const initial = await h.read();
+		expect(col(initial, "waitingOnMe").status).toBe("fresh");
+		h.config.presets[0]!.columns.push({ ...h.config.presets[0]!.columns[0]!, id: "added" });
+		h.replies.push('{"$tasks":[],"added":"New result"}');
+		await h.tracker.heartbeat();
+		const reanalyzed = await h.read();
+		expect(reanalyzed.turn).toBe(initial.turn);
+		expect(col(reanalyzed, "added").text).toBe("New result");
+		expect(col(reanalyzed, "waitingOnMe").status).toBe("stale");
+		const attention = h.config.presets[0]!.columns.find(c => c.id === "waitingOnMe")!;
+		attention.attention = false;
+		await h.tracker.heartbeat();
+		expect(col(await h.read(), "waitingOnMe").attention).toBe(false);
+		attention.attention = true;
+		await h.tracker.heartbeat();
+		expect(col(await h.read(), "waitingOnMe")).toMatchObject({ attention: true, status: "stale" });
+		await h.tracker.shutdown();
+		const resumed = harness(initial.cwd, h.persisted.at(-1), initial.sessionFile, { git: noRepo, paths: h.paths });
+		resumed.config.presets = h.config.presets;
+		await resumed.tracker.start();
+		expect(col(await resumed.read(), "waitingOnMe").status).toBe("stale");
+		expect(resumed.prompts).toEqual([]);
+	});
+
 	test("a missing attention key never confirms the previous decision", async () => {
 		const h = await started();
 		h.replies.push('{"$tasks":[],"goal":"review"}');

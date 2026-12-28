@@ -94,6 +94,35 @@ legend = "待决定"
 title = "待办"
 legend = "待办"
 
+[groups.follow]
+title = "建议跟进"
+legend = "建议跟进"
+
+[follow]
+reply = "可能需要回复"
+choice = "可能需要选择"
+check = "建议检查"
+resume = "可继续的工作"
+history = "之前的对话 · {kind}"
+source = "本地提示 · omp 于{age}回复"
+earlier = "本地提示 · 来自{age}的较早回复"
+model_kind = "模型建议 · {kind}"
+model_source = "模型建议 · omp 于{age}回复"
+model_earlier = "模型建议 · 来自{age}的较早回复"
+model_pending = "@smol 正在分析回复"
+model_unavailable = "模型不可用，已改用本地规则"
+next = "可能的下一步"
+waiting = "可能在等待外部结果"
+done = "可能已完成"
+handoff = "可能已交接"
+unclear = "暂时无法判断进度"
+recap = "omp 回顾："
+draft = "建议回复（未发送）："
+dismiss = "忽略提示"
+restore = "恢复提示"
+dismissed = "已忽略提示"
+unavailable = "暂时无法生成跟进提示，请检查此主机上的 Bun 和 omp 会话目录。"
+
 [groups.working]
 title = "工作中"
 legend = "工作中"
@@ -177,6 +206,7 @@ retry_in = "{age}后重试"
 retrying = "正在重试"
 
 [toast]
+follow_save_failed = "跟进设置未保存，重新加载后仍会使用原设置。请检查写入权限并重试。"
 control_failed = "无法保存「{title}」的跟踪请求。请检查看板目录后重试。"
 exit_changed = "会话「{title}」的状态已变更，未删除其文件。"
 track_pending = "已保存「{title}」的跟踪请求，加载扩展后生效。"
@@ -223,7 +253,7 @@ working = "会话看板 · {count} 个会话工作中"
 settings_title = "会话看板 · 设置"
 
 [widget]
-description = "汇总各台主机的提问、待决定、待办和工作中的会话。悬停后可直接前往。"
+description = "汇总各台主机的提问、待决定、待办、建议跟进和工作中的会话。悬停后可直接前往。"
 open = "打开看板"
 page = "主机 · 第 {page} 页，共 {total} 页"
 next_hosts = "下一页主机"
@@ -258,6 +288,14 @@ english = "Simplified Chinese"
 
 [settings]
 title = "会话看板"
+
+[settings.native]
+label = "显示跟进建议"
+hint = "根据未跟踪的 omp 会话最近的回复，在本地按规则生成提示。连接此主机的所有窗口均可查看提示、回顾和未发送的建议回复。需要 Bun。关闭后也会停用模型分析。"
+
+[settings.semantic]
+label = "用 @smol 分析跟进建议"
+hint = "将空闲且未跟踪的会话中的回复片段、回顾和未发送的建议回复过滤后，发给 omp 为 @smol 选用的模型服务商。关闭看板后仍会分析。服务可能在远端运行，也可能收费。模型不可用时仍按本地规则生成提示。"
 
 [settings.about]
 folder = "看板目录"

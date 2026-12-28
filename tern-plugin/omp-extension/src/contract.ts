@@ -56,6 +56,8 @@ export interface ColumnState {
 	updatedAt: string | null;
 	/** Last `turn` this column was written or confirmed for. */
 	coversTurn: number;
+	/** Reanalysis omitted this attention column, even if the turn did not change. */
+	unconfirmed?: true;
 	status: ColumnStatus;
 	error: string | null;
 }
@@ -225,6 +227,7 @@ export function applyPreset(state: SessionState, preset: Preset): void {
 			items: same ? prev.items : null,
 			updatedAt: same ? prev.updatedAt : null,
 			coversTurn: same ? prev.coversTurn : 0,
+			unconfirmed: same ? prev.unconfirmed : undefined,
 			status: same ? prev.status : "pending",
 			error: same ? prev.error : null,
 		};
@@ -275,7 +278,7 @@ export function recordMessage(state: SessionState, text: string, now: string): b
 
 /** The column still belongs to the writer's last valid update. */
 export function matchesWriter(col: ColumnState, writer: WriterInfo): boolean {
-	return col.coversTurn === writer.coveredTurn && col.coversTurn > (writer.invalidatedThrough ?? -1);
+	return !col.unconfirmed && col.coversTurn === writer.coveredTurn && col.coversTurn > (writer.invalidatedThrough ?? -1);
 }
 
 /**
@@ -320,10 +323,12 @@ export function applyColumns(state: SessionState, values: ColumnValues, coveredT
 		if (col.attention && (value === undefined || (value === null && !matchesWriter(col, state.writer)))) {
 			// Even the first omission has been analyzed. Keep its timestamp and
 			// coverage untouched without billing for it again on every resume.
+			col.unconfirmed = true;
 			col.status = "stale";
 			continue;
 		}
 		if (value) {
+			delete col.unconfirmed;
 			col.text = value.text;
 			col.attentionKind = col.attention ? value.kind : null;
 		}

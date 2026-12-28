@@ -248,8 +248,19 @@ end
 local function head(c: board.Card, info: HeadInfo): Node
 	local s = c.session
 	local st = status_of(c)
-	local when = s.since_s or s.heartbeat
-	local line2 = board.plain(c.attention or s.message or (if s.tracking then "" elseif s.omp_id then i18n.t("card.not_tracked") else i18n.t("card.not_omp")))
+	local hint = s.hint
+	local when = if hint then board.epoch(hint.at) else s.since_s or s.heartbeat
+	local line2: string
+	if hint then
+		local kind = i18n.t("follow." .. hint.kind)
+		if hint.semantic then kind = i18n.t("follow.model_kind", { kind = kind }) end
+		line2 = if c.group ~= "follow" and not hint.passive then i18n.t("follow.dismissed")
+			elseif hint.historical then i18n.t("follow.history", { kind = kind }) else kind
+	elseif s.analysis then
+		line2 = i18n.t("follow.model_" .. s.analysis)
+	else
+		line2 = board.plain(c.attention or s.message or (if s.tracking then "" elseif s.omp_id then i18n.t("card.not_tracked") else i18n.t("card.not_omp")))
+	end
 	local where = board.short_path(s.cwd, info.home)
 	local avatar_tone = if st.tone == "muted" then nil else st.tone
 	local l1: { Node } = {
@@ -381,6 +392,31 @@ function view.card(c: board.Card, info: HeadInfo, vs: ViewState, parent_id: stri
 		for _, col in s.columns do
 			table.insert(children, column(c, col, info, id))
 		end
+	elseif s.hint then
+		local h = s.hint
+		local source = board.hint_source(h, info.now)
+		if s.analysis then source ..= " · " .. i18n.t("follow.model_" .. s.analysis) end
+		local origin = { text({ ui.span(source, "muted") }, { key = "source", grow = 1 }) }
+		if not h.passive then
+			local act = if c.group == "follow" then "dismiss" else "restore"
+			table.insert(origin, ui.button(i18n.t("follow." .. act), {
+				key = act, size = "sm", actions = { click = act .. "=" .. s.id .. ":" .. h.revision },
+			}))
+		end
+		table.insert(children, node("row", { key = "follow", align = "center", gap = "sm", wrap = true }, origin))
+		if vs.open[s.id] then
+			if not h.recap or not string.find(h.recap, h.reason, 1, true) then
+				table.insert(children, text(h.reason, { key = "reason" }))
+			end
+			if h.recap then
+				table.insert(children, text({ ui.span(i18n.t("follow.recap"), "muted"), ui.span(h.recap) }, { key = "recap" }))
+			end
+			if h.prediction then
+				table.insert(children, text({ ui.span(i18n.t("follow.draft"), "muted"), ui.span(h.prediction) }, { key = "draft" }))
+			end
+		end
+	end
+	if s.tracking or s.hint then
 		props.collapsible = true
 		props.collapsed = not vs.open[s.id]
 	end

@@ -228,6 +228,7 @@
 				},
 				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
 				"coversTurn": { "type": "integer", "minimum": 0 },
+				"unconfirmed": { "const": true },
 				"status": { "enum": ["pending", "fresh", "stale", "failed"] },
 				"error": { "type": ["string", "null"] }
 			}

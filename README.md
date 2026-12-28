@@ -81,10 +81,9 @@ the settings button. A narrow board drops the legend's words and the version.
 review or another dialog), **Decide** and **To do** (the board's: the turn ended with nothing blocking, and a
 tracked session's attention column, "Waiting on me", names what the last reply left for you; the writer model
 tells whether you have something to choose, answer or approve, or only a step to take yourself, and anything to
-decide makes it Decide), **Working**, **Done** (a finished run you have not looked at yet), **Idle**, **Exited**,
-**Archived**. The first five start open. Need you, Working, Done and Idle follow the agent's state as Tern reports
-it, so together with Decide and To do they count as Tern's Agents panel does; cards move between groups as the
-state changes.
+decide makes it Decide), **Suggested follow-ups** (optional hints for untracked omp sessions), **Working**,
+**Done** (a finished run you have not looked at yet), **Idle**, **Exited**, **Archived**. Groups through Done
+start open. Each session counts once and moves between groups as its state changes.
 
 Agent states exist only in Tern windows (`cx.agents:list()`), so the plugin's window half on this machine writes
 them to `agents.json` in the plugin's data folder (each agent's last reply kept as one line). An idle agent with
@@ -100,7 +99,7 @@ folder. Buttons at the right:
 | Card | Buttons |
 | --- | --- |
 | Running, tracked | Go, Hide, Stop tracking (its card stays, untracked) |
-| Running, untracked | Track (omp only), Go, Hide; it has no columns to open. An omp that runs an older extension build starts tracking when it restarts |
+| Running, untracked | Track (omp only), Go, Hide. Cards with follow-up hints open to details instead of columns. An omp that runs an older extension build starts tracking when it restarts |
 | Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete. Only sessions omp can reopen: one deleted with `/delete` (or by hand), never written (no reply yet) or in memory leaves the board |
 | Archived | Show instead of Hide; Show returns an exited card to Exited, Resume moves it back to the active groups |
 
@@ -112,11 +111,40 @@ writer catches up, `failed`, `pending`) and age, and scrolls inside the height s
 as the content changes. Lists (your messages, git work, tool calls) draw as rows, writer text as Markdown, command
 output as code. A session outside a git repository has no git columns; they appear once its folder becomes one.
 
+### Suggested follow-ups
+
+Turn on **Settings › General › Suggest follow-ups** on each host where you want suggestions
+(off by default). Local rules look for possible
+replies, choices, reviews and unfinished work in live, untracked omp sessions that are done or idle. Suggestions
+are guesses, not pending questions or decisions. The widget counts them separately and shows their kind,
+source, age and a brief reason, which may come from the recap. **Go** opens the session without dismissing the hint.
+Expand the board card to see its source, any short omp recap and any suggested reply (not sent). An earlier
+turn is labeled, for example after a session resumes.
+**Dismiss hint** returns the card to Done or Idle. **Restore hint** brings it back. Dismissal applies only to
+that answer, even after you resume the session. The board remembers one dismissal per session for up to
+512 sessions, dropping the oldest answer first.
+
+This needs Bun on the host. The board checks only files named by eligible sessions under `~/.omp/agent/sessions`,
+reading the header and up to the last 256 KiB. Hidden, exited and tracked sessions are skipped. Local rules make
+no model calls or changes to omp. Connected windows can see the same hints, including expanded details. The board
+stores the dismissal by session and answer ID and time, not the text.
+
+**Analyze follow-ups with @smol** is a separate opt-in, off by default. It sends filtered excerpts of stopped
+assistant replies, recaps and unsent drafts to the provider selected for omp’s `@smol` role on this host. This
+may be a remote service and may cost money, even with the board closed. Filtering is not a guarantee that all
+sensitive information is removed. Leave it off if these excerpts should not leave the host. Model suggestions
+are labeled; they never send a reply, start tracking, trigger notifications or count as confirmed actions.
+Waiting, completed, handed-off and unclear assessments stay on the normal Done or Idle card.
+
+Local rules remain available while analysis runs or if it fails. The host caches opaque answer keys and decision
+codes, not excerpts, in `semantic.sqlite` in the plugin data folder. Turning model analysis off leaves local rules
+on. Turning **Suggest follow-ups** off disables both and clears the hints. Neither switch can recall data already sent.
+
 ## The widget
 
 Tern's widget bar can hold a **Session Board** widget: add it with **Edit widgets…** in the palette. It counts the
-sessions waiting for input, a decision or a manual step, and those working. It leaves out zeros and keeps its
-icon when there are none. The counts stay current with no board open. Click to open or focus the board.
+sessions waiting for input, a decision or a manual step, suggested follow-ups and work in progress. It leaves
+out zeros and keeps its icon when there are none. The counts stay current with no board open. Click to open or focus the board.
 
 With the plugin on the client, the widget adds up the counts from all connected hosts running a compatible
 version. Hover to see up to four hosts per page and six previews shared among them, with questions and
@@ -141,7 +169,8 @@ confirmed visit to a finished reply clears its unread mark. Visiting does not re
 When a host disconnects or stops answering, its previews and counts drop out. The other hosts still update.
 An older host may have no previews; you can still open its board. A client without the plugin gets a
 single host's counts only and can open the board from the palette. Each machine keeps its agent feed local.
-Hosts send their previews to the client, not to each other.
+Hosts send their previews to the client, not to each other. A suggestion can quote a short reason from an
+omp recap. Open the card on that host's board for the rest of the recap and any unsent draft.
 
 ## Tracking
 
@@ -252,7 +281,7 @@ Checks:
 (cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       agents.luau board.luau cardwidth.luau guard.luau navigation.luau summary.luau toolbar.luau \
+       agents.luau board.luau cardwidth.luau followups.luau guard.luau navigation.luau summary.luau toolbar.luau \
        config.luau view.luau settings.luau host.luau window.luau i18n.luau \
        release.luau update.luau extension.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)

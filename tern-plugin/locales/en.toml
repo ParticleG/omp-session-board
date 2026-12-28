@@ -99,6 +99,35 @@ legend = "decide"
 title = "To do"
 legend = "to do"
 
+[groups.follow]
+title = "Suggested follow-ups"
+legend = "suggested"
+
+[follow]
+reply = "Possible reply"
+choice = "Possible choice"
+check = "Review"
+resume = "Unfinished work"
+history = "Earlier turn · {kind}"
+source = "Local hint · omp reply {age}"
+earlier = "Local hint · earlier omp reply {age}"
+model_kind = "Model suggestion · {kind}"
+model_source = "Model suggestion · omp reply {age}"
+model_earlier = "Model suggestion · earlier omp reply {age}"
+model_pending = "Checking reply with @smol"
+model_unavailable = "Model unavailable · using local rules"
+next = "Possible next step"
+waiting = "May be waiting on others"
+done = "Appears complete"
+handoff = "Appears handed off"
+unclear = "Progress unclear"
+recap = "omp recap: "
+draft = "Suggested reply, not sent: "
+dismiss = "Dismiss hint"
+restore = "Restore hint"
+dismissed = "Hint dismissed"
+unavailable = "Local follow-ups are unavailable. Check Bun and the omp sessions folder on this host."
+
 [groups.working]
 title = "Working"
 legend = "working"
@@ -182,6 +211,7 @@ retry_in = "retry in {age}"
 retrying = "retrying"
 
 [toast]
+follow_save_failed = "Follow-up settings were not saved. After reload, the previous settings will apply. Check write permissions and try again."
 control_failed = "Could not save the tracking request for {title}. Check the board folder and try again."
 exit_changed = "The session {title} changed. Its files were not deleted."
 track_pending = "Tracking request saved for {title}. It will take effect when the extension loads."
@@ -228,7 +258,7 @@ working = "Session Board · {count} working"
 settings_title = "Session Board · Settings"
 
 [widget]
-description = "Questions, decisions, to-dos and work in progress across hosts. Hover to go to a session."
+description = "Questions, decisions, to-dos, suggested follow-ups and work in progress across hosts. Hover to go to a session."
 open = "Open board"
 page = "Hosts · {page} of {total}"
 next_hosts = "Next hosts"
@@ -264,6 +294,14 @@ english = "English"
 
 [settings]
 title = "Session Board"
+
+[settings.native]
+label = "Suggest follow-ups"
+hint = "Check recent replies in untracked omp sessions using local rules. Connected windows can see hints, recaps and unsent drafts. Requires Bun. Turning this off also turns off model analysis."
+
+[settings.semantic]
+label = "Analyze follow-ups with @smol"
+hint = "Even with the board closed, send filtered reply excerpts, recaps and unsent drafts from idle, untracked sessions to the provider selected for omp’s @smol role. It may be remote and may charge for usage. If unavailable, local rules still apply."
 
 [settings.about]
 folder = "Board folder"

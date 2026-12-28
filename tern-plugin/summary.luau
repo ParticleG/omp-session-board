@@ -22,6 +22,11 @@ local function text(value: any): boolean
 	return type(value) == "string" and value ~= "" and (utf8.len(value) or math.huge) <= 200
 end
 
+-- Only actionable hints have previews. Passive assessments and dismissed
+-- answers stay on Done/Idle without attaching hint metadata to those rows.
+local HINT_KINDS: { [string]: boolean } = { reply = true, choice = true, check = true, resume = true, next = true }
+local HINT_SOURCES: { [string]: boolean } = { source = true, earlier = true, model_source = true, model_earlier = true }
+
 -- Validate the complete projection before it can affect other Hosts' totals
 -- or turn into buttons. Empty rows can arrive as either [] or {}.
 function summary.valid(data: any): boolean
@@ -31,6 +36,8 @@ function summary.valid(data: any): boolean
 	for _, group in board.GROUPS do
 		if group.id == "archived" then break end
 		local count = data.counts[group.id]
+		-- Earlier classic/2 Hosts have no follow-up group.
+		if group.id == "follow" and count == nil then continue end
 		if type(count) ~= "number" or count < 0 or count % 1 ~= 0 then return false end
 		if group.id == "idle" or group.id == "exited" then continue end
 		local start = index
@@ -40,6 +47,11 @@ function summary.valid(data: any): boolean
 			if row.group ~= group.id then break end
 			if not text(row.title) or (row.age ~= nil and not text(row.age)) or (row.reason ~= nil and not text(row.reason))
 				or (row.location ~= nil and not text(row.location)) then return false end
+			if group.id == "follow" then
+				if not HINT_KINDS[row.hint_kind] or not HINT_SOURCES[row.hint_source] or not row.age or not row.reason then return false end
+			elseif row.hint_kind ~= nil or row.hint_source ~= nil then
+				return false
+			end
 			if row.key ~= nil or row.id ~= nil then
 				if type(row.id) ~= "string" or #row.id > 64 or not string.match(row.id, "^%x[%x%-]*$")
 					or type(row.key) ~= "string" or #row.key ~= 64 or not string.match(row.key, "^%x+$") then return false end
@@ -65,7 +77,7 @@ function summary.aggregate(sources: { Source }, page: number): WidgetView
 	for _, s in sources do
 		local data = s.data
 		if not data then limited = true; continue end
-		for id, n in sums do sums[id] = n + data.counts[id] end
+		for id, n in sums do sums[id] = n + (data.counts[id] or 0) end
 	end
 	local counts = board.summary({ counts = sums }, nil)
 	local card: { WidgetCardRow } = {}
@@ -102,7 +114,7 @@ function summary.aggregate(sources: { Source }, page: number): WidgetView
 		if data then
 			local total = 0
 			for _, group in board.GROUPS do
-				if group.id ~= "archived" then total += data.counts[group.id] end
+				if group.id ~= "archived" then total += data.counts[group.id] or 0 end
 			end
 			info.text = if total == 0 then i18n.t("widget.empty") else i18n.t("widget.total", { count = total })
 			if combined then hidden = total - (shown[i] or 0) end

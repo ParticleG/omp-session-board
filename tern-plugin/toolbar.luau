@@ -139,7 +139,7 @@ function toolbar.new(api: typeof(tern))
 			end
 		end
 		local ok = pcall(function()
-			cx.hosts:send(s.id, { op = "summary", version = VERSION }, TIMEOUT):next(answered)
+			cx.hosts:send(s.id, { op = "summary", version = VERSION, follow = true }, TIMEOUT):next(answered)
 		end)
 		if not ok then answered(nil, true, cx) end
 	end

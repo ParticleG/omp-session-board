@@ -19,7 +19,7 @@ export type Models = { roles: { { id: string, model: string } }, models: { strin
 -- chords that open the board now, as the window half reads them from Tern's keymap; nil until it has.
 export type Ui = {
 	settings_view: string, open_how: string, open_keys: { string }?,
-	card_mode: string?, card_px: number?, machine: string?,
+	card_mode: string?, card_px: number?, machine: string?, native: boolean?, semantic: boolean?,
 }
 
 -- What the host does after an event: apply a row change, leave the page, or ask first.
@@ -173,6 +173,22 @@ local function interface_section(ux: Ui): any
 				}, "segmented"),
 			},
 			shortcut_row(ux.open_keys),
+			{
+				id = "native",
+				label = i18n.t("settings.native.label"),
+				hint = i18n.t("settings.native.hint"),
+				changed = ux.native == true,
+				defaultLabel = i18n.t("settings.default.off"),
+				control = { k = "switch", on = ux.native == true },
+			},
+			{
+				id = "semantic",
+				label = i18n.t("settings.semantic.label"),
+				hint = i18n.t("settings.semantic.hint"),
+				changed = ux.semantic == true,
+				defaultLabel = i18n.t("settings.default.off"),
+				control = { k = "switch", on = ux.semantic == true, disabled = ux.native ~= true },
+			},
 			{
 				id = "cardWidth",
 				label = i18n.t("settings.card_width.label"),
@@ -763,9 +779,13 @@ function settings.event(st: State, cfg: config.Config?, ev: any): Outcome
 			return { kind = "close" }
 		end
 	elseif ev.ev == "action" and ev.act == "row" and type(ev.value) == "string" then
+		if ev.value == "semantic" or ev.value == "native" then return { kind = "none" } end
 		st.editing = nil
 		return apply(ev.value, true)
 	elseif ev.ev == "change" and type(ev.item) == "string" then
+		if (ev.item == "native" or ev.item == "semantic") and ev.value ~= nil and type(ev.value) ~= "boolean" then
+			return { kind = "none" }
+		end
 		st.editing = nil
 		st.focus = ev.item
 		return apply(ev.item, ev.value)
