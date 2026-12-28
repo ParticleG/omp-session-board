@@ -8,6 +8,7 @@
 
 local agents = require("./agents")
 local board = require("./board")
+local width = require("./cardwidth")
 local config = require("./config")
 local extension = require("./extension")
 local guard = require("./guard")
@@ -526,9 +527,10 @@ local function widget_message(ev: HostMessage): any
 	end
 	if data.op == "widget" then
 		local view = board.summary(model, machine)
+		local generation = if type(data.generation) == "number" then data.generation else nil
 		return {
 			text = view.text, tone = view.tone, title = view.title,
-			card = board.widget_card(model, machine, locations, pane_files, action),
+			card = board.widget_card(model, machine, locations, pane_files, action, os.time(), generation),
 		}
 	end
 	if type(client) ~= "number" or not window or type(data.id) ~= "string" or type(data.key) ~= "string" then return false end
@@ -719,6 +721,14 @@ local function load_open_keys()
 end
 
 local function apply_setting(state: BlockState, row: string, value: any)
+	if row == "cardWidth" or row == "cardCustom" then
+		local key = if row == "cardWidth" then "card_width" else "card_custom"
+		if not pcall(tern.kv.set, key, value) then
+			tern.log.error("session-board: failed to save", key)
+		end
+		render_all()
+		return
+	end
 	if row == "settingsView" or row == "openHow" then
 		set_ui_pref(if row == "settingsView" then "settings_view" else "open_how", value)
 		render_all()
@@ -1017,6 +1027,8 @@ tern.block.define("board", {
 		end
 		if state.mode == "settings" then
 			load_open_keys()
+			ui_prefs.card_px, ui_prefs.card_mode = width.read(tern.kv.get)
+			ui_prefs.machine = machine
 			local page = settings.view(cfg, models, state.set, DIR, update.info(), os.time(), ui_prefs)
 			if ui_prefs.settings_view == "window" then
 				-- In the layer, Tern draws the page as a settings window over the board.
@@ -1085,7 +1097,14 @@ pcall(function()
 	tern.on("message", function(ev: HostMessage, _cx: EffectCx): any
 		if type(ev.data) ~= "table" then return nil end
 		local op = ev.data.op
-		if op == "open_how" then return ui_prefs.open_how end
+		if op == "open_how" then
+			if ev.data.list ~= true then return ui_prefs.open_how end
+			local editing = tern.json.array()
+			for pane, block in blocks do
+				if block.state.mode == "settings" then table.insert(editing, pane) end
+			end
+			return { how = ui_prefs.open_how, editing = editing }
+		end
 		if op == "widget" or op == "locate" or op == "visited" then return widget_message(ev) end
 		return nil
 	end)

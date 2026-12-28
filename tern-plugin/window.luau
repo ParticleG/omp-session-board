@@ -12,6 +12,7 @@
 -- asks the daemon (`tern inspect`) and shows omp panes as working or idle.
 
 local agents = require("./agents")
+local width = require("./cardwidth")
 local i18n = require("./i18n")
 local navigation = require("./navigation")
 
@@ -106,6 +107,19 @@ local function follow_language()
 	end
 end
 follow_language()
+
+-- Only the initial width belongs to this machine. Dragging changes the open
+-- card's inline width, not the preference or the next card.
+local applied_width: number? = nil
+local function follow_width()
+	if not tern.css then return end
+	local px = width.read(tern.kv.get)
+	if px ~= applied_width then
+		tern.css("card-width", '.wgc[data-widget="session-board/board"] { --sb-card-width: ' .. px .. 'px; }')
+		applied_width = px
+	end
+end
+follow_width()
 
 -- The board's shortcut in effect, for its settings page: Tern's keymap is read in windows only, so this half
 -- keeps it in tern.kv. Settings › Keyboard changes it; the next poll publishes the change.
@@ -281,7 +295,7 @@ local function widget(cx: WindowCx, only_changed: boolean)
 	local ticket = generation
 	pending = true
 	local ok = pcall(function()
-		cx.hosts:send(source, { op = "widget" }, { timeout_ms = 2500 }):next(function(view, err, fresh)
+		cx.hosts:send(source, { op = "widget", generation = ticket }, { timeout_ms = 2500 }):next(function(view, err, fresh)
 			if ticket ~= generation then return end
 			pending = false
 			if not fresh then return end
@@ -323,6 +337,30 @@ local function visit(ev: WidgetActionEvent, cx: WindowCx): boolean
 	if host.id ~= source or host.state ~= "connected" or not offered(ev) or not tern.sha256 then
 		requests.begin(nil)
 		unavailable(cx)
+		return true
+	end
+	if ev.act == "open" then
+		-- Preserve any settings drafts and reveal a session list, not a settings page.
+		local request = requests.begin(nil)
+		cx.hosts:send(source, { op = "open_how", list = true }, { timeout_ms = 3000 }):next(function(reply, err, fresh)
+			if not requests.take(request) or not fresh then return end
+			local now = fresh.hosts:current()
+			if now.id ~= source or now.state ~= "connected" then return end
+			if err or type(reply) ~= "table" or type(reply.editing) ~= "table" then
+				unavailable(fresh)
+				return
+			end
+			for _, p in fresh.session:panes() do
+				if p.block ~= KIND and (p :: any).kind ~= KIND then continue end
+				if not table.find(now.panes, p.pane) then continue end
+				local editing = false
+				for _, pane in reply.editing do
+					if navigation.samePlace(p.pane, now, pane) then editing = true; break end
+				end
+				if not editing then fresh.layout:focus(p.pane); return end
+			end
+			open_new(fresh, reply.how)
+		end)
 		return true
 	end
 	local window = cx:window_key()
@@ -368,6 +406,7 @@ end)
 local function poll(cx: WindowCx?)
 	tern.timer(3000, poll)
 	follow_language()
+	follow_width()
 	if cx then
 		local ok, err = pcall(function()
 			publish_keys(cx)

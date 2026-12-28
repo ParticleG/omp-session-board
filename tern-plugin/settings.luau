@@ -4,11 +4,10 @@
 -- (draft and caret), as the prefs kind expects; everything else answers
 -- clicks. Changes go through config.apply.
 
+local width = require("./cardwidth")
 local config = require("./config")
 local i18n = require("./i18n")
 local release = require("./release")
-
-local ui = tern.ui
 
 local settings = {}
 
@@ -18,7 +17,10 @@ export type Models = { roles: { { id: string, model: string } }, models: { strin
 -- How the board and its settings open, kept in tern.kv by the host: `settings_view` "page" or
 -- "window", `open_how` "beside" (a split) or "glimpse" (a floating window over the tab). `open_keys`: the
 -- chords that open the board now, as the window half reads them from Tern's keymap; nil until it has.
-export type Ui = { settings_view: string, open_how: string, open_keys: { string }? }
+export type Ui = {
+	settings_view: string, open_how: string, open_keys: { string }?,
+	card_mode: string?, card_px: number?, machine: string?,
+}
 
 -- What the host does after an event: apply a row change, leave the page, or ask first.
 export type Outcome = { kind: "apply", row: string, value: any } | { kind: "close" } | { kind: "none" }
@@ -135,7 +137,14 @@ end
 
 -- The Interface section: the board's language, and how the board and its settings open.
 local function interface_section(ux: Ui): any
-	return {
+	local mode = ux.card_mode or "standard"
+	local choices = {}
+	for _, id in { "compact", "standard", "wide", "custom" } do
+		local px = width.presets[id]
+		local label = i18n.t("settings.card_width." .. id)
+		table.insert(choices, { value = id, label = if px then label .. " · " .. px .. " px" else label })
+	end
+	local section: any = {
 		id = "interface",
 		title = i18n.t("settings.interface.title"),
 		page = "general",
@@ -164,8 +173,25 @@ local function interface_section(ux: Ui): any
 				}, "segmented"),
 			},
 			shortcut_row(ux.open_keys),
+			{
+				id = "cardWidth",
+				label = i18n.t("settings.card_width.label"),
+				hint = i18n.t("settings.card_width.hint", { machine = ux.machine or i18n.t("widget.local_host") }),
+				changed = mode ~= "standard", defaultLabel = choices[2].label,
+				control = choice(mode, choices),
+			},
 		},
 	}
+	if mode == "custom" then
+		local px = ux.card_px or width.presets.standard
+		table.insert(section.rows, {
+			id = "cardCustom", label = i18n.t("settings.card_width.pixels"),
+			hint = i18n.t("settings.card_width.range", { min = width.min, max = width.max }),
+			changed = px ~= width.presets.standard, defaultLabel = width.presets.standard .. " px",
+			control = { k = "number", value = px, min = width.min, max = width.max, step = 10, unit = "px" },
+		})
+	end
+	return section
 end
 
 local function general(cfg: config.Config, ux: Ui): { any }
@@ -699,7 +725,7 @@ function settings.view(cfg: config.Config?, models: Models, st: State, dir: stri
 	table.insert(pages, { id = "updates", label = i18n.t("settings.nav.updates"), icon = "download", group = plugin_group })
 	table.insert(pages, { id = "about", label = i18n.t("settings.nav.about"), icon = "info", group = plugin_group })
 	local lead = LEADS[page]
-	return ui.node("prefs", {
+	return tern.ui.node("prefs", {
 		key = "prefs",
 		title = i18n.t("settings.title"),
 		pages = pages,
@@ -715,6 +741,15 @@ end
 
 -- ---- events ----
 
+local function apply(row: string, value: any): Outcome
+	-- Reset sends nil. A malformed selection is not a request to reset.
+	if value ~= nil and ((row == "cardWidth" and width.mode(value) ~= value)
+		or (row == "cardCustom" and not width.valid(value))) then
+		return { kind = "none" }
+	end
+	return { kind = "apply", row = row :: string, value = value }
+end
+
 function settings.event(st: State, cfg: config.Config?, ev: any): Outcome
 	if ev.ev == "action" and ev.act == "page" and type(ev.value) == "string" then
 		st.query = ""
@@ -729,18 +764,20 @@ function settings.event(st: State, cfg: config.Config?, ev: any): Outcome
 		end
 	elseif ev.ev == "action" and ev.act == "row" and type(ev.value) == "string" then
 		st.editing = nil
-		return { kind = "apply", row = ev.value, value = true }
+		return apply(ev.value, true)
 	elseif ev.ev == "change" and type(ev.item) == "string" then
 		st.editing = nil
 		st.focus = ev.item
-		return { kind = "apply", row = ev.item, value = ev.value }
-	elseif ev.ev == "activate" and type(ev.item) == "string" and cfg then
-		st.focus = ev.item
-		if is_text_row(ev.item) then
-			local text = settings.current(cfg, ev.item)
-			st.editing = { row = ev.item, draft = text, cursor = utf8.len(text) or #text }
-		else
-			st.editing = { row = ev.item }
+		return apply(ev.item, ev.value)
+	elseif ev.ev == "activate" and type(ev.item) == "string" then
+		local row: string = ev.item
+		if cfg or row == "cardWidth" or row == "cardCustom" then
+			local editing: Editing = { row = row }
+			if cfg and is_text_row(row) then
+				local text = settings.current(cfg, row)
+				editing.draft, editing.cursor = text, utf8.len(text) or #text
+			end
+			st.focus, st.editing = row, editing
 		end
 	elseif ev.ev == "select" and type(ev.item) == "string" then
 		st.focus = string.match(ev.item, "^([^=]+)") or ev.item

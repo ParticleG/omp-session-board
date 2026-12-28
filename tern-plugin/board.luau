@@ -451,9 +451,12 @@ function board.summary(m: Model, machine: string?): { text: string, tone: string
 	}
 end
 
+local WIDGET_TONES = { need = "error", decide = "warn", act = "accent", working = "accent", done = "ok" }
+
 -- Six previews of at most three rows, plus the machine and seven counts, fit Tern's 32 rows.
+-- Only windows that send their connection generation know how to open a group overflow.
 function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
-	action: (Session, string) -> string?): { WidgetCardRow }
+	action: (Session, string) -> string?, now: number, generation: number?): { WidgetCardRow }
 	local rows: { WidgetCardRow } = {}
 	if machine then
 		table.insert(rows, { text = agents.preview(machine), tone = "muted" })
@@ -468,12 +471,28 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 		if g.id == "decide" or g.id == "act" then reserved -= 1 end
 		local count = if g.id == "idle" or g.id == "exited" then 0 else math.min(n, left - reserved)
 		local title = if g.id == "done" then i18n.t("widget.replies") else g.title
-		local label = if count > 0 and count < n then i18n.t("widget.more", { total = n, hidden = n - count }) else tostring(n)
-		table.insert(rows, { text = title, label = label, heading = true })
+		local heading: WidgetCardRow = {
+			id = "group-" .. g.id, heading = true, text = title, label = i18n.t("widget.total", { count = n }),
+		}
+		local hidden = n - count
+		if hidden > 0 then
+			if generation then
+				heading.id = "group-" .. g.id .. ":" .. generation
+				heading.actions = { { id = "open", label = i18n.t("widget.more", { count = hidden }) } }
+			else
+				heading.label = i18n.t("widget.preview", { total = n, hidden = hidden })
+			end
+		end
+		table.insert(rows, heading)
 		for i = 1, count do
 			local c = g.cards[i]
 			local s = c.session
-			local row: WidgetCardRow = { text = agents.preview(s.title) or title }
+			local since = s.since_s or s.heartbeat
+			local short = g.id == "working" or g.id == "done"
+			local row: WidgetCardRow = {
+				text = agents.preview(s.title) or title, tone = WIDGET_TONES[g.id],
+				label = if short and since then i18n.ago(since, now) else g.title,
+			}
 			local pane = s.pane
 			local file = if not pane or not s.omp_id then nil elseif s.kind == "agent" then files[pane] else s.session_file
 			local key = if file then action(s, file) else nil
@@ -482,15 +501,15 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 				row.actions = { { id = key, label = go } }
 			end
 			table.insert(rows, row)
-			if key and pane and files[pane] == file and locations[pane] then
-				table.insert(rows, { text = agents.preview(locations[pane]), tone = "muted" })
+			if key and pane and file and files[pane] == file and locations[pane] then
+				table.insert(rows, { id = "place-" .. #rows, text = agents.preview(locations[pane]), tone = "muted" })
 			end
 			-- Tern's last message need not be the question in a blocking overlay.
 			local reason = if g.id == "working" then nil
 				elseif s.kind == "agent" and g.id == "need" then i18n.t("session.waiting_for_you")
 				else agents.preview(c.attention)
 			if reason then
-				table.insert(rows, { text = board.plain(reason), tone = "warn" })
+				table.insert(rows, { id = "reason-" .. #rows, text = board.plain(reason), tone = "muted" })
 			end
 		end
 		left -= count

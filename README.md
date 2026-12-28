@@ -106,7 +106,13 @@ icon when there are none. The counts stay current with no board open. Click to o
 
 With the plugin on both the host and the client, hover for up to six previews, with questions and actions
 first. The card shows session titles, tab locations when known and the first line of a pending question or
-action. A client without the plugin gets counts only.
+action. Group headings use the board's status colors. **View N more** opens the full board, even
+for groups with no room for previews. A client without the plugin gets counts only.
+
+On the **local** board, choose **Settings › General › Toolbar card width**: Compact (360 px),
+Standard (480 px, the default), Wide (560 px), or Custom (320–720 px). The setting stays on that
+machine, even when its widget shows another host. The card fits within 90% of the window. Drag its
+lower-right corner to resize it until it closes. Long titles shorten before the **Go** button.
 
 **Go** finds the live omp session on the current host and moves focus in the window you clicked in.
 If a remote window missed the session file after `omp -r`, Go can still find the pane when the running
@@ -216,7 +222,7 @@ Checks:
 (cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       agents.luau board.luau guard.luau navigation.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
+       agents.luau board.luau cardwidth.luau guard.luau navigation.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
        release.luau update.luau extension.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)
 ```

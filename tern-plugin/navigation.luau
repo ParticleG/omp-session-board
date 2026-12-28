@@ -96,6 +96,10 @@ local function windowId(host: ManagedHost, native: any): number?
 	return 2^52 + slot * 2^46 + math.floor(native / 2^32) * 2^20 + place
 end
 
+function navigation.samePlace(opaque: number, host: ManagedHost, native: number): boolean
+	return opaque == windowId(host, native)
+end
+
 -- Remember only fileless remote agents present when the user clicked.
 -- Do not turn a lost file or an intervening shell command into permission.
 export type Fileless = { [number]: number }

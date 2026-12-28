@@ -328,7 +328,7 @@ do
 	table.insert(list, action)
 	table.insert(list, parse(raw("ddd", { waiting = "Hidden", waiting_kind = "act" })))
 	local active = board.build(list, prefs({ ddd = true }), SETTINGS, NOW)
-	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "/s/t_abc.jsonl" }, widget_key)
+	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "/s/t_abc.jsonl" }, widget_key, NOW)
 	local buttons, titles = 0, {} :: { [string]: boolean }
 	local target = ""
 	for _, row in rows do
@@ -345,7 +345,7 @@ do
 	check("a different file cannot reuse an action", target ~= widget_key(action, "/copy/t_abc.jsonl"))
 	check("show the sidebar location, not hidden sessions", titles["Release › 2 · QA"] and not titles.Hidden)
 	local reused = false
-	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "/other/t_abc.jsonl" }, widget_key) do
+	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "/other/t_abc.jsonl" }, widget_key, NOW) do
 		if row.text == "Reused" then reused = true end
 	end
 	check("a reassigned pane does not lend its location to the old session", not reused)
@@ -355,7 +355,7 @@ do
 	outside.pane = nil
 	local mixed = board.build({ running, outside }, prefs(), SETTINGS, NOW)
 	local stale, actionable, question = false, false, false
-	for _, row in board.widget_card(mixed, nil, {}, {}, widget_key) do
+	for _, row in board.widget_card(mixed, nil, {}, {}, widget_key, NOW) do
 		if row.text == "Previous approval" then stale = true end
 		if row.text == "ccc" and row.actions then actionable = true end
 		if row.text == "Choose a build" then question = true end
@@ -370,7 +370,7 @@ do
 	}, { [8] = "ccc" }, NOW, true)
 	local waiting = board.build(standalone, prefs(), SETTINGS, NOW)
 	local previous, hint, go = false, false, false
-	for _, row in board.widget_card(waiting, nil, {}, { [8] = "/s/t_ccc.jsonl" }, widget_key) do
+	for _, row in board.widget_card(waiting, nil, {}, { [8] = "/s/t_ccc.jsonl" }, widget_key, NOW) do
 		if row.text == "Previous private reply" then previous = true end
 		if row.text == "session.waiting_for_you" then hint = true end
 		if row.id == "ccc" and row.actions then go = true end
@@ -390,6 +390,35 @@ do
 		widget_key(idle, "/s/t_bbb.jsonl", true) == reply and widget_key(idle, "/s/t_bbb.jsonl") ~= reply)
 	idle.turn += 1
 	check("a different idle turn cannot acknowledge the old reply", widget_key(idle, "/s/t_bbb.jsonl", true) ~= reply)
+end
+
+do
+	local list = sessions_in({ "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "working", "done", "idle" })
+	local crowded = board.build(list, prefs(), SETTINGS, NOW)
+	local more: { [string]: string } = {}
+	local previews = 0
+	local rows = board.widget_card(crowded, "devbox", {}, {}, widget_key, NOW, 8)
+	for _, row in rows do
+		if row.heading and row.actions then
+			local button = row.actions[1]
+			if button.id == "open" and row.id then more[row.id] = button.label end
+		elseif row.actions then
+			previews += 1
+		end
+	end
+	check("partial and fully hidden groups open the board on the same connection", #rows <= 32 and previews == 6
+		and more["group-need:8"] == "widget.more(count=1)" and more["group-working:8"] == "widget.more(count=1)"
+		and more["group-done:8"] == "widget.more(count=1)" and more["group-idle:8"] == "widget.more(count=1)")
+	local plain = board.widget_card(crowded, nil, {}, {}, widget_key, NOW)
+	check("a window without overflow actions gets the hidden count, not a dead button",
+		plain[1].label == "widget.preview(hidden=1, total=7)" and plain[1].actions == nil)
+
+	local title = "QQ: 调研社区探针与收集器部署方案"
+	local work = parse(raw("abc", { activity = "working", title = title, file = "/s/t_abc.jsonl" }))
+	local single = board.build({ work }, prefs(), SETTINGS, NOW)
+	local preview = board.widget_card(single, nil, {}, {}, widget_key, NOW, 9)
+	check("title gets the available width beside age and Go", preview[2].text == title and preview[2].tone == "accent"
+		and preview[2].label == "time.ago(age=ago:60)" and preview[2].actions ~= nil and preview[1].actions == nil)
 end
 
 if failures > 0 then
