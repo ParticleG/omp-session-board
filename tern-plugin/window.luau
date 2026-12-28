@@ -13,6 +13,7 @@
 
 local agents = require("./agents")
 local i18n = require("./i18n")
+local navigation = require("./navigation")
 
 local KIND = tern.plugin.id .. ".board"
 local OPEN = "plugin." .. tern.plugin.id .. ".open"
@@ -37,7 +38,7 @@ local function open_new(cx: WindowCx, how: any)
 end
 
 -- Goes to the current host's board, or opens one there: a board on another host shows that host's sessions.
-local function open(cx: WindowCx)
+local function open(cx: WindowCx, current: () -> boolean)
 	local host = cx.hosts:current()
 	local here: { [number]: boolean } = {}
 	for _, id in host.panes do
@@ -58,7 +59,7 @@ local function open(cx: WindowCx)
 	-- A remote host's board follows that host's setting; without an answer, this machine's.
 	local asked = pcall(function()
 		cx.hosts:send(host.id, { op = "open_how" }, { timeout_ms = 3000 }):next(function(answer: any, err: any, later: WindowCx?)
-			if later and later.hosts:current().id == host.id then
+			if current() and later and later.hosts:current().id == host.id then
 				open_new(later, if err then how else answer)
 			end
 		end)
@@ -68,6 +69,7 @@ local function open(cx: WindowCx)
 	end
 end
 
+local requests = navigation.requests(open)
 local card: WidgetView? = nil
 local function register_widget()
 	tern.chrome.widget("board", if card then {
@@ -80,7 +82,7 @@ end
 
 local function register_open(keys: { string }?)
 	local title = i18n.t("window.board")
-	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = open })
+	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = requests.open })
 	if card then register_widget() end
 end
 -- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys. As of 1.0.2
@@ -198,7 +200,8 @@ local function local_agents(cx: WindowCx): { agents.Raw }
 				title = str(a.title),
 				last_message = str(a.last_message),
 				delivery_error = str(a.delivery_error),
-				file_digest = if type(a.omp_session_file) == "string" and tern.sha256 then tern.sha256(a.omp_session_file) else nil,
+				file_digest = if type(a.omp_session_file) == "string" and a.omp_session_file ~= "" and tern.sha256
+					then tern.sha256(a.omp_session_file) else nil,
 			})
 		end
 	end
@@ -221,7 +224,9 @@ local function safe_tick(cx: WindowCx)
 	end
 end
 
-tern.on("agent_state", function(_ev: AgentStateEvent, cx: WindowCx)
+-- A shell may start another agent before the host answers a click.
+tern.on("agent_state", function(ev: AgentStateEvent, cx: WindowCx)
+	if not ev.old or ev.old == "exited" or ev.new == "exited" then requests.invalidate(ev) end
 	safe_tick(cx)
 end)
 
@@ -244,7 +249,6 @@ local source = -1
 local online = false
 local pending = false
 local generation = 0
-local click = 0
 local probe_after = 0
 local function show_widget(view: WidgetView?)
 	if not view and not card then return end
@@ -262,6 +266,7 @@ local function widget(cx: WindowCx, only_changed: boolean)
 	local host = cx.hosts:current()
 	local connected = host.state == "connected"
 	if host.id ~= source or connected ~= online then
+		if source ~= -1 then requests.begin(nil) end
 		source, online = host.id, connected
 		generation += 1
 		probe_after = 0
@@ -300,52 +305,59 @@ local function widget(cx: WindowCx, only_changed: boolean)
 	end
 end
 
+local function offered(ev: WidgetActionEvent): boolean
+	local view = card
+	if not view or not view.card then return false end
+	for _, row in view.card do
+		if row.id == ev.row and row.actions and row.actions[1] and row.actions[1].id == ev.act then return true end
+	end
+	return false
+end
+
 local function visit(ev: WidgetActionEvent, cx: WindowCx): boolean
 	if ev.widget ~= "board" then return false end
-	click += 1
-	local request, ticket = click, generation
 	local host = cx.hosts:current()
-	local view = card
 	local function unavailable(c: WindowCx)
 		c:toast("error", i18n.t("widget.unavailable"))
 	end
-	if not view or not view.card or host.id ~= source or host.state ~= "connected" then
-		unavailable(cx)
-		return true
-	end
-	local offered = false
-	for _, row in view.card do
-		if row.id == ev.row and row.actions and row.actions[1].id == ev.act then offered = true end
-	end
-	if not offered then
+	if host.id ~= source or host.state ~= "connected" or not offered(ev) or not tern.sha256 then
+		requests.begin(nil)
 		unavailable(cx)
 		return true
 	end
 	local window = cx:window_key()
+	local request = requests.begin(navigation.fileless(cx, host, ev.row))
 	cx.hosts:send(source, { op = "locate", id = ev.row, key = ev.act }, { timeout_ms = 5000 }):next(function(reply, err, fresh)
-		if request ~= click or ticket ~= generation or not fresh or fresh:window_key() ~= window then return end
+		local current, fileless = requests.take(request)
+		if not current or not fresh or fresh:window_key() ~= window then return end
 		local now = fresh.hosts:current()
-		if now.id ~= source or now.state ~= "connected" then return end
-		if err or type(reply) ~= "table" or type(reply.file) ~= "string" then
+		if now.id ~= source or now.state ~= "connected" or not offered(ev) then return end
+		if err or type(reply) ~= "table" or type(reply.file) ~= "string"
+			or type(reply.pane) ~= "number" or type(reply.shared) ~= "boolean" then
 			unavailable(fresh)
 			return
 		end
-		local pane = agents.window_target(fresh.agents:list(), now.panes, ev.row, reply.file, tern.sha256)
-		if not pane or not fresh.session:tab_of(pane) then
+		local pane, tab = navigation.window_target(fresh, now, ev.row, reply, tern.sha256, fileless)
+		if not pane or not tab or (reply.shared and not navigation.single(fresh.session:layout(tab), pane)) then
 			unavailable(fresh)
 			return
 		end
 		local ok = pcall(function() fresh.layout:focus(pane) end)
-		if not ok or fresh.session:focused() ~= pane then
+		if not ok or fresh.session:focused() ~= pane or fresh.hosts:current().id ~= source then
 			unavailable(fresh)
-		elseif reply.unread then
+		elseif reply.unread == true then
 			fresh.hosts:send(source, { op = "visited", id = ev.row, key = ev.act, pane = reply.pane }, { timeout_ms = 5000 })
 		end
 	end)
 	return true
 end
 
-interactive = pcall(function() tern.on("widget_action", visit) end)
+interactive = pcall(function()
+	tern.on("command_started", requests.invalidate)
+	tern.on("command_finished", requests.invalidate)
+	tern.on("pane_closed", requests.invalidate)
+	tern.on("widget_action", visit)
+end)
 tern.on("focus", function(_, cx: WindowCx)
 	if interactive then widget(cx, true) end
 end)

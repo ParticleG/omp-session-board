@@ -75,7 +75,10 @@ export type Session = {
 	ended: number?,
 	activity: string,
 	since: string,
-	-- The source timestamp before a window agent supplies a different activity.
+	-- The backend generation and activity before a window agent supplies its own.
+	started_at: string?,
+	backend_pid: number?,
+	source_activity: string?,
 	source_since: string?,
 	-- The file observed with an extensionless agent's title, not the pane cache.
 	file_digest: string?,
@@ -225,6 +228,8 @@ function board.parse(raw: any): Session?
 		end
 	end
 	local activity = tbl(raw.activity)
+	local state = str(activity.state) or "idle"
+	local backend = tbl(raw.backend)
 	local writer = tbl(raw.writer)
 	local pane = tbl(raw.tern).pane
 	local since = str(activity.since) or ""
@@ -239,8 +244,11 @@ function board.parse(raw: any): Session?
 		live = raw.live == true,
 		heartbeat = board.epoch(str(raw.heartbeatAt)),
 		ended = board.epoch(str(raw.endedAt)),
-		activity = str(activity.state) or "idle",
+		started_at = str(raw.startedAt),
+		backend_pid = if type(backend.pid) == "number" then backend.pid else nil,
+		activity = state,
 		since = since,
+		source_activity = state,
 		source_since = since,
 		since_s = board.epoch(since),
 		message = str(activity.message),
@@ -258,8 +266,8 @@ function board.parse(raw: any): Session?
 		resume_cwd = str(tbl(raw.resume).cwd) or str(raw.cwd) or "",
 		session_file = str(raw.sessionFile),
 		missing = false,
-		backend_version = str(tbl(raw.backend).version),
-		backend_commit = str(tbl(raw.backend).commit),
+		backend_version = str(backend.version),
+		backend_commit = str(backend.commit),
 	}
 end
 
@@ -443,22 +451,6 @@ function board.summary(m: Model, machine: string?): { text: string, tone: string
 	}
 end
 
--- An extension's sessionFile is authoritative, including null (in-memory).
--- Only an agent without an extension gets its file from the last inspection.
-function board.widget_file(s: Session, files: { [number]: string }): string?
-	if not s.pane or not s.omp_id or #s.omp_id > 64 or s.since == "" then return nil end
-	local file = if s.kind == "agent" then files[s.pane] else s.session_file
-	return if agents.session_id(file) == s.omp_id then file else nil
-end
-
-function board.widget_key(s: Session, file: string, receipt: boolean?): string
-	-- Focusing clears Tern's alert. An idle observation may acknowledge the
-	-- original done action, but never initiate one or confirm a different turn.
-	local activity = if receipt and s.kind == "board" and s.activity == "idle" then "done" else s.activity
-	local owner = if s.kind == "agent" then tostring(s.pane) else "board"
-	return table.concat({ file, owner, activity, tostring(s.turn), s.since, s.source_since or "" }, "\0")
-end
-
 -- Six previews of at most three rows, plus the machine and seven counts, fit Tern's 32 rows.
 function board.widget_card(m: Model, machine: string?, locations: { [number]: string }, files: { [number]: string },
 	action: (Session, string) -> string?): { WidgetCardRow }
@@ -482,15 +474,15 @@ function board.widget_card(m: Model, machine: string?, locations: { [number]: st
 			local c = g.cards[i]
 			local s = c.session
 			local row: WidgetCardRow = { text = agents.preview(s.title) or title }
-			local file = board.widget_file(s, files)
+			local pane = s.pane
+			local file = if not pane or not s.omp_id then nil elseif s.kind == "agent" then files[pane] else s.session_file
 			local key = if file then action(s, file) else nil
 			if key then
 				row.id = s.omp_id
 				row.actions = { { id = key, label = go } }
 			end
 			table.insert(rows, row)
-			local pane = s.pane
-			if key and pane and file and files[pane] == file and locations[pane] then
+			if key and pane and files[pane] == file and locations[pane] then
 				table.insert(rows, { text = agents.preview(locations[pane]), tone = "muted" })
 			end
 			-- Tern's last message need not be the question in a blocking overlay.
@@ -591,12 +583,21 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 	local out: { Session } = {}
 	for _, s in sessions do
 		ids[s.id] = true
-		local r = if board.exited(s, now) then nil else row_of[s.id]
+		local live = not board.exited(s, now)
+		local r = if live then row_of[s.id] else nil
+		local pane = if r then r.pane else s.pane
+		if live and pane and omp_of[pane] ~= s.id then
+			-- An in-memory backend never announces a file. The shell
+			-- classification is settled, but neither a second card nor proof
+			-- that the saved pane is still safe to focus.
+			if not s.session_file and omp_of[pane] == false then ids["pane:" .. pane] = true end
+			pane = nil
+		end
 		local activity = if r and from_tern then agents.activity(r) else nil
-		if r and (r.pane ~= s.pane or (activity and activity ~= s.activity)) then
+		if pane ~= s.pane or (activity and activity ~= s.activity) then
 			local t = table.clone(s)
-			t.pane = r.pane
-			if activity and activity ~= s.activity then
+			t.pane = pane
+			if r and activity and activity ~= s.activity then
 				t.activity = activity
 				-- Done and idle differ only in whether you looked: the turn still ended
 				-- when the backend says, which Tern does not report.
@@ -617,11 +618,13 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 		local activity = agents.activity(r)
 		local known = omp_of[r.pane]
 		local omp: string? = if type(known) == "string" then known else nil
-		if activity and known ~= nil and not (omp and ids[omp]) then
+		if activity and known ~= nil then
+			local id = omp or ("pane:" .. r.pane)
+			if ids[id] then continue end
 			local base = if r.cwd then string.match(r.cwd, "([^/]+)/*$") else nil
 			local message = r.error or r.message
 			table.insert(out, {
-				id = omp or ("pane:" .. r.pane),
+				id = id,
 				kind = "agent",
 				omp_id = omp,
 				file_digest = r.file_digest,

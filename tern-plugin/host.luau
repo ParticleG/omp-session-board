@@ -10,7 +10,9 @@ local agents = require("./agents")
 local board = require("./board")
 local config = require("./config")
 local extension = require("./extension")
+local guard = require("./guard")
 local i18n = require("./i18n")
+local navigation = require("./navigation")
 local release = require("./release")
 local settings = require("./settings")
 local update = require("./update")
@@ -81,7 +83,8 @@ local omp_of: board.OmpOf = {}
 local locations: { [number]: string } = {}
 local pane_files: { [number]: string } = {}
 -- The daemon's last `tern inspect` answer: its omp panes, and when each last printed.
-local inventory: { list: { agents.Raw }, quiet: { [number]: number }, at: number }? = nil
+local inventory: { list: { agents.Raw }, quiet: { [number]: number }, at: number,
+	ids: board.OmpOf, evidence: guard.Evidence }? = nil
 -- The fallback's own record of when each pane's state started.
 local daemon_memory: agents.Memory = {}
 local inspected_at = 0
@@ -148,9 +151,17 @@ end
 -- and the omp panes for when no window reports agents. Often while a pane is
 -- unknown or no window reports, else every INSPECT_EVERY_S; the callback
 -- refreshes the board.
-local function inspect_panes(rows: { agents.Row }?, now: number)
+local function inspect_panes(rows: { agents.Row }?, sessions_on_disk: { board.Session }, now: number)
+	local evidence = guard.evidence(sessions_on_disk, rows, now)
+	local old = inventory
+	local changed = false
+	if old then
+		omp_of, changed = guard.align(omp_of, pane_files, old.evidence, evidence, tern.sha256)
+	end
 	local wait = 5
-	if rows and board.resolved(rows, omp_of) then
+	if changed then
+		wait = 1
+	elseif rows and board.resolved(rows, omp_of) then
 		wait = INSPECT_EVERY_S
 	elseif not rows and next(blocks) == nil then
 		wait = INSPECT_BACKGROUND_S
@@ -170,7 +181,7 @@ local function inspect_panes(rows: { agents.Row }?, now: number)
 		local list, quiet, ids = agents.from_inspect(tree, at)
 		omp_of = ids
 		locations, pane_files = agents.locations(tree)
-		inventory = { list = list, quiet = quiet, at = at }
+		inventory = { list = list, quiet = quiet, at = at, ids = ids, evidence = evidence }
 		refresh()
 	end)
 	if not ok then
@@ -225,7 +236,7 @@ local function scan(): Scan
 	end
 	local rows = feed(now)
 	feed_fresh = rows ~= nil
-	inspect_panes(rows, now)
+	inspect_panes(rows, list, now)
 	local inv = inventory
 	if not rows and inv and now - inv.at <= 30 then
 		-- No window reports agents: the daemon's omp panes, working or idle.
@@ -295,7 +306,8 @@ local function tidy(found: Scan)
 	-- Crashed untracked sessions, and tracked ones exited past the retention,
 	-- once they have qualified for a while; never one Tern shows in a pane.
 	local running: { [string]: boolean } = {}
-	for _, id in omp_of do
+	local inv = inventory
+	for _, id in (if inv then inv.ids else omp_of) do
 		if type(id) == "string" then
 			running[id] = true
 		end
@@ -502,14 +514,15 @@ end
 -- moves focus; the host verifies the file and connection, never runs `focus`.
 local function widget_message(ev: HostMessage): any
 	local data = ev.data
-	local client = (ev :: any).client
+	local client = ev.client
 	local window = ev.window
-	local connected = type(client) == "number" and window ~= nil
+	local receipt = data.op == "visited"
 	local function action(s: board.Session, file: string): string?
-		if not connected then return nil end
+		if type(client) ~= "number" or not window or not tern.sha256 or not s.pane or omp_of[s.pane] ~= s.id
+			or navigation.file(s, pane_files) ~= file then return nil end
 		-- The live feed and background inventory can arrive in either order.
 		if s.kind == "agent" and feed_fresh and s.file_digest ~= tern.sha256(file) then return nil end
-		return tern.sha256(tostring(client) .. ":" .. board.widget_key(s, file, data.op == "visited"))
+		return tern.sha256(navigation.key(s, file, client, receipt))
 	end
 	if data.op == "widget" then
 		local view = board.summary(model, machine)
@@ -518,11 +531,11 @@ local function widget_message(ev: HostMessage): any
 			card = board.widget_card(model, machine, locations, pane_files, action),
 		}
 	end
-	if not connected or not window or type(data.id) ~= "string" or type(data.key) ~= "string" then return false end
+	if type(client) ~= "number" or not window or type(data.id) ~= "string" or type(data.key) ~= "string" then return false end
 	local function current(): (board.Session?, string?)
 		local s = find(data.id)
 		if not s or board.exited(s, os.time()) or prefs().archived[s.id] then return nil, nil end
-		local file = board.widget_file(s, pane_files)
+		local file = if s.pane then pane_files[s.pane] else nil
 		if not file or action(s, file) ~= data.key then return nil, nil end
 		return s, file
 	end
@@ -530,31 +543,26 @@ local function widget_message(ev: HostMessage): any
 	if not file then return false end
 	tern_cli({ "inspect", "--window", window, "--json" }, function(r)
 		local ok, tree = pcall(tern.json.decode, r.stdout)
-		local pane = if r.status == 0 and ok then agents.target(tree, data.id, file, client, window) else nil
+		local pane, shared, tab = navigation.target(if r.status == 0 and ok then tree else nil, data.id, file, client, window)
 		local s, live_file = current()
-		if not pane or not s or live_file ~= file then
+		if not pane or not s or live_file ~= file or (s.kind == "agent" and s.pane ~= pane) then
+			if not shared then inspected_at = 0 end
 			ev:reply(false)
 			return
 		end
-		if s.kind == "agent" and s.pane ~= pane then
-			inspected_at = 0
-			ev:reply(false)
-			return
-		end
-		-- A turn may have changed since the last background tick.
-		local unread = false
+		local witness: number? = nil
 		if s.kind == "board" then
 			local source = board.parse(read_json(SESSIONS .. "/" .. s.id .. ".json", MAX_STATE_BYTES))
-			if not source or source.id ~= s.id or source.session_file ~= file or source.turn ~= s.turn
-				or source.since ~= s.source_since or board.exited(source, os.time()) then
+			local matches, reported = navigation.matches(s, source, os.time())
+			if not matches then
 				ev:reply(false)
 				return
 			end
-			unread = source.activity == "done" and s.since == source.since and prefs().seen[s.id] ~= s.since
-				and (s.activity == "done" or (data.op == "visited" and s.activity == "idle"))
+			if reported == pane then witness = tab end
 		end
-		if data.op == "locate" then
-			ev:reply({ file = tern.sha256(file), pane = pane, unread = unread })
+		local unread = navigation.unread(s, prefs().seen[s.id], receipt)
+		if not receipt then
+			ev:reply({ file = tern.sha256(file), pane = pane, tab = witness, unread = unread, shared = shared })
 		elseif data.pane == pane and unread then
 			mark_seen(s)
 			ev:reply(true)

@@ -108,9 +108,10 @@ With the plugin on both the host and the client, hover for up to six previews, w
 first. The card shows session titles, tab locations when known and the first line of a pending question or
 action. A client without the plugin gets counts only.
 
-**Go** needs a live omp session with a known session file. The window that received the click finds the
-matching agent on the current host and moves focus itself. It won't guess between duplicate IDs in the
-window, jump to a different file with the same ID, or resume an exited session. When several clients
+**Go** finds the live omp session on the current host and moves focus in the window you clicked in.
+If a remote window missed the session file after `omp -r`, Go can still find the pane when the running
+extension and host agree and the same pane and tab are still there. It won't guess between duplicate IDs,
+jump to a different file with the same ID, or resume an exited session. When several clients
 share a Tern window key, Go refuses split tabs: Tern syncs the selected pane within a tab. Only a
 confirmed visit to a finished reply clears its unread mark. Visiting does not resolve a to-do.
 
@@ -215,7 +216,7 @@ Checks:
 (cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
   && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
-       agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
+       agents.luau board.luau guard.luau navigation.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
        release.luau update.luau extension.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)
 ```

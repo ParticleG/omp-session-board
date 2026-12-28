@@ -5,6 +5,7 @@
 require("./i18n_stub")
 local agents = require("../agents")
 local board = require("../board")
+local navigation = require("../navigation")
 
 local failures = 0
 local function check(name: string, cond: boolean, detail: string?)
@@ -194,11 +195,11 @@ do
 	local tree = { panes = panes, sessions = { session }, clients = clients }
 	local file = "/s/t_abc.jsonl"
 	local function target(): number?
-		return agents.target(tree, "abc", file, 6, "")
+		return (navigation.target(tree, "abc", file, 6, ""))
 	end
 	check("Go follows the live session, ignoring the exited and same-name panes", target() == 10)
 	check("preview gives the searchable sidebar name", agents.locations(tree)[10] == "Release › 4 · QA")
-	check("a different window key cannot receive the visit", agents.target(tree, "abc", file, 8, "") == nil)
+	check("a different window key cannot receive the visit", navigation.target(tree, "abc", file, 8, "") == nil)
 	clients[1].conn = 9
 	check("a reconnect or another client sharing the key is not the sender", target() == nil)
 	clients[1].conn = 6
@@ -214,7 +215,7 @@ do
 	block.live = false
 	check("a dead block cannot be visited", target() == nil)
 	block.live = true
-	check("a detached pane cannot be focused", agents.target({ panes = panes, sessions = {}, clients = clients }, "abc", file, 6, "") == nil)
+	check("a detached pane cannot be focused", navigation.target({ panes = panes, sessions = {}, clients = clients }, "abc", file, 6, "") == nil)
 	panes[3].hibernated = true
 	check("a frozen or waking pane still has a file but must not be visited", target() == nil)
 	panes[3].hibernated = false
@@ -223,18 +224,6 @@ do
 	panes[3].omp_session_file = file
 	table.insert(panes, { pane = 11, title = "Build", omp_session_file = "/s/t_abc.jsonl" })
 	check("two live owners are ambiguous", target() == nil)
-
-	local list: { AgentBlock } = {
-		{ pane = 17, cwd = "/s", state = "idle", omp_session_file = file },
-		{ pane = 29, cwd = "/s", state = "working", omp_session_file = file },
-	}
-	local function identity(path: string): string return path end
-	check("window IDs come from the receiving host's pane list", agents.window_target(list, { 29 }, "abc", file, identity) == 29)
-	check("same file in two visible panes is ambiguous", agents.window_target(list, { 17, 29 }, "abc", file, identity) == nil)
-	list[2].omp_session_file = "/other/t_abc.jsonl"
-	check("a swapped file fails the last window check", agents.window_target(list, { 29 }, "abc", file, identity) == nil)
-	list[2].state = "exited"
-	check("a closed session is not resumed", agents.window_target(list, { 29 }, "abc", file, identity) == nil)
 end
 
 do

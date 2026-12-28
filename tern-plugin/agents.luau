@@ -167,58 +167,6 @@ function agents.session_id(file: string?): string?
 	return if file then string.match(file, "_([%x%-]+)%.jsonl$") else nil
 end
 
--- Resolve a click against a fresh inspection, not the pane saved by the extension.
--- The same file can be open twice, or still listed on an exited pane.
-function agents.target(tree: any, id: string, file: string, client: number, window: string): number?
-	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table"
-		or type(tree.clients) ~= "table" then return nil end
-	-- An empty window key is valid even when the last client has left.
-	local connected, shared = false, false
-	for _, c in tree.clients do
-		if (c.kind == "window" or c.kind == "remote") and c.window == window then
-			if c.conn == client then connected = true else shared = true end
-		end
-	end
-	if not connected then return nil end
-	local found: number? = nil
-	for _, p in tree.panes do
-		if type(p) ~= "table" or type(p.pane) ~= "number" then return nil end
-		if type(p.exited) ~= "number" and agents.session_id(str(p.omp_session_file)) == id then
-			if found or p.hibernated or p.omp_session_file ~= file then return nil end
-			found = p.pane
-		end
-	end
-	if not found then return nil end
-	-- The inventory includes detached and parked programs. Only tabs are reachable.
-	for _, session in tree.sessions do
-		for _, tab in session.tabs do
-			for _, block in tab.blocks do
-				if block.id == found and block.live and not block.hibernated then
-					-- Each client keeps its own active tab, but Tern syncs a
-					-- split's focused block even without an explicit reveal.
-					if shared and #tab.blocks > 1 then return nil end
-					return found
-				end
-			end
-		end
-	end
-	return nil
-end
-
--- Window pane IDs are opaque, particularly on remote hosts. Map the verified
--- file back to an agent in this window, not a number from the daemon.
-function agents.window_target(list: { AgentBlock }, panes: { number }, id: string, file: string, digest: (string) -> string): number?
-	local found: number? = nil
-	for _, a in list do
-		local path = a.omp_session_file
-		if a.state ~= "exited" and path and agents.session_id(path) == id and table.find(panes, a.pane) then
-			if found or digest(path) ~= file then return nil end
-			found = a.pane
-		end
-	end
-	return found
-end
-
 -- A custom tab name is what the sidebar shows instead of the agent's title.
 function agents.locations(tree: any): ({ [number]: string }, { [number]: string })
 	local out: { [number]: string } = {}

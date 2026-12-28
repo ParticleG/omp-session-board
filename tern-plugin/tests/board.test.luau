@@ -3,6 +3,7 @@
 
 require("./i18n_stub")
 local board = require("../board")
+local navigation = require("../navigation")
 
 local failures = 0
 local function check(name: string, cond: boolean, detail: string?)
@@ -275,6 +276,10 @@ check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) 
 check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'it'\\''s here'")
 
 -- the widget
+local function widget_key(s: board.Session, file: string, receipt: boolean?): string
+	return navigation.key(s, file, 5, receipt == true)
+end
+
 local function sessions_in(states: { string }): { board.Session }
 	local out = {}
 	for i, state in states do
@@ -323,7 +328,7 @@ do
 	table.insert(list, action)
 	table.insert(list, parse(raw("ddd", { waiting = "Hidden", waiting_kind = "act" })))
 	local active = board.build(list, prefs({ ddd = true }), SETTINGS, NOW)
-	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "/s/t_abc.jsonl" }, board.widget_key)
+	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "/s/t_abc.jsonl" }, widget_key)
 	local buttons, titles = 0, {} :: { [string]: boolean }
 	local target = ""
 	for _, row in rows do
@@ -336,11 +341,11 @@ do
 	check("a busy card reserves a decision and a handoff", buttons == 6 and titles["Pick A or B"] and titles["Review the build"])
 	local next_turn = table.clone(action)
 	next_turn.turn += 1
-	check("a turn change invalidates an old action even with the same timestamp", target ~= board.widget_key(next_turn, "/s/t_abc.jsonl"))
-	check("a different file cannot reuse an action", target ~= board.widget_key(action, "/copy/t_abc.jsonl"))
+	check("a turn change invalidates an old action even with the same timestamp", target ~= widget_key(next_turn, "/s/t_abc.jsonl"))
+	check("a different file cannot reuse an action", target ~= widget_key(action, "/copy/t_abc.jsonl"))
 	check("show the sidebar location, not hidden sessions", titles["Release › 2 · QA"] and not titles.Hidden)
 	local reused = false
-	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "/other/t_abc.jsonl" }, board.widget_key) do
+	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "/other/t_abc.jsonl" }, widget_key) do
 		if row.text == "Reused" then reused = true end
 	end
 	check("a reassigned pane does not lend its location to the old session", not reused)
@@ -350,7 +355,7 @@ do
 	outside.pane = nil
 	local mixed = board.build({ running, outside }, prefs(), SETTINGS, NOW)
 	local stale, actionable, question = false, false, false
-	for _, row in board.widget_card(mixed, nil, {}, {}, board.widget_key) do
+	for _, row in board.widget_card(mixed, nil, {}, {}, widget_key) do
 		if row.text == "Previous approval" then stale = true end
 		if row.text == "ccc" and row.actions then actionable = true end
 		if row.text == "Choose a build" then question = true end
@@ -359,32 +364,32 @@ do
 	check("an external session keeps its question without a dead Go button", question and not actionable)
 	outside.pane = 8
 	outside.session_file = nil
-	check("an in-memory session cannot inherit another file", board.widget_file(outside, { [8] = "/s/t_ccc.jsonl" }) == nil)
+	check("an in-memory session cannot inherit another file", navigation.file(outside, { [8] = "/s/t_ccc.jsonl" }) == nil)
 	local standalone = board.with_agents({}, {
 		{ pane = 8, state = "waiting_input", since = NOW, alert = false, message = "Previous private reply" },
 	}, { [8] = "ccc" }, NOW, true)
 	local waiting = board.build(standalone, prefs(), SETTINGS, NOW)
 	local previous, hint, go = false, false, false
-	for _, row in board.widget_card(waiting, nil, {}, { [8] = "/s/t_ccc.jsonl" }, board.widget_key) do
+	for _, row in board.widget_card(waiting, nil, {}, { [8] = "/s/t_ccc.jsonl" }, widget_key) do
 		if row.text == "Previous private reply" then previous = true end
 		if row.text == "session.waiting_for_you" then hint = true end
 		if row.id == "ccc" and row.actions then go = true end
 	end
 	check("a Tern-only agent has a generic prompt, not the last reply", hint and not previous and go)
-	local original = board.widget_key(standalone[1], "/s/t_ccc.jsonl")
+	local original = widget_key(standalone[1], "/s/t_ccc.jsonl")
 	standalone[1].pane = 9
-	check("agent previews cannot follow an old file into another pane", original ~= board.widget_key(standalone[1], "/s/t_ccc.jsonl"))
+	check("agent previews cannot follow an old file into another pane", original ~= widget_key(standalone[1], "/s/t_ccc.jsonl"))
 	local done = table.clone(running)
 	done.activity = "done"
 	check("a completion in the same second cannot reuse a working action",
-		board.widget_key(done, "/s/t_bbb.jsonl") ~= board.widget_key(running, "/s/t_bbb.jsonl"))
+		widget_key(done, "/s/t_bbb.jsonl") ~= widget_key(running, "/s/t_bbb.jsonl"))
 	local idle = table.clone(done)
 	idle.activity = "idle"
-	local reply = board.widget_key(done, "/s/t_bbb.jsonl")
+	local reply = widget_key(done, "/s/t_bbb.jsonl")
 	check("a focus-cleared alert can confirm the same reply but cannot start an old action",
-		board.widget_key(idle, "/s/t_bbb.jsonl", true) == reply and board.widget_key(idle, "/s/t_bbb.jsonl") ~= reply)
+		widget_key(idle, "/s/t_bbb.jsonl", true) == reply and widget_key(idle, "/s/t_bbb.jsonl") ~= reply)
 	idle.turn += 1
-	check("a different idle turn cannot acknowledge the old reply", board.widget_key(idle, "/s/t_bbb.jsonl", true) ~= reply)
+	check("a different idle turn cannot acknowledge the old reply", widget_key(idle, "/s/t_bbb.jsonl", true) ~= reply)
 end
 
 if failures > 0 then
