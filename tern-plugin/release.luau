@@ -42,14 +42,16 @@ export type Outcome = { ok: boolean, at: number, reason: string, detail: string?
 -- Whether omp loads the extension this plugin ships (extension.luau): "ours";
 -- "off" (ours, turned off in omp); "elsewhere" (another folder's, `path`);
 -- "removed" (this plugin linked it and it was uninstalled since); "missing"
--- (not set up yet); "failed" (`detail` says why); "unknown" (not looked yet).
-export type OmpLink = { state: string, path: string?, detail: string? }
+-- (linking now); "unlinked" (`detail` is the manual registration command);
+-- "failed" (`detail` says why); "unknown" (not looked yet).
+export type OmpLink = { state: string, path: string?, detail: string?, posix_link: boolean?, retry: boolean? }
 
 -- Everything the board shows about updates.
 export type Info = {
 	-- The installed version (plugin.toml), and commit when known.
 	version: string,
 	sha: string?,
+	paired: boolean?,
 	-- The git checkout this copy runs from (`tern plugin link`); nil for a copy
 	-- `tern plugin install` made, the only kind the board updates itself.
 	checkout: string?,
@@ -164,17 +166,19 @@ end
 
 -- The installed copy as the board names it: "v0.4.0", with its commit when known.
 function release.installed(info: Info): string
-	if info.sha then
-		return i18n.t("updates.installed.commit", { version = info.version, commit = string.sub(info.sha, 1, 7) })
-	end
-	return i18n.t("updates.installed.version", { version = info.version })
+	local version = if info.sha
+		then i18n.t("updates.installed.commit", { version = info.version, commit = string.sub(info.sha, 1, 7) })
+		else i18n.t("updates.installed.version", { version = info.version })
+	return if info.paired then i18n.t("updates.installed.paired", { version = version }) else version
 end
 
 export type Offer = { label: string, busy: boolean, title: string }
 
 -- What the board's head offers: an update to install, or the one being installed.
 function release.offer(info: Info): Offer?
-	if info.installing then
+	if info.paired then
+		return nil
+	elseif info.installing then
 		return {
 			label = i18n.t("updates.updating", { version = info.installing }),
 			busy = true,
@@ -194,7 +198,9 @@ end
 
 -- The Updates page's status line.
 function release.status(info: Info, now: number): string
-	if info.installing then
+	if info.paired then
+		return i18n.t("updates.status.paired")
+	elseif info.installing then
 		return i18n.t("updates.updating", { version = info.installing })
 	elseif info.checking then
 		return i18n.t("updates.status.checking")
@@ -225,17 +231,44 @@ function release.status(info: Info, now: number): string
 	return if interval_for(info.prefs.every).hours then i18n.t("updates.status.unchecked") else i18n.t("updates.status.off")
 end
 
+-- For display only. PowerShell also recognizes curly single quotes as
+-- delimiters; doubling the actual character preserves it in the path.
+function release.link_command(dir: string, windows: boolean): string
+	if windows then
+		for _, quote in { "'", "‘", "’", "‚", "‛" } do
+			dir = string.gsub(dir, quote, quote .. quote)
+		end
+	else
+		dir = string.gsub(dir, "'", "'\\''")
+	end
+	return "omp plugin link '" .. dir .. "'"
+end
+
+-- Only regular POSIX installs let the user redirect a known symlink.
+function release.omp_can_link(link: OmpLink, paired: boolean?): boolean
+	return link.state == "unlinked"
+		or (not paired and (link.state == "removed" or (link.state == "failed" and link.retry == true)
+			or (link.state == "elsewhere" and link.posix_link == true)))
+end
+
 -- What the omp extension row says.
-function release.omp_status(link: OmpLink): string
+function release.omp_status(link: OmpLink, paired: boolean?): string
 	local s = link.state
 	if s == "ours" then
-		return i18n.t("link.status.ours")
+		return i18n.t(if paired then "link.status.paired" else "link.status.ours")
 	elseif s == "off" then
 		return i18n.t("link.status.off")
 	elseif s == "elsewhere" then
-		return i18n.t("link.status.elsewhere", { path = link.path or i18n.t("link.other_folder") })
+		local path = link.path or i18n.t("link.other_folder")
+		-- POSIX records whether the entry is a symlink. Windows leaves that
+		-- field unset and can recheck registration without reloading.
+		if link.posix_link == false then return i18n.t("link.status.standalone", { path = path }) end
+		if link.posix_link == nil then return i18n.t("link.status.independent", { path = path }) end
+		return i18n.t("link.status.elsewhere", { path = path })
 	elseif s == "removed" then
 		return i18n.t("link.status.removed")
+	elseif s == "unlinked" then
+		return i18n.t("link.status.unlinked", { command = link.detail })
 	elseif s == "failed" then
 		return i18n.t("link.status.failed", { detail = link.detail or i18n.t("updates.error.unknown") })
 	elseif s == "missing" then

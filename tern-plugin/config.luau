@@ -100,7 +100,10 @@ export type Column = {
 export type Preset = { id: string, name: string, columns: { Column } }
 
 export type Config = {
+	trackingMode: string,
 	autoTrack: boolean,
+	notifyForeground: boolean,
+	notifyBackground: boolean,
 	keepExited: boolean,
 	-- Days an exited tracked session stays before the board deletes it; 0 keeps it.
 	exitedRetentionDays: number,
@@ -167,8 +170,19 @@ local function column_of(raw: any, dropped: { boolean }): Column?
 	}
 end
 
+function config.valid_tracking_mode(value: any): boolean
+	return value == "basic" or value == "actions" or value == "full"
+end
+
+-- An opt-in belongs to the scope shown by the originating board, not
+-- whatever default another board may have chosen in the meantime.
+function config.can_auto_track(c: Config, scope: any): boolean
+	return scope == c.trackingMode and (scope == "actions" or scope == "full")
+end
+
 local KNOWN = {
 	schema = true, autoTrack = true, keepExited = true, exitedRetentionDays = true, idleAfterMinutes = true, writerModel = true,
+	trackingMode = true, autoTrackActions = true, notifyForeground = true, notifyBackground = true,
 	writerFallbackModel = true, writerHistoryTokens = true, writerRetries = true, writerRetryMinutes = true,
 	writerRetryExponential = true, activePreset = true, presets = true, templates = true,
 }
@@ -213,8 +227,14 @@ function config.read(raw: any): (Config?, boolean)
 			extra[k] = v
 		end
 	end
+	-- A missing mode is the pre-1.0 Writer. Never infer consent from an
+	-- unrecognized mode, or leave an old extension a live autoTrack flag.
+	local mode = if raw.trackingMode == nil then "full" elseif config.valid_tracking_mode(raw.trackingMode) then raw.trackingMode else "basic"
 	return {
-		autoTrack = raw.autoTrack == true,
+		trackingMode = mode,
+		autoTrack = if mode == "actions" then raw.autoTrackActions == true else mode == "full" and raw.autoTrack == true,
+		notifyForeground = raw.notifyForeground == true,
+		notifyBackground = raw.notifyBackground == true,
 		keepExited = raw.keepExited ~= false,
 		exitedRetentionDays = math.clamp(math.floor(num(raw.exitedRetentionDays, 7)), 0, 365),
 		idleAfterMinutes = math.clamp(num(raw.idleAfterMinutes, 30), 1, 1440),
@@ -268,7 +288,12 @@ function config.encode(c: Config, array: (({ any }) -> { any })?): { [string]: a
 		out[k] = v
 	end
 	out.schema = config.SCHEMA
-	out.autoTrack = c.autoTrack
+	out.trackingMode = c.trackingMode
+	-- Pre-mode extensions understand autoTrack as consent to the entire preset.
+	out.autoTrack = c.autoTrack and c.trackingMode == "full"
+	out.autoTrackActions = c.autoTrack and c.trackingMode == "actions"
+	out.notifyForeground = c.notifyForeground
+	out.notifyBackground = c.notifyBackground
 	out.keepExited = c.keepExited
 	out.exitedRetentionDays = c.exitedRetentionDays
 	out.idleAfterMinutes = c.idleAfterMinutes
@@ -310,15 +335,26 @@ local function unique_id(taken: { [string]: boolean }, base: string): string
 end
 
 -- Applies settings row `row` taking `value`. Returns false for an unknown row.
--- Rows: `autoTrack`, `keepExited`, `exitedDays`, `idle`, `model`, `fallback` ("none" clears it),
+-- Rows: `trackingMode`, `autoTrack` (displayed scope or false), `notifyForeground`, `notifyBackground`,
+-- `keepExited`, `exitedDays`, `idle`, `model`, `fallback` ("none" clears it),
 -- `historyK` (thousands of tokens), `retries`, `retryMinutes`, `retryExp`, `preset`, `presetName`,
 -- `presetNew`, `presetDelete`, `colAdd`, and `c:<index>:<field>` for a column
 -- of the active preset (`label`, `icon`, `method`, `source`, `command`,
 -- `commandTemplate`, `prompt`, `promptTemplate`, `height`, `limit`,
 -- `attention`, `position` (1-based: where the column moves), `remove`).
 function config.apply(c: Config, row: string, value: any): boolean
-	if row == "autoTrack" then
-		c.autoTrack = value == true
+	if row == "trackingMode" and config.valid_tracking_mode(value) then
+		-- Changing the default for manual starts must not expand an
+		-- actions-only automatic opt-in to raw data and preset commands.
+		if value == "basic" or (value == "full" and c.trackingMode ~= "full") then c.autoTrack = false end
+		c.trackingMode = value
+	elseif row == "autoTrack" then
+		if value ~= false and not config.can_auto_track(c, value) then return false end
+		c.autoTrack = value ~= false
+	elseif row == "notifyForeground" and type(value) == "boolean" then
+		c.notifyForeground = value
+	elseif row == "notifyBackground" and type(value) == "boolean" then
+		c.notifyBackground = value
 	elseif row == "keepExited" then
 		c.keepExited = value == true
 	elseif row == "exitedDays" and type(value) == "number" then
@@ -429,8 +465,9 @@ function config.apply(c: Config, row: string, value: any): boolean
 			col.limit = math.clamp(value, 1, 500)
 		elseif field == "attention" then
 			col.attention = value == true
-		elseif field == "position" and type(value) == "number" then
-			local to = math.clamp(math.floor(value), 1, #p.columns)
+		elseif (field == "position" or field == "move") and type(value) == "number" then
+			if field == "move" and math.abs(value) ~= 1 then return false end
+			local to = math.clamp(if field == "move" then i + value else math.floor(value), 1, #p.columns)
 			if to == i then
 				return false
 			end

@@ -49,6 +49,17 @@
 			"properties": { "pane": { "type": ["integer", "null"] } }
 		},
 		"tracking": { "type": "boolean" },
+		"trackingMode": { "enum": ["basic", "actions", "full"] },
+		"tasks": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["version", "updatedAt", "items"],
+			"properties": {
+				"version": { "const": 1 },
+				"updatedAt": { "$ref": "#/$defs/time" },
+				"items": { "type": "array", "maxItems": 24, "items": { "$ref": "#/$defs/task" } }
+			}
+		},
 		"live": { "type": "boolean" },
 		"startedAt": { "$ref": "#/$defs/time" },
 		"heartbeatAt": { "$ref": "#/$defs/time" },
@@ -58,7 +69,7 @@
 			"additionalProperties": false,
 			"required": ["state", "since", "message", "question"],
 			"properties": {
-				"state": { "enum": ["idle", "working", "waiting", "done"] },
+				"state": { "enum": ["idle", "working", "waiting", "done", "failed"] },
 				"since": { "$ref": "#/$defs/time" },
 				"message": { "type": ["string", "null"] },
 				"question": { "type": ["string", "null"] }
@@ -96,7 +107,11 @@
 						"type": "object",
 						"additionalProperties": false,
 						"required": ["at", "text"],
-						"properties": { "at": { "$ref": "#/$defs/time" }, "text": { "type": "string", "minLength": 1 } }
+						"properties": {
+							"at": { "$ref": "#/$defs/time" },
+							"text": { "type": "string", "minLength": 1 },
+							"entryId": { "type": "string" }
+						}
 					}
 				},
 				"dropped": { "type": "integer", "minimum": 0 }
@@ -112,6 +127,7 @@
 				"resolved": { "type": ["string", "null"] },
 				"state": { "enum": ["idle", "running", "failed", "disabled"] },
 				"coveredTurn": { "type": "integer", "minimum": 0 },
+				"invalidatedThrough": { "type": "integer", "minimum": 0 },
 				"lastRunAt": { "$ref": "#/$defs/timeOrNull" },
 				"lastError": { "type": ["string", "null"] },
 				"lastDelta": {
@@ -139,6 +155,28 @@
 	"$defs": {
 		"time": { "type": "string", "format": "date-time" },
 		"timeOrNull": { "oneOf": [{ "type": "null" }, { "type": "string", "format": "date-time" }] },
+		"steps": {
+			"type": "array",
+			"maxItems": 24,
+			"items": { "type": "string", "minLength": 1, "maxLength": 300 }
+		},
+		"task": {
+			"type": "object",
+			"additionalProperties": false,
+			"required": ["id", "title", "goal", "status", "owner", "next", "delivered", "remaining", "evidence", "updatedAt"],
+			"properties": {
+				"id": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,48}$" },
+				"title": { "type": "string", "minLength": 1, "maxLength": 120 },
+				"goal": { "type": "string", "minLength": 1, "maxLength": 600 },
+				"status": { "enum": ["active", "continue", "decide", "act", "review", "external", "blocked", "paused", "completed", "abandoned", "unknown"] },
+				"owner": { "enum": ["me", "agent", "external", "none"] },
+				"next": { "type": "string", "maxLength": 600 },
+				"delivered": { "$ref": "#/$defs/steps" },
+				"remaining": { "$ref": "#/$defs/steps" },
+				"evidence": { "type": "string", "minLength": 1, "maxLength": 320 },
+				"updatedAt": { "$ref": "#/$defs/time" }
+			}
+		},
 		"column": {
 			"type": "object",
 			"additionalProperties": false,
@@ -190,6 +228,7 @@
 				},
 				"updatedAt": { "$ref": "#/$defs/timeOrNull" },
 				"coversTurn": { "type": "integer", "minimum": 0 },
+				"unconfirmed": { "const": true },
 				"status": { "enum": ["pending", "fresh", "stale", "failed"] },
 				"error": { "type": ["string", "null"] }
 			}

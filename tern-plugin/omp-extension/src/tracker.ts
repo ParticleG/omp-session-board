@@ -6,25 +6,28 @@
 // injected so tests can drive it without omp or a model.
 
 import * as fs from "node:fs";
-import { runCommand, type CommandRunner } from "./command";
-import { activePreset, type BoardConfig, type ColumnDef, type Preset, retryWaitMs } from "./config";
+import { COMMAND_TIMEOUT_MS, runCommand, type CommandResult, type CommandRunner } from "./command";
+import { activePreset, type BoardConfig, type ColumnDef, type ContentMode, type Preset, retryWaitMs } from "./config";
 import {
 	applyColumns,
 	applyPreset,
 	clearTracking,
 	failWriter,
 	markTurn,
+	matchesWriter,
 	newState,
 	presetChanged,
 	recordMessage,
 	refreshStatuses,
 	setActivity,
-	type ActivityState,
+	type Activity,
 	type ColumnState,
+	type MessageItem,
 	type SessionState,
 } from "./contract";
 import { computeDelta, DEFAULT_DELTA_OPTIONS, type DeltaOptions, type Entry } from "./delta";
 import { type Baseline, captureBaseline, collectDone, type Done, type GitRunner, repoOf, runGit } from "./done";
+import { isRecord } from "./guards";
 import { lastAssistantLine, readSource, type SourceInput } from "./sources";
 import { type BoardPaths, readState, removeState, removeWriter, takeControl, writeState } from "./store";
 import { buildUpdatePrompt, parseWriterReply, type PromptColumn } from "./summary";
@@ -55,6 +58,8 @@ export interface ModelRunner {
 /** Tracking settings stored in the omp session itself, so resuming it resumes tracking. */
 export interface Persisted {
 	enabled: boolean;
+	/** Enabled settings from before separate modes are full tracking. */
+	trackingMode?: ContentMode;
 	/** This session's own writer model (`/board model`); null follows the board config. */
 	modelOverride: string | null;
 	baseline: Baseline;
@@ -76,6 +81,8 @@ export interface TrackerDeps {
 	paths: BoardPaths;
 	now: () => string;
 	branch: () => readonly Entry[];
+	/** The manager can already point at another session before its switch event. */
+	isCurrent?: () => boolean;
 	config: () => BoardConfig;
 	createRunner: (spec: RunnerSpec, sessionId: string) => Promise<ModelRunner>;
 	persist: (p: Persisted) => void;
@@ -105,6 +112,30 @@ function message(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
+function matchesInput(entry: Entry, text: string): boolean {
+	if (entry.type !== "message" || !isRecord(entry.message) || entry.message.role !== "user") return false;
+	const content = entry.message.content;
+	if (typeof content === "string") return content.trim() === text;
+	return Array.isArray(content) && content.some(b => isRecord(b) && b.type === "text" && typeof b.text === "string" && b.text.trim() === text);
+}
+
+// An interrupted turn or failed analysis may have recorded inputs beyond the
+// last successful cursor. Their entry ids must still occur in branch order.
+function branchChanged(state: SessionState, branch: readonly Entry[]): boolean {
+	const cursor = state.writer.lastDelta?.toEntry;
+	if (cursor && !branch.some(entry => entry.id === cursor)) return true;
+	let end = branch.length;
+	const items = state.messages.items;
+	for (let i = items.length - 1; i >= 0; i--) {
+		const id = items[i]!.entryId;
+		if (id === undefined) continue;
+		while (end > 0 && branch[end - 1]!.id !== id) end--;
+		if (!end) return true;
+		end--;
+	}
+	return false;
+}
+
 export class Tracker {
 	readonly #deps: TrackerDeps;
 	readonly #meta: SessionMeta;
@@ -115,12 +146,20 @@ export class Tracker {
 	/** The spec the open runner was made for (JSON of RunnerSpec). */
 	#runnerKey: string | null = null;
 	#writes: Promise<void> = Promise.resolve();
+	/** Watch notifications can overlap each other and the heartbeat. Consume a control only once. */
+	#controls: Promise<boolean> = Promise.resolve(false);
 	#draining = false;
 	#dirty = false;
 	#disposed = false;
 	/** Messages (counting dropped ones) already sent to the writer; null until first derived. */
 	#messagesSent: number | null = null;
+	/** Input arrives before its transcript entry. Never bind it to an earlier occurrence of the same words. */
+	readonly #inputOffsets = new WeakMap<MessageItem, number>();
 	#commands = 0;
+	#waits = new Map<string, string>();
+	#underlying: Activity | null = null;
+	/** Do not run the writer on partial transcripts or revive their retry timers. */
+	#suspended = false;
 
 	constructor(deps: TrackerDeps, meta: SessionMeta, persisted: Persisted | null) {
 		this.#deps = deps;
@@ -128,8 +167,12 @@ export class Tracker {
 		this.#persisted = persisted;
 	}
 
+	get #current(): boolean {
+		return !this.#disposed && (this.#deps.isCurrent?.() ?? true);
+	}
+
 	get enabled(): boolean {
-		return this.#persisted?.enabled === true && !this.#disposed;
+		return this.#persisted?.enabled === true && this.#current;
 	}
 
 	get state(): SessionState | null {
@@ -153,46 +196,94 @@ export class Tracker {
 	 * started with `--no-session`): nothing can resume them, and
 	 * each run would cost a writer update. `/board on` still tracks one.
 	 */
-	async start(): Promise<void> {
-		this.#state = await this.#load();
-		this.#state.live = true;
-		// A process that just started runs nothing yet, whatever the last one left.
-		const left = this.#state.activity.state;
-		if (left === "working" || left === "waiting") setActivity(this.#state, { state: "idle" }, this.#deps.now());
-		this.#state.endedAt = null;
+	async start(branched = false): Promise<void> {
+		const state = await this.#load();
+		if (!this.#current) return;
+		this.#state = state;
+		state.live = true;
+		const interrupted = state.activity.state === "working" || state.activity.state === "waiting" || state.writer.invalidatedThrough === state.turn;
+		if (state.tracking) {
+			const branch = this.#deps.branch();
+			// A submission can be saved before omp appends its transcript entry.
+			// Never rebind an unfinished input to the same words before the cursor.
+			const unfinished = interrupted || state.writer.state === "failed" || state.writer.state === "running";
+			this.#linkInputs(state.messages.items, branch, unfinished && state.trackingMode === "full" ? state.writer.lastDelta?.toEntry : null);
+			if (branched || branchChanged(state, branch)) {
+				// A different branch was selected while the extension wasn't running.
+				this.#forgetBranch(state, branch);
+				this.#activity(state, "idle");
+				await removeWriter(this.#deps.paths, this.#meta.sessionId);
+				if (!this.#current) return;
+			} else if (unfinished && state.messages.items.some(item => item.entryId === undefined)) {
+				// An interruption before append is not a branch change. Drop just
+				// the unlinked submissions, keeping the last successful analysis.
+				state.messages.items = state.messages.items.filter(item => item.entryId !== undefined);
+				this.#refreshMessageColumns(branch);
+			}
+		}
+		// A later completed run can retry the writer, but not confirm a cancelled
+		// decision. Pending columns alone do not imply that a run was interrupted.
+		if (branched || interrupted) {
+			this.#interrupt(state, state.activity.state === "failed");
+		}
+		if (state.writer.state === "running") state.writer.state = "idle";
+		state.endedAt = null;
 		this.#touch();
 		const request = await takeControl(this.#deps.paths, this.#meta.sessionId);
-		if (request?.action === "untrack" && this.enabled) {
+		if (!this.#current) return;
+		if (request?.action === "untrack") {
 			await this.disable();
 			return;
 		}
-		const auto = this.#deps.config().autoTrack && this.#meta.sessionFile !== null;
-		const want = request?.action === "track" || (this.#persisted === null ? auto : this.#persisted.enabled);
+		const config = this.#deps.config();
+		const auto = config.autoTrack && config.trackingMode !== "basic" && this.#meta.sessionFile !== null;
+		const want = request?.action === "track" || request?.action === "track-actions" || (this.#persisted === null ? auto : this.#persisted.enabled);
 		if (want) {
-			await this.enable(this.#persisted?.modelOverride ?? null, this.#persisted?.baseline);
+			if (request?.action === "retry" && state.writer.state === "failed") state.writer.retryAt = this.#deps.now();
+			await this.enable(this.#persisted?.modelOverride ?? null, request?.action === "track-actions" ? "actions" : request?.mode);
 			return;
 		}
-		if (this.#state.tracking) clearTracking(this.#state);
+		if (state.tracking) clearTracking(state);
+		state.trackingMode = "basic";
 		await this.#save();
 	}
 
 	/** Starts tracking. Resumed sessions keep their baseline; new tracking takes one now. */
-	async enable(modelOverride: string | null, baseline?: Baseline): Promise<void> {
+	async enable(modelOverride: string | null, mode?: ContentMode): Promise<void> {
 		if (!this.#state) this.#state = await this.#load();
 		const state = this.#state;
+		const resumed = this.#persisted?.enabled ? this.#persisted : null;
+		const trackingMode = resumed ? resumed.trackingMode ?? "full" : mode ?? (this.#deps.config().trackingMode === "actions" ? "actions" : "full");
+		// Never carry a full card, its history, or command output into an actions-only session.
+		if (state.tracking && (!resumed || (state.trackingMode ?? "full") !== trackingMode)) clearTracking(state);
 		const fresh = !state.tracking;
-		const base = baseline ?? (await captureBaseline(this.#meta.cwd, this.#deps.git ?? runGit));
-		this.#persisted = { enabled: true, modelOverride, baseline: base };
+		if (fresh) {
+			this.#git = null;
+			await removeWriter(this.#deps.paths, this.#meta.sessionId);
+		}
+		const baseline = trackingMode === "actions"
+			? { repo: null, head: null, snapshot: null, untracked: [] }
+			: resumed?.baseline ?? await captureBaseline(this.#meta.cwd, this.#deps.git ?? runGit);
+		if (!this.#current) return;
+		this.#persisted = { enabled: true, trackingMode, modelOverride, baseline };
 		this.#deps.persist(this.#persisted);
 		state.tracking = true;
-		state.writer.model = this.model;
-		if (state.writer.state === "disabled") state.writer.state = "idle";
-		if (fresh) this.#messagesSent = null;
-		applyPreset(state, this.#preset());
-		await this.#refreshDeterministic();
+		state.trackingMode = trackingMode;
+		await this.#syncModel();
+		if (!this.#current) return;
+		if (state.writer.state === "disabled" || state.writer.state === "running") state.writer.state = "idle";
+		if (fresh) {
+			this.#messagesSent = null;
+			if (this.#suspended) state.writer.invalidatedThrough = state.turn;
+		}
+		if (trackingMode === "full") {
+			applyPreset(state, this.#preset());
+			await this.#refreshDeterministic();
+		}
 		this.#touch();
 		await this.#save();
-		this.trigger();
+		// Respect exhausted retries on resume; a new turn or explicit retry can still run.
+		if (state.writer.state !== "failed" || state.writer.retryAt !== null) this.trigger();
 	}
 
 	/** Stops tracking and forgets its data; the session stays listed by its presence. */
@@ -201,6 +292,7 @@ export class Tracker {
 			this.#persisted = { ...this.#persisted, enabled: false };
 			this.#deps.persist(this.#persisted);
 		}
+		this.#git = null;
 		await this.#closeRunner();
 		await this.#writes;
 		await removeWriter(this.#deps.paths, this.#meta.sessionId);
@@ -234,24 +326,159 @@ export class Tracker {
 	async onInput(text: string): Promise<void> {
 		if (!this.#state) return;
 		if (!recordMessage(this.#state, text, this.#deps.now())) return;
-		this.#refreshMessageColumns();
+		const branch = this.#deps.branch();
+		this.#inputOffsets.set(this.#state.messages.items.at(-1)!, branch.length);
+		this.#refreshMessageColumns(branch);
 		await this.#save();
 	}
 
-	async onActivity(state: ActivityState, question: string | null = null): Promise<void> {
-		if (!this.#state) return;
-		if (setActivity(this.#state, { state, question }, this.#deps.now())) await this.#save();
+	/** Match new submissions newest first, once each. Older state files have no entry ids yet. */
+	#linkInputs(items: MessageItem[], branch?: readonly Entry[], after?: string | null): void {
+		if (!items.length || items.at(-1)?.entryId !== undefined) return;
+		const entries = branch ?? this.#deps.branch();
+		const cursor = after ? entries.findLastIndex(entry => entry.id === after) : -1;
+		if (after && cursor < 0) return;
+		let end = entries.length;
+		for (let i = items.length - 1; i >= 0; i--) {
+			const item = items[i]!;
+			if (item.entryId !== undefined) break;
+			const from = this.#inputOffsets.get(item) ?? cursor + 1;
+			for (let j = end - 1; j >= from; j--) {
+				const entry = entries[j]!;
+				if (!matchesInput(entry, item.text)) continue;
+				item.entryId = entry.id;
+				end = j;
+				break;
+			}
+		}
 	}
 
-	/** An agent run finished: raw columns are read before the writer starts. */
+	/** Waits overlay rather than replace activity. The oldest unanswered one is visible. */
+	async onWait(key: string, question: string | null): Promise<void> {
+		const state = this.#state;
+		if (!state || !this.#current) return;
+		if (question === null) {
+			if (!this.#waits.delete(key)) return;
+		} else {
+			this.#underlying ??= state.activity;
+			this.#waits.set(key, question);
+		}
+		const first = this.#waits.values().next().value;
+		if (first !== undefined) {
+			if (!setActivity(state, { state: "waiting", question: first }, this.#deps.now())) return;
+		} else if (this.#underlying) {
+			state.activity = this.#underlying;
+			this.#underlying = null;
+		}
+		await this.#save();
+	}
+
+	#activity(state: SessionState, activity: "idle" | "working" | "done" | "failed", message: string | null = null): void {
+		if (activity === "idle" || activity === "failed") {
+			this.#waits.clear();
+			this.#underlying = null;
+		}
+		if (this.#underlying) {
+			this.#underlying = { state: activity, message, since: this.#deps.now(), question: null };
+			state.activity.message = message;
+		} else {
+			setActivity(state, { state: activity, message }, this.#deps.now());
+		}
+	}
+
+	async onRunStart(): Promise<void> {
+		const state = this.#state;
+		if (!state || !this.#current) return;
+		this.#suspended = true;
+		this.#activity(state, "working");
+		if (state.writer.state === "running") state.writer.state = "idle";
+		this.#touch();
+		await this.#save();
+	}
+
+	#interrupt(state: SessionState, failed = false): void {
+		this.#suspended = true;
+		this.#activity(state, failed ? "failed" : "idle");
+		if (state.tracking) {
+			state.writer.invalidatedThrough = state.turn;
+			state.writer.state = "idle";
+			state.writer.retryAt = null;
+			state.writer.retries = 0;
+			state.writer.lastError = null;
+		}
+	}
+
+	async onRunInterrupted(failed = false): Promise<void> {
+		const state = this.#state;
+		if (!state || !this.#current) return;
+		this.#linkInputs(state.messages.items);
+		this.#interrupt(state, failed);
+		// No automatic updates while untracked. A later manual activation can read this tail.
+		if (!state.tracking) this.#suspended = false;
+		this.#touch();
+		await this.#save();
+	}
+
+	/** Tree moves keep recorded inputs on the selected branch; /clear discards them all. */
+	#forgetBranch(state: SessionState, branch?: readonly Entry[]): void {
+		const { turn, messages, trackingMode } = state;
+		clearTracking(state);
+		state.turn = turn;
+		state.tracking = true;
+		state.trackingMode = trackingMode ?? "full";
+		this.#messagesSent = null;
+		this.#git = null;
+		if (state.trackingMode === "actions") return;
+		applyPreset(state, this.#preset());
+		if (branch) {
+			const recorded = new Map<string, MessageItem>();
+			for (const item of messages.items) if (item.entryId !== undefined) recorded.set(item.entryId, item);
+			for (const entry of branch) {
+				const item = recorded.get(entry.id);
+				if (item) state.messages.items.push(item);
+			}
+			// Any surviving recorded entry also retains its older ancestors.
+			if (state.messages.items.length) state.messages.dropped = messages.dropped;
+			this.#refreshMessageColumns(branch);
+		}
+	}
+
+	async resetContext(retainBranch = false): Promise<void> {
+		const state = this.#state;
+		if (!state || !this.#current) return;
+		if (state.tracking) {
+			const branch = retainBranch ? this.#deps.branch() : undefined;
+			if (branch) this.#linkInputs(state.messages.items, branch);
+			this.#forgetBranch(state, branch);
+		}
+		// A rewind may have selected an older full-mode entry. The session's
+		// current scope (including opt-out) also applies to the new branch.
+		if (this.#persisted) this.#deps.persist(this.#persisted);
+		await this.onRunInterrupted();
+		await this.#closeRunner();
+		await removeWriter(this.#deps.paths, this.#meta.sessionId);
+	}
+
+	/** A successful run finished: raw columns are read before the writer starts. */
 	async onRunEnd(): Promise<void> {
 		const state = this.#state;
-		if (!state) return;
-		setActivity(state, { state: "done", message: lastAssistantLine(this.#deps.branch()) }, this.#deps.now());
+		if (!state || !this.#current) return;
+		this.#suspended = false;
+		const branch = this.#deps.branch();
+		this.#activity(state, "done", lastAssistantLine(branch));
 		if (this.enabled && state.tracking) {
+			this.#linkInputs(state.messages.items, branch);
+			if (branchChanged(state, branch)) {
+				this.#forgetBranch(state, branch);
+				await this.#closeRunner();
+				await removeWriter(this.#deps.paths, this.#meta.sessionId);
+				if (!this.enabled || this.#suspended) return;
+			}
 			markTurn(state);
+			const turn = state.turn;
 			this.#syncPreset();
 			await this.#refreshDeterministic();
+			if (!this.enabled || this.#suspended || state.turn !== turn) return;
 		}
 		this.#touch();
 		await this.#save();
@@ -261,8 +488,8 @@ export class Tracker {
 	/** Keeps `heartbeatAt` current, applies board requests and config changes. */
 	async heartbeat(): Promise<void> {
 		const state = this.#state;
-		if (!state || this.#disposed) return;
-		if (await this.applyControl()) return;
+		if (!state || !this.#current) return;
+		if (await this.applyControl() || !this.#current) return;
 		if (this.enabled && state.tracking && this.#syncPreset()) {
 			await this.#refreshDeterministic();
 			this.trigger();
@@ -278,16 +505,32 @@ export class Tracker {
 	}
 
 	/** Applies a pending request from the board; true when one was applied. */
-	async applyControl(): Promise<boolean> {
-		if (!this.#state || this.#disposed) return false;
+	applyControl(): Promise<boolean> {
+		const consume = () => this.#consumeControl();
+		this.#controls = this.#controls.then(consume, consume);
+		return this.#controls;
+	}
+
+	async #consumeControl(): Promise<boolean> {
+		if (!this.#state || !this.#current) return false;
 		const request = await takeControl(this.#deps.paths, this.#meta.sessionId);
+		if (!this.#current) return false;
 		if (request?.action === "untrack") {
 			if (this.enabled) await this.disable();
 			this.#deps.log("tracking stopped from the board");
 			return true;
 		}
-		if (request?.action === "track") {
-			if (!this.enabled) await this.enable(this.#persisted?.modelOverride ?? null);
+		if (request?.action === "track" || request?.action === "track-actions") {
+			if (!this.enabled) await this.enable(this.#persisted?.modelOverride ?? null, request.action === "track-actions" ? "actions" : request.mode);
+			return true;
+		}
+		if (request?.action === "retry") {
+			const writer = this.#state.writer;
+			if (this.enabled && writer.state === "failed") {
+				writer.retryAt = this.#deps.now();
+				if (this.#suspended) await this.#save();
+				else this.trigger();
+			}
 			return true;
 		}
 		return false;
@@ -311,10 +554,12 @@ export class Tracker {
 		const resumable = file !== null && (this.#deps.exists ?? fs.existsSync)(file);
 		if (state.tracking && resumable && this.#deps.config().keepExited) {
 			state.live = false;
+			state.tern.pane = null;
 			state.endedAt = this.#deps.now();
+			if (this.#underlying) state.activity = this.#underlying;
+			if (state.activity.state === "working") this.#interrupt(state);
 			if (state.writer.state === "running") state.writer.state = "idle";
-			refreshStatuses(state);
-			await this.#save();
+			await this.#save(true);
 		} else {
 			await this.#writes;
 			await removeState(this.#deps.paths, this.#meta.sessionId);
@@ -325,15 +570,13 @@ export class Tracker {
 
 	/** Starts a writer update, or marks one due when an update is already running. */
 	trigger(): void {
-		if (!this.enabled) return;
+		if (!this.enabled || this.#suspended) return;
 		if (this.#draining) {
 			this.#dirty = true;
 			return;
 		}
 		this.#draining = true;
-		void this.#drain().finally(() => {
-			this.#draining = false;
-		});
+		void this.#drain();
 	}
 
 	/** Resolves once no writer update or command column is running (tests, shutdown). */
@@ -357,9 +600,10 @@ export class Tracker {
 	/** Lays the columns out as the active preset says; true when they changed. */
 	#syncPreset(): boolean {
 		const state = this.#state;
-		if (!state) return false;
+		if (!state || state.trackingMode === "actions") return false;
 		const preset = this.#preset();
 		if (!presetChanged(state, preset)) return false;
+		if (state.writer.state === "running") state.writer.state = "idle";
 		applyPreset(state, preset);
 		return true;
 	}
@@ -370,7 +614,7 @@ export class Tracker {
 		return { model: this.model, fallback: config.writerFallbackModel || null, historyTokens: config.writerHistoryTokens };
 	}
 
-	async #syncModel(): Promise<void> {
+	async #syncModel(replaceRunner = !this.#draining): Promise<void> {
 		const state = this.#state;
 		if (!state) return;
 		const model = this.model;
@@ -383,11 +627,11 @@ export class Tracker {
 				state.writer.retryAt = this.#deps.now();
 			}
 		}
-		if (this.#runnerKey !== null && this.#runnerKey !== JSON.stringify(this.#spec())) await this.#closeRunner();
+		if (replaceRunner && this.#runnerKey !== null && this.#runnerKey !== JSON.stringify(this.#spec())) await this.#closeRunner();
 	}
 
 	async #ensureRunner(): Promise<ModelRunner> {
-		await this.#syncModel();
+		await this.#syncModel(true);
 		if (this.#runner) return this.#runner;
 		const spec = this.#spec();
 		this.#runner = await this.#deps.createRunner(spec, this.#meta.sessionId);
@@ -412,12 +656,12 @@ export class Tracker {
 		await this.#closeRunner();
 	}
 
-	#sourceInput(): SourceInput {
-		return { branch: this.#deps.branch(), messages: this.#state?.messages.items ?? [], git: this.#git };
+	#sourceInput(branch = this.#deps.branch()): SourceInput {
+		return { branch, messages: this.#state?.messages.items ?? [], git: this.#git };
 	}
 
-	#defs(): Map<string, ColumnDef> {
-		return new Map(activePreset(this.#deps.config()).columns.map(c => [c.id, c]));
+	#defs(config = this.#deps.config()): Map<string, ColumnDef> {
+		return new Map(activePreset(config).columns.map(c => [c.id, c]));
 	}
 
 	#readRaw(col: ColumnState, def: ColumnDef, input: SourceInput, now: string, turn: number): void {
@@ -432,11 +676,11 @@ export class Tracker {
 	}
 
 	/** Re-reads raw columns that show the user's messages: they change as the user types. */
-	#refreshMessageColumns(): void {
+	#refreshMessageColumns(branch: readonly Entry[]): void {
 		const state = this.#state;
 		if (!state) return;
 		const defs = this.#defs();
-		const input = this.#sourceInput();
+		const input = this.#sourceInput(branch);
 		const now = this.#deps.now();
 		for (const col of state.columns) {
 			const def = defs.get(col.id);
@@ -448,23 +692,31 @@ export class Tracker {
 	async #refreshDeterministic(): Promise<void> {
 		const state = this.#state;
 		let persisted = this.#persisted;
-		if (!state || !persisted) return;
+		if (!state || !persisted || state.trackingMode === "actions" || this.#suspended || !this.enabled) return;
+		const turn = state.turn;
+		const current = () => this.enabled && !this.#suspended && state.turn === turn && this.#persisted === persisted;
 		const now = this.#deps.now();
 		const git = this.#deps.git ?? runGit;
 		// A baseline naming no repository, or another one, predates the directory's
 		// repository or came with history from the session this one was forked from:
 		// git work counts from now. A directory that stops being a repository keeps it.
 		const repo = await repoOf(git, this.#meta.cwd);
+		if (!current()) return;
 		if (repo !== null && repo !== persisted.baseline.repo) {
-			persisted = { ...persisted, baseline: await captureBaseline(this.#meta.cwd, git) };
+			const baseline = await captureBaseline(this.#meta.cwd, git);
+			if (!current()) return;
+			persisted = { ...persisted, baseline };
 			this.#persisted = persisted;
 			this.#deps.persist(persisted);
 			this.#deps.log(`git baseline taken again in ${repo}`);
 			// The columns that read git come back, pending until read below.
 			this.#syncPreset();
 		}
-		this.#git = await collectDone(persisted.baseline, now, git);
-		const defs = this.#defs();
+		const done = await collectDone(persisted.baseline, now, git);
+		if (!current()) return;
+		this.#git = done;
+		const config = this.#deps.config();
+		const defs = this.#defs(config);
 		const input = this.#sourceInput();
 		for (const col of state.columns) {
 			const def = defs.get(col.id);
@@ -472,27 +724,31 @@ export class Tracker {
 			if (col.method === "raw") {
 				this.#readRaw(col, def, input, now, state.turn);
 			} else if (col.method === "command") {
-				this.#runCommandColumn(def, readSource(def.source, input, def.limit).text, state.turn);
+				this.#runCommandColumn(col, def, readSource(def.source, input, def.limit).text, state.turn, config);
 			}
 		}
 	}
 
-	#runCommandColumn(def: ColumnDef, stdin: string, turn: number): void {
+	#runCommandColumn(col: ColumnState, def: ColumnDef, stdin: string, turn: number, config: BoardConfig): void {
 		const run = this.#deps.command ?? runCommand;
 		const state = this.#state;
 		if (!state) return;
 		this.#commands += 1;
 		void (async () => {
 			try {
-				const result = def.command.trim()
-					? await run(def.command, this.#meta.cwd, stdin)
-					: { ok: false, text: "", error: "no command set" };
-				const col = state.columns.find(c => c.id === def.id);
-				if (!col || this.#state !== state || col.method !== "command") return;
+				let result: CommandResult;
+				try {
+					result = def.command.trim()
+						? await run(def.command, this.#meta.cwd, stdin, COMMAND_TIMEOUT_MS, config)
+						: { ok: false, text: "", error: "no command set" };
+				} catch (error) {
+					result = { ok: false, text: "", error: message(error) };
+				}
+				if (!this.enabled || this.#suspended || this.#state !== state || turn !== state.turn || !state.columns.includes(col)) return;
 				col.text = result.text;
 				col.items = null;
 				col.updatedAt = this.#deps.now();
-				col.coversTurn = Math.max(col.coversTurn, turn);
+				col.coversTurn = turn;
 				col.status = result.ok ? "fresh" : "failed";
 				col.error = result.error;
 				await this.#save();
@@ -515,14 +771,20 @@ export class Tracker {
 				this.#deps.log(`writer update crashed: ${message(error)}`);
 			}
 		} while (this.#dirty && this.enabled);
+		this.#draining = false;
 	}
 
 	async #update(): Promise<void> {
 		const state = this.#state;
-		if (!state || !this.enabled || !state.tracking) return;
-		const promptCols = state.columns.filter(c => c.method === "prompt");
-		if (promptCols.length === 0) return;
-		const pending = promptCols.some(c => c.updatedAt === null || c.coversTurn < state.turn);
+		if (!state || !this.enabled || !state.tracking || this.#suspended) return;
+		const layout = state.columns;
+		const promptCols = layout.filter(c => c.method === "prompt");
+		// A current card written before task support waits for its next normal update.
+		// A new tracker (including actions-only or raw-only) needs its first analysis at turn zero.
+		// A successful update can leave attention unconfirmed. Only new columns
+		// need a second analysis of an otherwise unchanged turn.
+		const pending = state.writer.lastDelta === null || state.writer.coveredTurn < state.turn ||
+			state.writer.state === "failed" || promptCols.some(c => c.status === "pending");
 		if (!pending) {
 			state.writer.retryAt = null;
 			return;
@@ -540,21 +802,22 @@ export class Tracker {
 		const unsent = Math.min(state.messages.items.length, Math.max(0, total - this.#messagesSent));
 		const newMessages = state.messages.items.slice(state.messages.items.length - unsent).map(m => m.text);
 		const target = state.turn;
-		const defs = this.#defs();
+		const current = () => this.enabled && !this.#suspended && state.turn === target && state.columns === layout;
+		const defs = promptCols.length ? this.#defs() : null;
 		const input = this.#sourceInput();
 		const columns: PromptColumn[] = promptCols.map(c => {
-			const def = defs.get(c.id);
+			const def = defs?.get(c.id);
 			const source = def && def.source !== "transcript" && def.source !== "none" ? def.source : null;
 			return {
 				id: c.id,
 				label: c.label,
 				prompt: def?.prompt ?? "",
-				current: c.text,
+				current: c.attention && !matchesWriter(c, state.writer) ? null : c.text,
 				attention: c.attention,
 				source: source ? { name: source, text: readSource(source, input, def?.limit ?? PROMPT_SOURCE_LIMIT).text } : null,
 			};
 		});
-		const git = this.#git;
+		const git = promptCols.length ? this.#git : null;
 		const gitText =
 			git === null
 				? ""
@@ -563,18 +826,12 @@ export class Tracker {
 						"\n",
 					);
 
-		state.writer.state = "running";
-		await this.#save();
-
 		const ids = columns.map(c => c.id);
 		const delays = this.#deps.retryDelaysMs ?? DEFAULT_RETRY_DELAYS_MS;
 		const sleep = this.#deps.sleep ?? Bun.sleep;
-		const compose = () => {
-			const delta = computeDelta(
-				this.#deps.branch(),
-				state.writer.lastDelta?.toEntry ?? null,
-				this.#deps.delta ?? DEFAULT_DELTA_OPTIONS,
-			);
+		const compose = (after: string | null) => {
+			const delta = computeDelta(input.branch, after, this.#deps.delta ?? DEFAULT_DELTA_OPTIONS);
+			if (!columns.length && !delta.text) return { delta, prompt: "" };
 			const prompt = buildUpdatePrompt({
 				title: state.title,
 				cwd: state.cwd,
@@ -584,28 +841,38 @@ export class Tracker {
 				newMessages,
 				git: gitText,
 				delta,
+				tasks: state.tasks,
 			});
 			return { delta, prompt };
 		};
-		let { delta, prompt } = compose();
+		const { delta, prompt: initialPrompt } = compose(state.tasks ? cursor : null);
+		let prompt = initialPrompt;
+		// Session metadata alone is not a task or useful input to a model.
+		if (!prompt) return;
+		state.writer.state = "running";
+		refreshStatuses(state);
+		await this.#save();
+		if (!current()) return;
 		let checkpoint: { at: string | null } | null = null;
 		let restarted = false;
 		let lastError = "no attempt";
 		for (let attempt = 0; attempt <= delays.length; attempt++) {
 			if (attempt > 0) await sleep(delays[attempt - 1] ?? 0);
-			if (!this.enabled || this.#state !== state) return this.#undo(checkpoint);
+			if (!current()) return this.#undo(checkpoint);
 			try {
 				const runner = await this.#ensureRunner();
+				if (!current()) return this.#undo(checkpoint);
 				checkpoint ??= { at: runner.checkpoint() };
 				const reply = await runner.run(prompt);
+				if (!current() || this.#runner !== runner) return this.#undo(checkpoint);
 				state.writer.resolved = runner.resolved;
-				const parsed = parseWriterReply(reply, ids);
+				const now = this.#deps.now();
+				const parsed = parseWriterReply(reply, ids, state.tasks, delta.text, now);
 				if (!parsed.ok) {
 					lastError = parsed.error;
-					prompt = `Your previous reply was rejected: ${parsed.error}. Reply with the JSON object only, keys: ${ids.join(", ")}.`;
+					prompt = `Your previous reply was rejected: ${parsed.error}. Reply with the JSON object only, keys: ${["$tasks", ...ids].join(", ")}.`;
 					continue;
 				}
-				if (!this.enabled || this.#state !== state) return this.#undo(checkpoint);
 				state.writer.lastDelta = {
 					fromEntry: delta.fromEntry,
 					toEntry: delta.toEntry,
@@ -613,13 +880,15 @@ export class Tracker {
 					bytes: delta.bytes,
 					reset: delta.reset,
 				};
-				applyColumns(state, parsed.values, target, this.#deps.now());
+				state.tasks = parsed.tasks;
+				applyColumns(state, parsed.values, target, now);
 				this.#messagesSent = total;
 				await this.#save();
 				return;
 			} catch (error) {
 				lastError = message(error);
 				await this.#undo(checkpoint);
+				if (!current()) return;
 				checkpoint = null;
 				// omp already retried the request and moved to the fallback model; trying
 				// again within seconds would repeat all of that. The board's own retry
@@ -630,13 +899,15 @@ export class Tracker {
 				// values, which every update sends along.
 				restarted = true;
 				await removeWriter(this.#deps.paths, this.#meta.sessionId);
-				state.writer.lastDelta = null;
-				({ delta, prompt } = compose());
+				if (!current()) return;
+				// The replay restores context only. Task evidence and the successful
+				// cursor range still belong to the original update.
+				prompt = compose(null).prompt;
 				this.#deps.log(`writer request refused; starting its conversation over: ${lastError}`);
 			}
 		}
 		await this.#undo(checkpoint);
-		if (!this.enabled || this.#state !== state) return;
+		if (!current()) return;
 		const now = this.#deps.now();
 		const config = this.#deps.config();
 		const retry = state.writer.retries + 1;
@@ -656,9 +927,9 @@ export class Tracker {
 
 	async #load(): Promise<SessionState> {
 		const existing = await readState(this.#deps.paths, this.#meta.sessionId);
-		const state =
-			existing ??
-			newState({
+		const state = existing?.sessionId === this.#meta.sessionId
+			? existing
+			: newState({
 				sessionId: this.#meta.sessionId,
 				title: this.#meta.title,
 				cwd: this.#meta.cwd,
@@ -674,8 +945,6 @@ export class Tracker {
 		state.backend = this.#backend();
 		state.tern.pane = this.#meta.pane;
 		state.resume = { argv: ["omp", "--resume", this.#meta.sessionId], cwd: this.#meta.cwd };
-		state.writer.model = this.model;
-		if (state.writer.state === "running") state.writer.state = "idle";
 		// Files from a backend before automatic retries.
 		state.writer.retries ??= 0;
 		state.writer.retryAt ??= null;
@@ -694,9 +963,16 @@ export class Tracker {
 		if (this.#state) this.#state.sessionFile = file;
 	}
 
-	#save(): Promise<void> {
+	#save(exiting = false): Promise<void> {
 		const state = this.#state;
-		if (!state || (this.#disposed && state.live)) return this.#writes;
+		if (!state || (!exiting && !this.#current)) return this.#writes;
+		// A new or interrupted run does not advance `turn`. Do not let a
+		// heartbeat, re-layout or restart turn the old decision fresh again.
+		if (this.#suspended) {
+			for (const col of state.columns) {
+				if (col.method === "prompt" || col.attention) col.status = col.updatedAt === null && col.status !== "stale" ? "pending" : "stale";
+			}
+		}
 		const snapshot = structuredClone(state);
 		this.#writes = this.#writes
 			.then(() => writeState(this.#deps.paths, snapshot))

@@ -97,6 +97,37 @@ check("status: the commit shows for main installs", release.status(info({ pendin
 	== "updates.status.available(installed=updates.installed.commit(commit=0123456, version=0.4.0), version=v0.5.0)")
 check("status: checks off", release.status(info({ prefs = release.prefs({ every = "off" }) }), now) == "updates.status.off")
 
+local preview = info({ paired = true, sha = TIP, pending = update, installing = update.label })
+check("paired copies identify the exact build", release.installed(preview)
+	== "updates.installed.paired(version=updates.installed.commit(commit=abcdef0, version=0.4.0))")
+check("a paired copy never advertises an interrupted or pending update",
+	release.offer(preview) == nil and release.status(preview, now) == "updates.status.paired")
+preview.installing = nil
+check("a paired copy does not offer an old pending install", release.offer(preview) == nil)
+check("a paired link does not promise automatic updates", release.omp_status(preview.omp, true) == "link.status.paired")
+check("the manual registration hint includes the command", release.omp_status({
+	state = "unlinked", detail = "omp plugin link 'C:\\测试 目录\\omp-extension'",
+}) == "link.status.unlinked(command=omp plugin link 'C:\\测试 目录\\omp-extension')")
+check("a removed POSIX link can still be restored", release.omp_can_link({ state = "removed" }))
+local failed: release.OmpLink = { state = "failed", retry = true }
+check("regular POSIX can retry transient link failures", release.omp_can_link(failed, false))
+check("failed inspection never enables linking on Windows or paired builds",
+	not release.omp_can_link({ state = "failed", retry = false }, false) and not release.omp_can_link(failed, true))
+local external: release.OmpLink = { state = "elsewhere", path = "/src/board", posix_link = true }
+check("a regular POSIX user can redirect a different symlink", release.omp_can_link(external, false))
+check("a paired POSIX copy cannot redirect the same symlink", not release.omp_can_link(external, true))
+check("a Windows junction is never redirected", not release.omp_can_link({ state = "elsewhere", path = "C:\\board" }, false))
+
+check("PowerShell escapes ASCII and typographic quote delimiters", release.link_command("C:\\O’Brien\\‘a‚b‛c' [$x]", true)
+	== "omp plugin link 'C:\\O’’Brien\\‘‘a‚‚b‛‛c'' [$x]'")
+check("POSIX quotes only ASCII apostrophes", release.link_command("/O’Brien/it's here", false)
+	== "omp plugin link '/O’Brien/it'\\''s here'")
+check("independent installs get migration guidance", release.omp_status({ state = "elsewhere", path = "C:\\other" })
+	== "link.status.independent(path=C:\\other)")
+local standalone: release.OmpLink = { state = "elsewhere", path = "/opt/board", posix_link = false }
+check("POSIX standalone recovery does not depend on Windows registration refresh",
+	not release.omp_can_link(standalone) and release.omp_status(standalone) == "link.status.standalone(path=/opt/board)")
+
 if failures > 0 then
 	error(failures .. " test(s) failed")
 end

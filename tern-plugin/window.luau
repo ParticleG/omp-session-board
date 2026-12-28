@@ -1,103 +1,80 @@
 --!strict
--- Session Board, window half: a palette command and key that open the board
--- block (the host half's widget runs it too), a status line count of this
--- machine's sessions waiting on you, and the feed of agent states. The board
--- itself is the host half's block (host.luau), so it
--- works in every window, including remote clients that do not have this
--- plugin installed; there it opens from the palette's block list.
---
--- Agent state exists only in windows (`cx.agents:list()`), so each window on
--- this machine writes the local agents to `<data>/agents.json` for the board
--- to list every agent, tracked or not. With no window open here, the board
--- asks the daemon (`tern inspect`) and shows omp panes as working or idle.
-
+-- One Window toolbar; each Host owns its board, projection and pane identities.
 local agents = require("./agents")
+local width = require("./cardwidth")
 local i18n = require("./i18n")
-
-local KIND = tern.plugin.id .. ".board"
+local navigation = require("./navigation")
+local toolbar = require("./toolbar")
 local OPEN = "plugin." .. tern.plugin.id .. ".open"
-local FEED = tern.plugin.data .. "/" .. agents.FILE
+local WIDGET = "board"
 local TICK_MS = 1500
-local MAX_FEED_BYTES = 1024 * 1024
--- This machine's pane ids stay below; a remote host's carry a tag above it.
-local REMOTE_PANES = 2 ^ 44
+local TIMEOUT = { timeout_ms = 2000 }
+local posted: { [string]: string } = {}
 
-local need = 0
-
--- Opens a board on the current host. `how` is Settings › General › Open the board: a split beside the focused
--- pane, or a floating window over the tab (Tern's glimpse: a click outside or Esc closes it, dragging its
--- header keeps it).
-local function open_new(cx: WindowCx, how: any)
-	local pane = if how == "glimpse"
-		then cx:new_block(KIND, nil, "glimpse", { focus = true })
-		else cx:new_block(KIND, nil, "beside", { focus = false, dir = "right", ratio = 0.4 })
-	if pane == nil then
-		cx:toast("error", i18n.t("window.open_failed"), i18n.t("window.block_not_ready"))
+local function notifications(cx: WindowCx, source: string, changes: any)
+	local active = if changes then changes.active else nil
+	for id, notification in posted do
+		if not active or not active[id] then
+			cx:remove_notification(notification)
+			posted[id] = nil
+		end
+	end
+	if not changes then return end
+	for _, item in changes.notices do
+		local id = tern.sha256(source .. "\n" .. item.id)
+		local status = if item.status == "review" then i18n.t("widget.review") else i18n.t("groups." .. item.status .. ".title")
+		local title = status .. " · " .. item.title
+		if changes.background and cx:notify({ id = id, title = title, body = item.body }) then
+			posted[item.id] = id
+		elseif changes.foreground then
+			cx:toast(if item.status == "review" then "info" else "warning", title, item.body)
+		end
 	end
 end
 
--- Goes to the current host's board, or opens one there: a board on another host shows that host's sessions.
-local function open(cx: WindowCx)
-	local host = cx.hosts:current()
-	local here: { [number]: boolean } = {}
-	for _, id in host.panes do
-		here[id] = true
-	end
-	for _, p in cx.session:panes() do
-		if here[p.pane] and ((p :: any).block == KIND or (p :: any).kind == KIND) then
-			cx.layout:focus(p.pane)
+local bar = toolbar.new(tern, notifications)
+tern.on("widget_action", bar.action)
+tern.on("notification_action", function(ev: NotificationActionEvent, cx: WindowCx)
+	bar.sync(cx)
+	for id, notification in posted do
+		if notification == ev.id then
+			posted[id] = nil
+			bar.open(cx)
 			return
 		end
 	end
-	local ok, own = pcall(tern.kv.get, "open_how")
-	local how = if ok then own else nil
-	if host.kind == "local" then
-		open_new(cx, how)
-		return
-	end
-	-- A remote host's board follows that host's setting; without an answer, this machine's.
-	local asked = pcall(function()
-		cx.hosts:send(host.id, { op = "open_how" }, { timeout_ms = 3000 }):next(function(answer: any, err: any, later: WindowCx?)
-			if later and later.hosts:current().id == host.id then
-				open_new(later, if err then how else answer)
-			end
-		end)
-	end)
-	if not asked then
-		open_new(cx, how)
-	end
-end
-
-local function register_open(keys: { string }?)
-	local title = i18n.t("window.board")
-	tern.command({ id = "open", title = title, group = title, icon = "columns", keys = keys, run = open })
-end
--- A chord Tern's defaults leave free: Tern leaves a plugin's bind out when they bind the same keys. As of 1.0.2
--- that is every ctrl+alt+shift letter but q and z, some of them not in its docs.
-register_open({ "ctrl+alt+shift+z" })
-tern.on("locale", function()
-	-- Replacing the row preserves the chord registered at startup.
-	register_open(nil)
-	tern.chrome.refresh()
 end)
 
--- The board's own language (Settings › General › Language), which the host half keeps in tern.kv.
-local language: string? = nil
-local function follow_language()
-	local ok, tag = pcall(tern.kv.get, "language")
-	local picked = i18n.set_language(if ok then tag else nil)
-	if picked ~= language then
-		language = picked
-		register_open(nil)
-		tern.chrome.refresh()
+local function register()
+	local title = i18n.t("window.board")
+	tern.command({ id = "open", title = title, group = title, icon = "kanban", run = bar.open })
+	-- The same id as the Host provider: the editor sees exactly one widget.
+	tern.chrome.widget(WIDGET, {
+		name = title, description = i18n.t("window.description"), icon = "kanban",
+		render = bar.render,
+	})
+end
+
+-- Only machine-local preferences and the effective local keymap use KV.
+-- Never read the client's open_how for another Host.
+local publishedKeys: string? = nil
+local appliedWidth: number? = nil
+local function applyWidth()
+	local px = width.read(tern.kv.get)
+	if px ~= appliedWidth then
+		tern.css("card-width", '.wgc[data-widget="session-board/board"] { width: ' .. px .. 'px; }')
+		appliedWidth = px
 	end
 end
-follow_language()
 
--- The board's shortcut in effect, for its settings page: Tern's keymap is read in windows only, so this half
--- keeps it in tern.kv. Settings › Keyboard changes it; the next poll publishes the change.
-local published_keys: string? = nil
-local function publish_keys(cx: WindowCx)
+local function preferences(cx: WindowCx)
+	applyWidth()
+	local old = i18n.language()
+	local language = i18n.set_language(tern.kv.get("language"))
+	if old ~= language then
+		bar.repaint()
+		register()
+	end
 	local list = tern.json.array()
 	for chord, actions in cx.actions:keys() do
 		if table.find(actions, OPEN) then
@@ -106,180 +83,119 @@ local function publish_keys(cx: WindowCx)
 	end
 	table.sort(list)
 	local encoded = tern.json.encode(list)
-	if encoded ~= published_keys then
+	if encoded ~= publishedKeys then
 		tern.kv.set("open_keys", list)
-		published_keys = encoded
+		publishedKeys = encoded
 	end
 end
 
--- ---- the agent feed ----
-
+-- Agent observations never leave this machine. cx.agents:list() is global
+-- across attached sessions, so use the local Host's positive membership,
+-- not a missing/unknown host field, as evidence for every pane.
 local memory: agents.Memory = {}
-local written = ""
-local written_at = 0
-local local_host: number? = nil
-
--- Every window on this machine writes the same file: start from what was
--- written last, so a pane another window saw focused stays seen.
-local function load_memory()
-	local ok, raw = pcall(function()
-		return tern.json.decode(tern.fs.read(FEED, MAX_FEED_BYTES))
-	end)
-	if ok and type(raw) == "table" then
-		memory = agents.decode(raw)
-	end
-end
-
-local function save_memory(now: number)
-	local rows = tern.json.encode(agents.rows(memory))
-	if rows == written and now - written_at < agents.HEARTBEAT_S then
+local feedHost: number? = nil
+local acknowledged: string? = nil
+local sentAt = 0
+local sending = false
+local function sample(cx: WindowCx)
+	if sending then
 		return
 	end
-	local ok, err = pcall(function()
-		tern.fs.mkdir(tern.plugin.data)
-		local list = tern.json.array()
-		for _, r in agents.rows(memory) do
-			table.insert(list, r)
-		end
-		tern.fs.write(FEED, tern.json.encode({ schema = agents.SCHEMA, at = now, agents = list }))
-	end)
-	if ok then
-		written = rows
-		written_at = now
-	else
-		tern.log.error("session-board: writing the agent feed failed:", err)
-	end
-end
-
-local function host_id(cx: WindowCx): number?
-	if local_host == nil then
-		local ok, hosts = pcall(function()
-			return cx.hosts:list()
-		end)
-		if ok then
-			for _, h in hosts do
-				if h.kind == "local" then
-					local_host = h.id
-				end
-			end
+	local here: ManagedHost? = nil
+	for _, host in cx.hosts:list() do
+		if host.kind == "local" and host.state == "connected" then
+			here = host
+			break
 		end
 	end
-	return local_host
-end
-
-local function str(v: any): string?
-	return if type(v) == "string" then v else nil
-end
-
--- This machine's agents: the board's Go and Track act on local panes only.
-local function local_agents(cx: WindowCx): { agents.Raw }
-	local here = host_id(cx)
-	local out: { agents.Raw } = {}
+	if not here or here.id ~= feedHost then
+		table.clear(memory)
+		acknowledged = nil
+		feedHost = if here then here.id else nil
+	end
+	if not here then
+		return
+	end
+	local membership: { [number]: boolean } = {}
+	for _, pane in here.panes do
+		membership[pane] = true
+	end
+	local list: { agents.Raw } = {}
 	for _, raw in cx.agents:list() do
-		-- Fields beyond tern.d.luau's (`host`, `alive`, `title`, `alert`) come at runtime.
-		local a: { [string]: any } = raw :: any
-		if type(a.pane) == "number" and (type(a.host) ~= "number" or here == nil or a.host == here) then
-			table.insert(out, {
-				pane = a.pane,
-				state = if a.alive == false then "exited" else str(a.state) or "idle",
-				alert = a.alert == true,
-				cwd = str(a.cwd),
-				title = str(a.title),
-				last_message = str(a.last_message),
-				delivery_error = str(a.delivery_error),
+		local a: any = raw
+		if membership[a.pane] and (a.host == nil or a.host == here.id) and a.alive ~= false and a.state ~= "exited" then
+			local pane = cx.session:pane(a.pane)
+			table.insert(list, {
+				pane = a.pane, state = a.state, busy = a.busy,
+				file_digest = if a.omp_session_file and a.omp_session_file ~= "" then tern.sha256(a.omp_session_file) else nil,
+				alert = a.alert == true or (pane ~= nil and pane.alert == true), cwd = a.cwd, title = a.title or (if pane then pane.title else nil),
+				last_message = if type(a.last_message) == "string" then a.last_message else nil,
+				delivery_error = if type(a.delivery_error) == "string" then a.delivery_error else nil,
 			})
 		end
 	end
-	return out
-end
-
-local function tick(cx: WindowCx)
-	load_memory()
 	local now = os.time()
-	agents.observe(memory, local_agents(cx), now)
-	save_memory(now)
-end
-
-local function safe_tick(cx: WindowCx)
-	local ok, err = pcall(function()
-		tick(cx)
-	end)
-	if not ok then
-		tern.log.error("session-board: agent feed tick failed:", err)
-	end
-end
-
-tern.on("agent_state", function(_ev: AgentStateEvent, cx: WindowCx)
-	safe_tick(cx)
-end)
-
--- Arms the next timer before ticking: a tick cut off by the window budget
--- would otherwise end the loop.
-local function loop(cx: WindowCx?)
-	tern.timer(TICK_MS, loop)
-	if cx then
-		safe_tick(cx)
-	end
-end
-tern.timer(200, loop)
-
--- ---- the widget of an unreachable host ----
-
--- Tern keeps showing a host's last counts while it reconnects. This half's widget of the same id wins over the
--- host half's, so it stands in until the focused host is connected again.
-local offline = false
-local function cover_widget(cx: WindowCx)
-	local host = cx.hosts:current()
-	local now = host.state ~= "connected"
-	if now == offline then
+	agents.observe(memory, list, now)
+	local rows = tern.json.array(agents.rows(memory))
+	local encoded = tern.json.encode(rows)
+	if encoded == acknowledged and now - sentAt < agents.HEARTBEAT_S then
 		return
 	end
-	offline = now
-	tern.chrome.widget("board", if now
-		then {
-			name = i18n.t("window.board"),
-			description = i18n.t("widget.description"),
-			icon = "columns",
-			render = function(): WidgetView?
-				return { text = i18n.t("widget.offline"), tone = "muted", title = i18n.t("widget.machine", { name = host.name }) }
-			end,
-		}
-		else nil)
-end
-
--- ---- status line ----
-
--- The host half writes what the board shows, open or not; the count comes from there.
-local function poll(cx: WindowCx?)
-	tern.timer(3000, poll)
-	follow_language()
-	if cx then
-		local ok, err = pcall(function()
-			publish_keys(cx)
-		end)
-		if not ok then
-			tern.log.error("session-board: publishing the shortcut failed:", err)
+	sending = true
+	cx.hosts:send(here.id, { op = "agents", version = navigation.VERSION, key = cx:window_key(), agents = rows }, TIMEOUT):next(function(reply, err)
+		sending = false
+		if not err and type(reply) == "table" and reply.ok == true then
+			acknowledged, sentAt = encoded, now
 		end
-		cover_widget(cx)
-	end
-	local ok, raw = pcall(function()
-		return tern.json.decode(tern.fs.read(tern.plugin.data .. "/rendered.json", 4 * 1024 * 1024))
 	end)
-	local n = 0
-	if ok and type(raw) == "table" and type(raw.groups) == "table" and type(raw.groups.need) == "table" then
-		n = #raw.groups.need
-	end
-	if n ~= need then
-		need = n
-		tern.chrome.refresh()
-	end
 end
-tern.timer(500, poll)
 
+register()
+applyWidth()
+-- Keep the binding independent of translated command replacements.
+tern.bind("ctrl+alt+shift+z", OPEN)
+-- The status line is local even when the toolbar combines several hosts.
 tern.chrome.status(function(pane: StatusPaneInfo): { StatusSegment }?
-	-- The count is this machine's, and the click opens the focused host's board.
-	if need == 0 or pane.pane >= REMOTE_PANES then
-		return nil
-	end
-	return { { text = i18n.t("window.need_you", { count = need }), icon = "bell", tone = "warning", command = OPEN } }
+	local count = bar.localNeed()
+	if count == 0 or pane.pane >= 2 ^ 44 then return nil end
+	return { { text = i18n.t("window.need_you", { count = count }), icon = "bell", tone = "warning", command = OPEN } }
 end)
+tern.on("locale", function()
+	register()
+	bar.repaint()
+end)
+tern.on("focus", function(_, cx: WindowCx)
+	if bar.sync(cx) then bar.poll(cx) end
+end)
+
+tern.on("command_started", bar.invalidate)
+tern.on("command_finished", bar.invalidate)
+tern.on("pane_closed", bar.invalidate)
+local sampleQueued = false
+tern.on("agent_state", function(ev: AgentStateEvent)
+	if not ev.old or ev.old == "exited" or ev.new == "exited" then bar.invalidate(ev) end
+	if not sampleQueued then
+		sampleQueued = true
+		tern.timer(80, function(cx)
+			sampleQueued = false
+			if cx then
+				sample(cx)
+			end
+		end)
+	end
+end)
+
+local settingsTick = true
+local function loop(cx: WindowCx?)
+	tern.timer(TICK_MS, loop)
+	if not cx then
+		return
+	end
+	if settingsTick then
+		preferences(cx)
+	end
+	settingsTick = not settingsTick
+	bar.poll(cx)
+	sample(cx)
+end
+tern.timer(200, loop)

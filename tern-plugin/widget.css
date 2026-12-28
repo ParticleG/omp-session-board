@@ -1,0 +1,76 @@
+/* In Dock layout the popover is a sibling of the non-draggable widget.
+   Keep the title bar from claiming presses inside this card. */
+.wgc[data-widget="session-board/board"] {
+	app-region: no-drag;
+	width: 480px;
+	min-width: min(320px, 90vw);
+	max-width: min(720px, 90vw);
+	resize: horizontal;
+	overflow: auto;
+	--sb-continue: light-dark(#175ca5, #8fcaff);
+	--sb-working: light-dark(#6940b5, #c7afff);
+	--sb-label: 80px;
+}
+
+/* Shrink the title, not the action. Let Tern measure the actual font and viewport. */
+.wgc[data-widget="session-board/board"] .wgc-plugin-row[data-id] {
+	flex-wrap: nowrap;
+}
+.wgc[data-widget="session-board/board"] .wgc-k {
+	width: var(--sb-label);
+	flex-shrink: 0;
+}
+.wgc[data-widget="session-board/board"] .wgc-v {
+	min-width: 0;
+	flex: 1 1 0;
+	text-align: left;
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+.wgc[data-widget="session-board/board"] .wgc-plugin-act {
+	flex-shrink: 0;
+	color: var(--accent-ink);
+}
+
+.wgc[data-widget="session-board/board"] .wgc-plugin-rows {
+	&:has([data-id^="group-failed"]) { --sb-group: var(--bad-ink); }
+	&:has([data-id^="group-action"]) { --sb-group: var(--warn-ink); }
+	&:has([data-id^="group-follow"]) { --sb-group: color-mix(in oklab, var(--warn-ink) 76%, var(--t2)); }
+	&:has([data-id^="group-continue"]) { --sb-group: var(--sb-continue); }
+	&:has([data-id^="group-working"]) { --sb-group: var(--sb-working); }
+	&:has([data-id^="group-done"]) { --sb-group: var(--ok-ink); }
+
+	.wgc-sh[data-id] {
+		background: rgb(from var(--sb-group) r g b / 9%);
+		margin: -8px -12px 5px;
+		padding: 5px 12px;
+		color: var(--sb-group);
+		font-size: 13px;
+		font-weight: 650;
+	}
+	.wgc-plugin-meta { color: var(--t2); font-size: 11.5px; }
+	.wgc-plugin-row[data-tone]:has(.wgc-k) {
+		flex-wrap: nowrap;
+		.wgc-k { color: var(--sb-group); font-weight: 550; }
+		&[data-tone="muted"] .wgc-k { color: var(--sb-continue); }
+		.wgc-v { color: var(--t1); font-size: 12.5px; font-weight: 600; }
+	}
+	.wgc-plugin-row:not(.wgc-sh) + .wgc-plugin-row[data-tone]:has(.wgc-k) {
+		margin-top: 5px;
+		border-top: 1px solid var(--l2);
+		padding-top: 5px;
+	}
+	.wgc-plugin-row[data-id^="place-"], .wgc-plugin-row[data-id^="reason-"] {
+		min-height: 18px;
+		line-height: 18px;
+		&.bare { padding-left: calc(var(--sb-label) + 8px); }
+		.wgc-k, .wgc-v {
+			color: var(--t2);
+			font-size: 11.5px;
+			font-weight: 400;
+			line-height: 18px;
+		}
+	}
+	.wgc-plugin-row[data-id^="place-"] .wgc-k { color: var(--t2); font-size: 11px; }
+}

@@ -1,14 +1,14 @@
 # omp-session-board
 
-One panel for every omp session you run in parallel, grouped by who needs you, with a status card for the ones
-you track.
-
-![The board: groups by who needs you, a tracked card opened to its columns, a jump to Exited, the writer model menu and the settings pages](docs/media/board.gif)
+Find work that still needs attention, even when its omp session is idle. The **Tasks** view shows
+what was delivered, what remains and who goes next. **Sessions** shows activity and tracking for every
+session. Add **Session Board** in Tern's widget editor to see handoffs, decisions and reviews without
+keeping the panel open.
 
 The project has two halves that only share a [data contract](docs/contract.md), shipped as one Tern plugin:
 
 - `tern-plugin/omp-extension/`: the backend, an omp extension. Every omp main session publishes what its agent is
-  doing; a tracked one also keeps the columns of the active preset.
+  doing; a tracked one analyzes tasks and, in full mode, keeps the columns of the active preset.
 - `tern-plugin/`: the frontend, a Tern plugin. The board is a host-half block, so it opens and takes clicks in
   every window, remote clients included, even when the plugin is only installed on the host. Its window half
   lists every coding agent Tern runs on this machine (`cx.agents:list()`, the source of Tern's own agent panel),
@@ -19,16 +19,31 @@ Another frontend (a web page) or backend (another agent) only has to read or wri
 
 ## Install
 
-Requires omp, Tern 0.9 or newer and git, on the machine that runs the sessions:
+For a **paired preview**, use the same extracted package on the host and the client (tested with
+Tern 1.0.4). These packages do not self-update or replace an existing omp registration. For a
+fresh installation use **Settings → Updates → Link** or `omp plugin link <path-to-omp-extension>`,
+then open a new omp session. Existing sessions need not be interrupted. On Windows install
+PowerShell 7.2+ (`pwsh.exe`). To share an existing
+state directory when shells disagree about home, set `OMP_SESSION_BOARD_DIR` for both Tern and omp.
+
+The instructions below describe a regular installation, not a preview.
+
+Use Tern **1.0.0 or newer** on the host and client, plus omp and git on the machine running the sessions.
+The board and settings use Tern's client-side UI Bundle runtime; the toolbar uses native widget cards.
+Update Tern before upgrading this plugin. On older Tern releases use the classic Session Board v0.5.3.
+If a phone reports that it cannot read named `[ui.<name>]` entries, update Tern **on the phone**.
+An older client can report the plugin as failed even when it is ready on the host.
 
 ```sh
 tern plugin install github.com/ParticleG/omp-session-board/tern-plugin
 ```
 
-A few seconds after it loads, the plugin runs `omp plugin link` on its `omp-extension/` folder, so omp loads the
+On Windows, use **Link** for a missing registration. An existing installation is not replaced.
+On macOS and Linux, a few seconds after it loads, the plugin runs `omp plugin link` on its `omp-extension/` folder, so omp loads the
 extension as its plugin `omp-session-board` from there (Settings › Updates says how that went). An earlier
 `omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first, so omp loads one copy. Run
-`/restart` in running omp sessions to load the extension. Open the board with **Session Board** in the palette
+`/restart` in a running omp session **when convenient** to load the new extension. Until then the board
+still shows the previous extension's activity and current attention columns. Open **Session Board** in the palette
 (**会话看板** in Chinese) or `Ctrl+Alt+Shift+Z`, the plugin's default shortcut where it is installed; a remote client
 opens it from the palette's block list and needs nothing installed. Change or remove the shortcut in Tern's
 Settings › Keyboard (search `session-board`; the row reads `plugin.session-board.open`), which keeps it as `keybinds`
@@ -57,60 +72,132 @@ running subagents, and loads the new extension.
 
 A copy linked from a git checkout (`tern plugin link`) is checked but never replaced; update it with `git pull`.
 
+## Toolbar
+
+Use **Edit widgets** to place, move or remove **Session Board**. If you used only the former multicolor
+shortcut, add the native widget once. The icon stays when counts are zero. **Needs you** counts distinct
+live sessions waiting for input or asking for a decision, a manual step or an acceptance check. **Working**
+is independent: a session can have unfinished business while its next turn runs. A failed run is red;
+permission requests, choices and handoffs are not failures.
+
+On the **local** board, choose **Settings › General › Toolbar card width**: Compact (360 px),
+Standard (480 px), Wide (560 px), or Custom (320–720 px). The setting stays on that machine,
+even when its toolbar shows another host. The card fits within 90% of the window. Drag its
+lower-right corner to resize it until it closes. Long titles shorten before the **Go** button.
+
+**Follow up** is a suggestion, not a blocking request. For idle or sleeping untracked omp sessions, the
+host reads the end of the local session log, using omp's existing recap and suggested reply plus
+up to 520 characters from the final answer. It checks who should act, and can keep a question from
+an earlier turn across a resume or a routine agent message. It never sends a reply, starts a Writer
+or posts a notification for a suggestion. No suggestion does **not** mean the task is finished:
+signals may be missing, delayed, ambiguous or outside the bounded history. Use **Track** for ongoing
+Writer analysis when you need a deeper assessment.
+
+This feature uses Bun on the host and the standard `~/.omp/agent/sessions` directory. Connected board
+clients can see the hints and inspect their supporting recap and draft. The board keeps these in
+memory. Turn off **Settings › Tracking › Local follow-ups** on the host to stop reading session
+logs. Writer tracking is a separate setting.
+
+**Lightweight task analysis** is optional and off on a fresh install. Enabling it sends filtered
+answer, recap and draft excerpts from up to three recent turns per eligible session to the host's
+configured `@smol` provider. This can incur charges. Filtering is not a guarantee of anonymity.
+An independent, tool-free `omp` process handles up to nine sessions per call. It distinguishes
+questions for you, work to continue, external waits, completed work (including handoffs) and
+uncertain cases. Suggestions do not change the state of your session or mark a task resolved.
+
+The host caches up to 1,024 decisions by answer and model, not the excerpts, in the plugin data
+directory. Reopening the board does not reclassify cached answers. With no available model the
+board uses local rules, and retries a failed batch once after five minutes. When the provider reports
+an exhausted quota, all sessions using that model share a cooldown. Cached results and local rules
+remain available. The board does not switch providers. On a Mac where only
+interactive zsh loads the provider environment, the local administrator can set
+`{\"interactiveZsh\":true}` in `semantic.json` in that directory; `\"enabled\":true` sets the initial
+choice for this host only. An explicit switch setting takes precedence.
+
+Hover for a breakdown by host, with analysis coverage and up to six session previews. The local
+machine comes first. Each host with previews gets a turn before another gets a second. For more
+than four hosts, **Next hosts** cycles through pages; the toolbar counts all pages. **View more**
+shows how many sessions are hidden and opens that host's board. **Earlier turn** beside
+a Tern location means the suggestion came from a previous turn, not a new request. A card prioritizes failures,
+blocking questions and actions, then work to continue, follow-ups, running sessions and recent replies. Below the
+omp title you can see the Tern session, tab number and any custom tab name. Search for the custom name
+in Tern's sidebar; it replaces the pane title there. **Go** uses the live session identity, never the
+name or a remembered pane number. The window that requested the jump confirms the destination; the
+hover card stays open. Reading a reply never resolves a task. When no unique pane can be verified, use
+the board to inspect the session; **Resume** is a separate action for exited sessions.
+
+On hosts with pane hibernation (on by default for idle omp and ACP chats on macOS and Linux
+in Tern 1.0.6), a sleeping omp pane is not an exited session. The board keeps outstanding
+decisions, reviews and next steps from available tracked snapshots in the counts. Local follow-ups
+can also read the last stopped turn of a uniquely identified sleeping pane without a board snapshot,
+including after a restart. The same opt-in and charges apply to lightweight analysis during sleep.
+Sleeping sessions do not count as working. Opening the board, hovering and refreshing never wake them.
+Choose **Wake and go** to wake the original pane and jump there, not start a second copy.
+The board waits for the host to confirm the same session file, pane and tab. A timeout or
+identity change stops the jump without marking a reply read. If ownership is uncertain,
+check the host and refresh before trying again.
+
+After `omp -r` in an existing remote shell, Tern may show the agent before the connecting window
+knows its session file. **Go** can still locate it when the live backend and host agree on the file
+and pane, and the window confirms that exact remote pane and tab. A conflicting file or ambiguous
+destination still blocks the jump. No reconnect or restart is needed for this check.
+
+With the same preview installed on the client and each host, the toolbar adds the counts from
+all attached hosts, even with every board closed. Changing the active host doesn't change the scope.
+The same session ID on two hosts counts separately. A host that stops answering or runs an incompatible
+version is marked unavailable, not counted as zero. **Partial** means some counts may be missing.
+Click the toolbar to open the current host's board, or use a host's own button in the card.
+Boards remain single-host. Only the active host can deliver reminders. The window reads existing
+summaries, without starting analysis or forwarding one host's agent data to another.
+With only a remote installation, Tern may show a different host's widget. That read-only preview
+names its source; use the block list to open the full board.
+
+When clients share a window key, Tern synchronizes a split's focused pane. The toolbar therefore
+allows jumps only to single-pane tabs in that case. Use the tab list for splits. The full board's
+CLI jump can reveal a tab to every client sharing that key, so it is disabled while shared.
+Only a confirmed toolbar visit can acknowledge a completed reply on the user's behalf.
+
 ## The board
 
-**Head** (stays put while the groups scroll): the agent count, a bar of each group's share, and a legend whose
-entries jump to their group (opening it). At the right, the writer model (a menu to switch it), the version and
-the settings button. A narrow board drops the legend's words and the version.
+**Tasks** groups work by next step. A run can stop with the code committed but tests and deployment
+still outstanding. Such a task belongs under **To continue**, not **Completed**. One session may have
+several tasks. Select one for its goal, deliveries, remaining steps and evidence. Resolve, defer for
+one hour, reopen or abandon an individual item. Marks are local to this host and the reported task
+revision. They do not send messages, run commands or change omp Goal or Todo. A materially changed
+task can need attention again.
 
-**Groups**, in order: **Need you** (Tern's own: the agent blocks on you, in omp a question, an approval, a plan
-review or another dialog), **Decide** and **To do** (the board's: the turn ended with nothing blocking, and a
-tracked session's attention column, "Waiting on me", names what the last reply left for you; the writer model
-tells whether you have something to choose, answer or approve, or only a step to take yourself, and anything to
-decide makes it Decide), **Working**, **Done** (a finished run you have not looked at yet), **Idle**, **Exited**,
-**Archived**. The first five start open. Need you, Working, Done and Idle follow the agent's state as Tern reports
-it, so together with Decide and To do they count as Tern's Agents panel does; cards move between groups as the
-state changes.
+**Sessions** includes untracked, archived and exited sessions. A **New reply** means a turn ended and
+the reply hasn't been viewed. It is not evidence of completion. A failed analysis is separate from
+a failed run; prior results stay visible with a stale indicator.
 
-Agent states exist only in Tern windows (`cx.agents:list()`), so the plugin's window half on this machine writes
-them to `agents.json` in the plugin's data folder (each agent's last reply kept as one line). An idle agent with
-Tern's unseen mark, the one its inbox shows, counts as done; Tern clears it when you look at the pane. Tern does
-not report when a state began, so ages count from when the board first saw it. With no Tern window open on this
-machine, for example while only a remote client is attached, the board asks the daemon (`tern inspect`): omp
-panes show as working or idle only, without need you or done, except sessions running the board extension, which
-report their own state. The legend says which applies.
+Use the list and details side by side in a wide pane or open details in a narrow pane. Search by
+omp title, Tern session or custom tab name with **⌘F** or **Ctrl+F**. Select with ↑ and ↓, read with
+⌘Enter and jump with Enter. Esc returns from a
+compact detail or clears the search. Sorting, searching and filtering run locally and do not acknowledge
+replies.
 
-**Cards** show, folded, the session name and age, its state with the agent's question or last reply, and its
-folder. Buttons at the right:
+Local windows report their own agent observations to the host. A window going away doesn't overwrite
+another window's observations. Without a reporting window the board uses `tern inspect` for omp panes
+without the extension; these show only working or idle. The extension still reports its own waits and
+background work. A quiet pane doesn't end a run waiting for a child or an approval.
+
+**Cards** show the session name, age, folder and a short preview. Select or expand one to see its actions:
 
 | Card | Buttons |
 | --- | --- |
 | Running, tracked | Go, Hide, Stop tracking (its card stays, untracked) |
 | Running, untracked | Track (omp only), Go, Hide; it has no columns to open. An omp that runs an older extension build starts tracking when it restarts |
+| Sleeping (omp) | Wake and go, Hide. Tracking controls are unavailable until the session wakes. |
 | Exited (tracked) | Resume (a new tab in the board's session), Hide, Delete. Only sessions omp can reopen: one deleted with `/delete` (or by hand), never written (no reply yet) or in memory leaves the board |
 | Archived | Show instead of Hide; Show returns an exited card to Exited, Resume moves it back to the active groups |
 
-Go and Resume act through the `tern` command line from the host, so they reach remote windows too. Destructive
-actions ask first in a strip at the bottom (Enter confirms, Esc cancels).
+Go and Resume use the originating Tern window key. Go checks the live session identity again at click time;
+if it is missing or ambiguous, the jump fails without acknowledging the session. Destructive actions ask first.
 
 A tracked card opens to its columns. Each column is a folding section with its status (`fresh`, `stale` while the
 writer catches up, `failed`, `pending`) and age, and scrolls inside the height set for it, so cards keep their size
 as the content changes. Lists (your messages, git work, tool calls) draw as rows, writer text as Markdown, command
 output as code. A session outside a git repository has no git columns; they appear once its folder becomes one.
-
-## The widget
-
-Tern's widget bar can hold a **Session Board** widget: add it with **Edit widgets…** in the palette. It counts the
-sessions that need you, wait on a decision and work, leaves out zeros, and keeps its icon when there are none. It
-stays current with no board open. Resting the pointer on it lists every group's count and the machine they are from.
-A click goes to the board, or opens one the way Settings › General › **Open the board** says.
-
-Each machine counts its own sessions. The widget shows those of the focused pane's machine, and a click opens or
-goes to that machine's board. Where the plugin is not installed on the focused machine, Tern shows another
-connected machine's widget instead; its card names the machine. While the focused machine is unreachable, the widget
-says **Not connected**, within 3 seconds, instead of its last counts. A Tern window on a machine without the plugin
-shows the counts of a remote host that has it, but this notice and the click need the plugin on both: open the board
-from the palette there.
 
 ## Tracking
 
@@ -120,14 +207,26 @@ In an omp session:
 | --- | --- |
 | `/board` | Toggle tracking |
 | `/board on [model]` | Track it; the optional model is this session's own writer model |
-| `/board off` | Stop tracking and forget its columns (it stays listed) |
+| `/board off` | Remove task results, columns and Writer history; keep basic status |
 | `/board model <selector>` / `default` | This session's writer model, or back to the board's |
 | `/board status` | Tracking, preset, writer state and last error |
 
-The board's **Track** and **Stop tracking** buttons do the same. With **Track every session** on, new sessions are
-tracked without asking, except in-memory ones (`omp --no-session`: no session file), which nothing can
-resume; `/board on` still tracks one. `/board off` still opts a session out. Tracking is stored in the session, so
-`omp --resume` continues it.
+**Basic status** uses no model. **Actions only** analyzes the transcript for tasks without collecting
+raw message columns, running preset commands or reading Git. **Full tracking** includes the active
+preset and task progress in the same Writer update, even when its attention column is hidden. Both
+analysis modes can incur model charges. Neither requires `/goal`. New sessions use basic status unless
+you enable automatic tracking. In-memory sessions never opt in automatically.
+
+Choose a mode from a session's **Track** menu. Changing the default doesn't switch existing sessions.
+Stop tracking before switching a session's mode. A tracked session keeps its mode on resume; `/board off`
+opts it out. `/board on` explicitly requests tracking, using Actions only if configured and otherwise
+Full tracking.
+
+The first analysis reads a bounded recent transcript, so it may not cover earlier work. Later updates
+read new entries and retain tasks not mentioned in the latest turn. The Writer checks its quotations
+against those entries; it can still misinterpret them. Raw messages and Git changes start at tracking
+time, so an empty history is not proof that nothing was delivered. Reviewing the board never requests
+a model update. Use **Retry** to request another attempt after a failed analysis.
 
 ## Settings
 
@@ -138,10 +237,13 @@ settings window over the board (**Window**: the board stays live behind it). The
   - **General**: the board's language (follow Tern, or one the board ships); whether settings open as a full page
     or a window; whether the board opens as a split beside the focused pane (the default) or floating over the tab
     (Tern's glimpse: a click outside it or Esc closes it, dragging its header keeps it); the board's shortcut, shown
-    only (Tern's Settings › Keyboard changes it); track every session; how
-    long a finished run stays in Done; keep exited sessions (turning it off asks, then deletes the exited tracked
+    only (Tern's Settings › Keyboard changes it); how long a new reply stays unread;
+    keep exited sessions (turning it off asks, then deletes the exited tracked
     cards) and how many days an exited tracked session stays before its card and tracking data are deleted (7 by
     default, archived ones included; 0 keeps them; the omp session itself stays resumable).
+  - **Tracking & reminders**: the scope for new tracking, automatic tracking of new sessions and optional
+    foreground toasts and system notifications. Both reminders default to off. Changes to a decision,
+    handoff or review can notify; periodic refreshes and Tern's own blocking questions do not.
   - **Writer model**: the model, from the roles and models omp resolves or any selector you type, and how much of
     its own history it keeps; its fallback model; automatic retries of a failed update (how many, the first wait,
     exponential backoff).
@@ -157,18 +259,18 @@ settings window over the board (**Window**: the board stays live behind it). The
     (**Link** sets it up again).
   - **About**: the board folder, and how to track a session.
 
-Three presets ship: **Status card** (Goal, Decided, Done, In progress, Waiting on me, Next), **Compact** (Goal,
-Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).
+Three presets ship: **Status card** (Goal, User messages, Git changes, In progress, Waiting on me, Next),
+**Compact** (Goal, Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, User messages).
 
 ## Languages
 
 The board speaks Tern's language unless you pick one in Settings › General › Language: English and Simplified
 Chinese ship (`tern-plugin/locales/en.toml` and `zh-Hans.toml`), and the board redraws when either changes. The pick
-is kept in the plugin's data (`tern.kv`), not in `config.json`. The palette command and the status line count
+is kept in the plugin's data (`tern.kv`), not in `config.json`. The palette commands and widgets
 follow it too; the names Tern takes from the plugin's manifest (the board in the block list and block picker, the
 plugin's own name) stay in Tern's language. Built-in presets, columns and templates are named in the board's language (the files
 keep only their ids); a name you give one stays as you typed it. Prompt columns are written in the language you
-write to the agent in. A board opened from a remote client speaks the host's language, since the host draws it.
+write to the agent in. A remote board uses the host's language; the host supplies translated labels to the client.
 The omp extension's own messages (`/board`, the restart notice) stay English, as omp's are.
 
 To add a language, copy `en.toml` to `locales/<tag>.toml`, using the tag Tern reports (`zh-Hans`, not `zh-CN`), and
@@ -205,17 +307,19 @@ Checks:
 ```sh
 (cd tern-plugin/omp-extension && bun install && bun test && bunx tsc --noEmit)
 (cd tern-plugin && tern plugin types . \
-  && luau-lsp analyze --definitions=@tern=tern.d.luau --platform=standard \
+  && luau-lsp analyze --no-flags-enabled --definitions=@tern=tern.d.luau --platform=standard \
        agents.luau board.luau config.luau view.luau settings.luau host.luau window.luau i18n.luau \
-       release.luau update.luau extension.luau tests/*.test.luau \
+       release.luau update.luau extension.luau snapshot.luau summary.luau ui.luau settingsui.luau \
+       guard.luau progress.luau reminders.luau tasklabels.luau navigation.luau toolbar.luau tests/*.test.luau \
   && for t in tests/*.test.luau; do luau "$t"; done)
 ```
 
 `OMP_SESSION_BOARD_UPSTREAM` (in Tern's environment) points update checks and installs at another git URL, such as
 a fork or a local test repository.
 
-The plugin writes what the board shows, open or not, to `<tern state>/plugin-data/session-board/rendered.json`, so
-scripts can compare the board with the state files.
+While a board is open the host exports its groups to `<tern state>/plugin-data/session-board/rendered.json`
+for diagnostics. The file is not a live status feed. The toolbar uses the same in-memory groups, without
+exporting the board, migrating configuration or advancing retention cleanup when the last board closes.
 
 ## Releasing
 

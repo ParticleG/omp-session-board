@@ -2,7 +2,9 @@
 -- Tests for board.luau under the plain `luau` CLI: luau tests/board.test.luau
 
 require("./i18n_stub")
+local agents = require("../agents")
 local board = require("../board")
+local reminders = require("../reminders")
 
 local failures = 0
 local function check(name: string, cond: boolean, detail: string?)
@@ -51,12 +53,14 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 					method = "prompt",
 					attention = true,
 					status = opts.waiting_status or "fresh",
+					coversTurn = opts.covers or 2,
+					updatedAt = iso(10),
 					text = opts.waiting or "none",
 					attentionKind = opts.waiting_kind,
 				},
 			} :: { any })
 			else {},
-		writer = { state = "idle", model = "@smol" },
+		writer = { state = opts.writer_state or "idle", coveredTurn = opts.covered or 2, model = "@smol" },
 	}
 end
 
@@ -85,6 +89,14 @@ check("parse rejects other schemas", board.parse({ schema = "omp-session-board/s
 local s = parse(raw("a", { decided = { { text = "选 A 不选 B", at = iso(5) } } }))
 check("parse keeps items verbatim", s.columns[2].items ~= nil and (s.columns[2].items :: any)[1].text == "选 A 不选 B")
 check("parse reads activity", parse(raw("w", { activity = "waiting", question = "A or B?" })).question == "A or B?")
+do
+	local r = raw("restarted", {})
+	r.startedAt = "2026-11-17T07:59:59.987Z"
+	r.backend = { pid = 42 }
+	local compact = board.parse(r, true) :: board.Session
+	check("a compact snapshot keeps the exact backend instance for confirmation",
+		compact.started_at == r.startedAt and compact.backend_pid == 42)
+end
 
 -- groups from activity
 check("waiting needs you", group_of(parse(raw("a", { activity = "waiting" }))) == "need")
@@ -106,6 +118,23 @@ check("one the writer says leaves nothing is Done, whatever the text", kind_grou
 check("an unclassified column (older backend) counts as Decide", kind_group(nil) == "decide")
 check("so is an idle one you have seen", group_of(parse(raw("a", { activity = "done", waiting = "Pick A?", waiting_kind = "act" })), prefs(nil, { a = iso(60) })) == "act")
 check("a working agent stays working whatever the column says", group_of(parse(raw("a", { activity = "working", waiting = "Pick A?" }))) == "working")
+do
+	local cases: { { [string]: any } } = { { covers = 1 }, { covered = 1 }, { writer_state = "failed" }, { writer_state = "running" } }
+	for _, state in cases do
+		state.activity = "done"
+		state.waiting = "Already answered?"
+		local r = raw("a", state)
+		local full = parse(r)
+		local compact = board.parse(r, true) :: board.Session
+		check("a stale writer never supplies a decision", group_of(full) == "done" and group_of(compact) == "done"
+			and full.columns[3].text == "Already answered?")
+	end
+	local r = raw("a", { activity = "done", waiting = "Choose a destination" })
+	local compact = board.parse(r, true) :: board.Session
+	check("closed and open boards agree without retaining unrelated columns", group_of(compact) == "decide"
+		and group_of(parse(r)) == "decide" and #compact.columns == 1)
+	check("a state id cannot be a path", board.parse(raw("../elsewhere", {})) == nil)
+end
 check("a blocking question is need you, not Decide", group_of(parse(raw("a", { activity = "waiting", question = "Approve?", waiting = "Pick A?" }))) == "need")
 check("an untracked session has no Decide or To do", group_of(parse(raw("u", { tracking = false, activity = "done" }))) == "done")
 check("an earlier run's question, not yet rewritten (stale), counts for nothing",
@@ -143,16 +172,228 @@ local sessions = {
 	parse(raw("crashed", { tracking = false, heartbeat_ago = 3600 })),
 }
 local m = board.build(sessions, prefs({ hidden = true }), SETTINGS, NOW)
-local order = {}
-for _, g in m.groups do
-	table.insert(order, g.id)
+local function first(model: board.Model, id: string): board.Card
+	for _, group in model.groups do
+		if group.id == id then return group.cards[1] end
+	end
+	error("missing group " .. id)
 end
-check("groups in order", table.concat(order, ",") == "need,decide,act,working,done,idle,exited,archived")
 check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done == 2 and m.counts.idle == 1
 	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
-check("done sorted newest first", m.groups[5].cards[1].session.id == "done-new")
-check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
+check("done sorted newest first", first(m, "done").session.id == "done-new")
+check("need card carries the question", first(m, "need").attention == "Approve?")
 check("a crashed untracked file is marked for cleanup", #m.remove == 1 and m.remove[1] == "crashed")
+
+do
+	local running = parse(raw("running", { activity = "working", waiting = "Deploy it", waiting_kind = "act" }))
+	local recent = parse(raw("recent", { activity = "done", waiting = "Pick one", waiting_kind = "decide" }))
+	local empty = parse(raw("empty", { waiting = "Not a task", waiting_kind = "none" }))
+	local p = prefs({ hidden = true })
+	local list = { running, recent, empty, parse(raw("hidden", { activity = "waiting" })),
+		parse(raw("old", { live = false, waiting = "Approve?" })) }
+	local model = board.build(list, p, SETTINGS, NOW)
+	local busy = first(model, "working")
+	check("a legacy step and a running session both count", busy.tasks[1].status == "act"
+		and busy.run == "working" and model.counts.working == 1 and model.counts.action == 2)
+	check("legacy none covers the live session without inventing success",
+		model.counts.analyzed == 3 and #first(model, "idle").tasks == 0 and recent.tracking_mode == nil)
+	check("a decision need not consume the new reply", first(model, "decide").run == "done")
+	p.seen.recent = recent.since
+	local seen = board.build(list, p, SETTINGS, NOW)
+	check("reading clears only the reply", first(seen, "decide").run == "idle" and seen.counts.action == 2)
+	local task = busy.tasks[1]
+	check("legacy actions retain the Writer goal without inventing a delivery or duplicating the next step as proof",
+		task.goal == "Ship running" and #task.delivered == 0 and task.evidence == "")
+	p.taskMarks = { running = { [task.id] = board.task_mark(busy, task.id, task.revision, "resolve", NOW) :: board.TaskMark } }
+	local resolved = board.build(list, p, SETTINGS, NOW)
+	check("resolving a legacy step clears that action alone", resolved.counts.action == 1
+		and first(resolved, "working").ask == nil and first(resolved, "working").tasks[1].manual == true)
+	local bad = raw("invalidated", { waiting = "Old question?" })
+	bad.writer.invalidatedThrough = bad.turn
+	check("interruption invalidates old requests even at the same turn", group_of(parse(bad)) == "idle")
+end
+
+do
+	local r = raw("unfinished", { activity = "done" })
+	r.trackingMode = "actions"
+	r.tasks = { version = 1, updatedAt = iso(10), items = {
+		{ id = "ship", title = "Ship", status = "continue", owner = "agent", next = "Test",
+			goal = "Release", delivered = {}, remaining = { "Test" }, evidence = "", updatedAt = iso(10) },
+	} }
+	local p = prefs()
+	local model = board.build({ parse(r) }, p, SETTINGS, NOW)
+	check("unfinished work groups the session without consuming its reply or requesting action",
+		model.counts["continue"] == 1 and model.counts.done == 0 and model.counts.action == 0
+			and first(model, "continue").run == "done" and not first(model, "continue").attention)
+	p.seen.unfinished = r.activity.since
+	r.trackingMode = "full"
+	local seen = board.build({ board.parse(r, true) :: board.Session }, p, SETTINGS, NOW)
+	check("reading the reply keeps unfinished work in the compact model",
+		seen.counts["continue"] == 1 and first(seen, "continue").run == "idle")
+	local groups: { [string]: string } = { idle = "continue", waiting = "need", failed = "failed", working = "working" }
+	for state, expected in groups do
+		r.activity.state = state
+		check("unfinished work during " .. state, group_of(parse(r)) == expected)
+	end
+	r.activity.state = "idle"
+	local review = table.clone(r.tasks.items[1])
+	review.id, review.status, review.owner = "review", "review", "me"
+	table.insert(r.tasks.items, review)
+	check("a pending review takes priority over unfinished work", group_of(parse(r)) == "act")
+end
+
+-- Two panes can resume the same session with or without a backend.
+do
+	local ids: board.OmpOf = { [1] = "shared", [2] = "shared" }
+	local waiting: agents.Row = { pane = 1, state = "waiting_input", alert = false, since = NOW - 10, message = "Previous response" }
+	local busy: agents.Row = { pane = 2, state = "working", alert = false, since = NOW }
+	local done: agents.Row = { pane = 1, state = "idle", alert = true, since = NOW - 5 }
+	local idle: agents.Row = { pane = 2, state = "idle", alert = false, since = NOW }
+	local list = board.with_agents({}, { waiting, busy }, ids, NOW, true)
+	local model = board.build(list, prefs(), SETTINGS, NOW)
+	check("concurrent resumes count once and keep the outstanding question",
+		model.total == 1 and model.counts.need == 1 and list[1].id == "shared"
+			and list[1].question == "session.waiting_for_you" and list[1].pane == nil)
+	check("a reversed feed picks the same question", board.with_agents({}, { busy, waiting }, ids, NOW, true)[1].question == list[1].question)
+	check("working outranks done; done outranks idle", board.with_agents({}, { done, busy }, ids, NOW, true)[1].activity == "working"
+		and board.with_agents({}, { done, idle }, ids, NOW, true)[1].activity == "done")
+	check("a partial feed cannot make an ambiguous target unique", board.with_agents({}, { waiting }, ids, NOW, true)[1].pane == nil)
+	local backend = parse(raw("shared", { activity = "working", pane = 2 }))
+	local merged = board.with_agents({ backend }, { waiting, busy }, ids, NOW, true)
+	check("a state file keeps one card, the question and no ambiguous target",
+		#merged == 1 and merged[1].kind == "board" and merged[1].question == list[1].question and merged[1].pane == nil)
+	check("inventory alone can rule out a saved target", board.with_agents({ backend }, {}, ids, NOW, true)[1].pane == nil)
+	local detached = board.with_agents({ backend }, {}, {}, NOW, true)[1]
+	check("a detached backend stays visible without a misleading saved destination",
+		detached.live and detached.id == "shared" and not detached.pane and not detached.location and backend.pane == 2)
+end
+
+do
+	local ids: board.OmpOf = { [4] = "agent" }
+	local delivery: agents.Row = { pane = 4, state = "idle", alert = false, since = NOW, error = "Prompt not delivered" }
+	local only = board.with_agents({}, { delivery }, ids, NOW, true)[1]
+	check("a delivery error is not an approval", only.activity == "idle" and not only.question and group_of(only) == "idle")
+	for _, state in { "working", "waiting", "failed" } do
+		local backend = parse(raw("agent", { activity = state, question = if state == "waiting" then "Approve?" else nil }))
+		local merged = board.with_agents({ backend }, { delivery }, ids, NOW, true)[1]
+		check("delivery feedback does not override backend " .. state, merged.activity == state and merged.question == backend.question)
+	end
+	local run: agents.Row = { pane = 4, state = "working", alert = false, since = NOW }
+	local errorState = parse(raw("agent", { activity = "failed", message = "Previous failure" }))
+	local running = board.with_agents({ errorState }, { run }, ids, NOW, true)[1]
+	check("a new run clears old failure feedback", running.activity == "working" and not running.message)
+end
+
+do
+	local file = "/s/session_abc.jsonl"
+	local ids: board.OmpOf = { [8] = "abc" }
+	local owners: agents.Owners = { [8] = { file = file, sleeping = true, cwd = "/work/release", title = "Ship" } }
+	local locations: agents.Locations = { [8] = "Work › 3" }
+	local feed: agents.Row = { pane = 8, state = "working", alert = false, since = NOW - 2, message = "Old feedback" }
+	local function merge(list: { board.Session }, rows: { agents.Row }): { board.Session }
+		return board.with_agents(list, rows, ids, NOW, true, locations, false, owners)
+	end
+	local synthetic = merge({}, {})[1]
+	check("a sleeping pane needs neither a state file nor an agent report",
+		synthetic.id == "abc" and synthetic.omp_id == "abc" and synthetic.session_file == file
+			and synthetic.kind == "agent" and synthetic.lifecycle == "sleeping" and not synthetic.backend_pid
+			and synthetic.since == "sleep:8" and not synthetic.since_s and synthetic.pane == 8
+			and synthetic.title == "Ship" and synthetic.cwd == "/work/release" and synthetic.location == locations[8])
+	local listed = merge({}, { feed })
+	check("a unique sleeper can be checked without counting stale feed activity as work",
+		#listed == 1 and listed[1].since_s == feed.since and not listed[1].message and group_of(listed[1]) == "idle"
+			and listed[1].native_eligible == true and board.build(listed, prefs(), SETTINGS, NOW).counts.eligible == 1)
+	local untracked = raw("abc", { tracking = false, activity = "done", live = false })
+	untracked.sessionFile, untracked.backend = file, { kind = "omp" }
+	check("an offline basic snapshot permits checks only for its own sleeping file",
+		merge({ parse(untracked) }, {})[1].native_eligible == true)
+	untracked.trackingMode = "actions"
+	check("a conflicting tracking scope is not eligible", not merge({ parse(untracked) }, {})[1].native_eligible)
+	untracked.trackingMode, untracked.live = "basic", true
+	check("a recent live backend conflicts with offline classification", not merge({ parse(untracked) }, {})[1].native_eligible)
+	check("an unverified inventory owner cannot synthesize a target",
+		#board.with_agents({}, { feed }, {}, NOW, true, locations, false, owners) == 0)
+
+	local snapshot = raw("abc", { activity = "waiting", question = "Old dialog", message = "Old status",
+		heartbeat_ago = 900, waiting = "Deploy", waiting_kind = "act" })
+	snapshot.sessionFile, snapshot.startedAt, snapshot.backend = file, iso(1200), { pid = 17 }
+	local stale = parse(snapshot)
+	stale.missing = true
+	local sleeping = merge({ stale }, { feed })
+	local projected = sleeping[1]
+	local p = prefs()
+	local settings: board.Settings = { keep_exited = false, idle_after_s = 10, exited_keep_s = 60 }
+	local model = board.build(sleeping, p, settings, NOW)
+	check("a stale sleeping snapshot is retained with its task, not its old run",
+		#sleeping == 1 and projected.lifecycle == "sleeping" and projected.pane == 8 and projected.location == locations[8]
+			and not board.exited(projected, NOW) and not board.outdated(projected, NOW) and not projected.missing
+			and projected.activity == "idle" and not projected.message and not projected.question and #model.remove == 0
+			and model.counts.action == 1 and first(model, "act").run == "idle")
+	check("the cached snapshot is untouched and local mark identity survives projection",
+		stale.activity == "waiting" and stale.pane == 11 and stale.missing and not stale.lifecycle
+			and projected.since == stale.since and projected.started_at == snapshot.startedAt and projected.backend_pid == 17)
+	local card = first(model, "act")
+	local task = card.tasks[1]
+	p.taskMarks = { abc = { [task.id] = assert(board.task_mark(card, task.id, task.revision, "resolve", NOW)) } }
+	owners[8].waking = true
+	local waking = merge({ stale }, {})
+	local marked = board.build(waking, p, settings, NOW)
+	check("pending wake preserves manual marks and never registers an exit",
+		waking[1].lifecycle == "waking" and not board.exited(waking[1], NOW)
+			and marked.counts.action == 0 and first(marked, "idle").tasks[1].manual == true)
+	owners[8].waking = nil
+	owners[8].sleeping = false
+	local unknown = merge({ stale }, { feed })[1]
+	check("an awake owner cannot revive a dead backend or authorize a target",
+		unknown.lifecycle == "unknown" and not unknown.pane and not unknown.location and not board.exited(unknown, NOW)
+			and not unknown.question and unknown.activity == "idle" and group_of(unknown, prefs({ abc = true })) == "archived")
+	snapshot.heartbeatAt = iso(1)
+	local fresh = parse(snapshot)
+	local active = merge({ fresh }, { feed })[1]
+	check("a verified awake session retains a live dialog", not active.lifecycle and active.pane == 8 and active.question == "Old dialog")
+	owners[8].sleeping = true
+	check("sleep takes precedence even over a recent heartbeat", merge({ fresh }, { feed })[1].lifecycle == "sleeping")
+	owners[8].file = "/different/session_abc.jsonl"
+	local conflict = merge({ fresh }, { feed })
+	check("same id with a different file cannot borrow a sleeping pane",
+		#conflict == 1 and conflict[1].lifecycle == "unknown" and not conflict[1].pane and not conflict[1].location)
+	owners[8].file = file
+	ids[9] = "abc"
+	owners[9] = { file = file, sleeping = false }
+	for _, sleepingToo in { false, true } do
+		owners[9].sleeping = sleepingToo
+		local duplicate = merge({}, { feed })
+		local tracked = merge({ fresh }, { feed })
+		check("concurrent resumes with sleep never authorize a target or duplicate a card",
+			#duplicate == 1 and duplicate[1].lifecycle == "unknown" and not duplicate[1].pane and not duplicate[1].location
+				and #tracked == 1 and tracked[1].lifecycle == "unknown" and not tracked[1].pane and not tracked[1].location)
+	end
+end
+
+do
+	local notices = reminders.new()
+	local active = parse(raw("alert", { waiting = "Ship it", waiting_kind = "act" }))
+	local function observe(list: { board.Session }): any
+		reminders.observe(notices, board.build(list, prefs(), SETTINGS, NOW), NOW, true, true)
+		return reminders.take(notices, NOW, "window")
+	end
+	observe({})
+	local pending = observe({ active })
+	check("a new task can be claimed before sleep", #pending.notices == 1)
+	local sleeping = observe({ board.unavailable(active, "sleeping") })
+	check("sleep withdraws a pending notification", not next(sleeping.active) and #sleeping.notices == 0)
+	active.tasks[1].next = "Updated action"
+	local unknown = observe({ board.unavailable(active, "unknown") })
+	check("an unverified update cannot notify", not next(unknown.active) and #unknown.notices == 0)
+	observe({ board.unavailable(active, "waking") })
+	check("wake does not replay old actions", #observe({ active }).notices == 0)
+	active.tasks[1].next = "Another step"
+	check("new actions after wake still notify", #observe({ active }).notices == 1)
+	local gap = parse(raw("alert", { writer_state = "running" }))
+	local quiet = observe({ board.unavailable(gap, "sleeping") })
+	check("a legacy Writer gap cannot retain a notification through sleep",
+		not next(quiet.active) and #observe({ active }).notices == 0)
+end
 
 -- retention of exited sessions
 local DAY = 86400
@@ -178,7 +419,7 @@ check("a crash counts from its last heartbeat", r["crashed-old"] == true)
 check("an archived exit is deleted too", r["hidden-old"] == true)
 check("a running session is never deleted, however old", r.running == nil)
 local kept = board.build(exits, prefs(), KEEP7, NOW)
-check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[7].cards[1].session.id == "recent")
+check("a deleted session gets no card", kept.counts.exited == 1 and first(kept, "exited").session.id == "recent")
 check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
 check("with Keep exited off a crash still goes after the retention",
 	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
@@ -190,7 +431,7 @@ do
 	local kept_one = parse(raw("kept", { live = false, ended_ago = 60 }))
 	local m2 = board.build({ deleted, kept_one }, prefs(), SETTINGS, NOW)
 	check("an exited session whose omp file is gone gets no card and is removed, retention or not",
-		m2.counts.exited == 1 and m2.groups[7].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
+		m2.counts.exited == 1 and first(m2, "exited").session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
 	local hidden = parse(raw("hidden-gone", { live = false, ended_ago = 60 }))
 	hidden.missing = true
 	check("archived ones too", board.build({ hidden }, prefs({ ["hidden-gone"] = true }), SETTINGS, NOW).remove[1] == "hidden-gone")
@@ -272,40 +513,6 @@ end
 check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")
 check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'it'\\''s here'")
-
--- the widget
-local function sessions_in(states: { string }): { board.Session }
-	local out = {}
-	for i, state in states do
-		table.insert(out, parse(raw("w" .. i, {
-			activity = if state == "decide" then "idle" else state,
-			waiting = if state == "decide" then "Pick A or B" else nil,
-			waiting_kind = if state == "decide" then "decide" else nil,
-		})))
-	end
-	return out
-end
-
-local function summary_of(states: { string }, machine: string?)
-	local settings = { keep_exited = true, idle_after_s = 1800 }
-	return board.summary(board.build(sessions_in(states), { archived = {}, seen = {} }, settings, NOW), machine)
-end
-
-local w = summary_of({ "waiting", "decide", "decide", "working" }, "devbox")
-check("the widget counts need you, decide and working in that order", w.text == table.concat({
-	"widget.count(count=1, group=groups.need.legend)",
-	"widget.count(count=2, group=groups.decide.legend)",
-	"widget.count(count=1, group=groups.working.legend)",
-}, " · "), w.text)
-check("need you colors the widget over decide", w.tone == "error")
-check("its card names the machine first", string.match(w.title, "^[^\n]+") == "widget.machine(name=devbox)", w.title)
-w = summary_of({ "decide" })
-check("zeros are left out of the widget", w.text == "widget.count(count=1, group=groups.decide.legend)", w.text)
-check("decide colors the widget", w.tone == "warn")
-w = summary_of({ "idle" })
-check("nothing to say leaves the icon alone", w.text == "" and w.tone == nil)
-check("its card still lists the zeros and the idle one", string.find(w.title, "widget.line(count=0, group=groups.need.title)", 1, true) ~= nil
-	and string.find(w.title, "widget.line(count=1, group=groups.idle.title)", 1, true) ~= nil, w.title)
 
 if failures > 0 then
 	error(failures .. " test(s) failed")
