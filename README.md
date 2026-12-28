@@ -25,18 +25,27 @@ Requires omp, Tern 0.9 or newer and git, on the machine that runs the sessions:
 tern plugin install github.com/ParticleG/omp-session-board/tern-plugin
 ```
 
-A few seconds after it loads, the plugin runs `omp plugin link` on its `omp-extension/` folder, so omp loads the
-extension as its plugin `omp-session-board` from there (Settings › Updates says how that went). An earlier
-`omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first, so omp loads one copy. Run
-`/restart` in running omp sessions to load the extension. Open the board with **Session Board** in the palette
+On **Windows**, install PowerShell 7.2 or newer (`pwsh.exe` on `PATH`). The board checks omp's plugins but
+does not change them at startup. For a fresh install, choose **Settings › Updates › Link** or run the
+`omp plugin link` command shown there. The board won't replace an existing registration or enable a disabled one.
+Choose **Check now** to refresh the registration after linking manually. Update an independent installation
+separately, or switch to the bundled copy with `omp plugin uninstall omp-session-board`, then **Check now › Link**.
+If Tern and omp see different home folders, set `OMP_SESSION_BOARD_DIR` to the same directory for both.
+
+On **macOS and Linux**, the plugin runs `omp plugin link` on its `omp-extension/` folder a few seconds after it
+loads, so omp loads the extension as its plugin `omp-session-board` from there (Settings › Updates says how that
+went). An earlier `omp plugin install github:ParticleG/omp-session-board` copy is uninstalled first.
+
+Open a new omp session to load the extension, or run `/restart` in an existing one.
+Open the board with **Session Board** in the palette
 (**会话看板** in Chinese) or `Ctrl+Alt+Shift+Z`, the plugin's default shortcut where it is installed; a remote client
 opens it from the palette's block list and needs nothing installed. Change or remove the shortcut in Tern's
 Settings › Keyboard (search `session-board`; the row reads `plugin.session-board.open`), which keeps it as `keybinds`
 in `settings.json`. Tern leaves the default out when its own keymap already binds those keys.
 
 Upgrading from 0.3.x, which has no updater yet: run the install once more with `--force`
-(`tern plugin install --force github.com/ParticleG/omp-session-board/tern-plugin`); the new plugin then moves omp's
-own copy over to the link by itself.
+(`tern plugin install --force github.com/ParticleG/omp-session-board/tern-plugin`); on macOS and Linux the new plugin
+then moves omp's own copy over to the link by itself.
 
 To turn the extension off, `omp plugin disable omp-session-board`; the board leaves it that way. To remove
 everything: `omp plugin uninstall omp-session-board`, then `tern plugin remove session-board`.
@@ -50,12 +59,17 @@ to vX.Y.Z**; it asks first, then installs it: the new version is cloned into the
 to `tern plugin install --force`, which replaces the plugin and reloads the board. The omp extension comes with
 it. With **Install updates automatically** on, the board installs each update as soon as it finds it.
 
-Running omp sessions keep the extension they started with: cards of sessions on an older build show **restart**,
+When omp loads the bundled extension, running sessions keep the build they started with. Older cards show **restart**,
 and the head counts them; once an update lands, omp itself says so in each such session and shows **board update:
 /restart** in its status line. Run `/restart` there: omp restarts with the same flags, resuming the session and its
 running subagents, and loads the new extension.
 
 A copy linked from a git checkout (`tern plugin link`) is checked but never replaced; update it with `git pull`.
+
+Allow settings writes to finish before reloading the plugin. If several edits are queued when the board closes,
+the in-flight write can finish but later edits may be lost. Check the settings after reopening.
+A reload while turning off **Keep exited** may interrupt cleanup after some cards have been removed.
+Check the remaining cards and the setting before trying again; the board does not replay deletions.
 
 ## The board
 
@@ -177,6 +191,11 @@ settings window over the board (**Window**: the board stays live behind it). The
 Three presets ship: **Status card** (Goal, Decided, Done, In progress, Waiting on me, Next), **Compact** (Goal,
 Waiting on me, Next) and **Review** (Goal, git diff stat, Risks, Decided).
 
+Command columns run in the session folder and read their source from stdin. New Windows configurations use
+PowerShell (`[Console]::In.ReadToEnd()`); macOS and Linux use `sh -c`. In older configurations, custom commands
+still use `sh -c` (on Windows, the first `sh.exe` on `PATH`); unchanged built-ins work without `sh.exe`.
+See [commandShell](docs/contract.md#configuration) before moving commands between systems.
+
 ## Languages
 
 The board speaks Tern's language unless you pick one in Settings › General › Language: English and Simplified
@@ -211,7 +230,7 @@ the level configured for that role.
 ## Development
 
 Link the plugin from a checkout instead of installing it (remove an installed copy first:
-`tern plugin remove session-board`); it links the omp extension from the checkout too:
+`tern plugin remove session-board`); for the omp extension, follow the same [platform instructions](#install):
 
 ```sh
 tern plugin link ./tern-plugin

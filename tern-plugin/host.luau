@@ -38,14 +38,25 @@ local MAX_STATE_BYTES = 4 * 1024 * 1024
 local MAX_CONFIG_BYTES = 1024 * 1024
 local NARROW_COLS = 64
 
+local WINDOWS = tern.runtime.os == "windows"
+local HOME = tern.getenv("HOME")
+local PROFILE = if WINDOWS then tern.getenv("USERPROFILE") else nil
+if not HOME or HOME == "" then HOME = PROFILE end
+
 local function root(): string
 	local explicit = tern.getenv("OMP_SESSION_BOARD_DIR")
 	if explicit and explicit ~= "" then
 		return explicit
 	end
 	local xdg = tern.getenv("XDG_STATE_HOME")
-	local state = if xdg and xdg ~= "" then xdg else (tern.getenv("HOME") or "") .. "/.local/state"
-	return state .. "/omp-session-board"
+	if xdg and xdg ~= "" then return xdg .. "/omp-session-board" end
+	-- Match boardRoot in the extension. Preserve a pre-upgrade board under
+	-- HOME, but prefer the Windows profile for a new one.
+	if PROFILE and PROFILE ~= "" and HOME ~= PROFILE
+		and (not HOME or not tern.fs.exists(HOME .. "/.local/state/omp-session-board/v1")) then
+		HOME = PROFILE
+	end
+	return (HOME or "") .. "/.local/state/omp-session-board"
 end
 
 local DIR = root() .. "/v1"
@@ -56,7 +67,6 @@ local MODELS_FILE = DIR .. "/models.json"
 local EXPORT = tern.plugin.data .. "/rendered.json"
 local FEED = tern.plugin.data .. "/" .. agents.FILE
 local MAX_FEED_BYTES = 1024 * 1024
-local HOME = tern.getenv("HOME")
 -- How often `tern inspect` is asked again for the omp session ids of agent panes.
 local INSPECT_EVERY_S = 60
 -- How often it is asked with no window reporting agents and no board open.
@@ -98,7 +108,8 @@ local watching: { [string]: number } = {}
 local last_check: number? = nil
 local refresh: () -> ()
 local save_config: (migration: boolean?) -> ()
-local migration_pending = false
+local writing, dirty = false, false
+local pending_keep_off = false
 local blocks: { [number]: { state: BlockState, cx: BlockCx } } = {}
 
 local function read_json(path: string, max: number): any
@@ -247,11 +258,13 @@ local function scan(): Scan
 		rows = agents.rows(daemon_memory)
 	end
 	if rows then
-		list = board.with_agents(list, rows, omp_of, now, feed_fresh)
+		list = board.with_agents(list, rows, omp_of, now, feed_fresh, WINDOWS)
 	end
 	sessions = list
-	local current, dropped = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
-	cfg = current
+	local dropped = false
+	if not writing then
+		cfg, dropped = config.read(read_json(CONFIG_FILE, MAX_CONFIG_BYTES))
+	end
 	local m = read_json(MODELS_FILE, MAX_CONFIG_BYTES)
 	local roles, names = {}, {}
 	if type(m) == "table" then
@@ -282,7 +295,7 @@ end
 -- Saves and deletes what a scan found out of date. Only with a board open.
 local function tidy(found: Scan)
 	local now = found.now
-	if found.legacy_config and not migration_pending then
+	if found.legacy_config then
 		save_config(true)
 	end
 	-- Forget prefs of cards that are gone: a session whose file is gone, an agent
@@ -348,6 +361,7 @@ end
 local function export()
 	local groups = {}
 	local now = os.time()
+	local bundled = extension.state().state == "ours"
 	for _, g in model.groups do
 		local cards = tern.json.array()
 		for _, c in g.cards do
@@ -370,7 +384,7 @@ local function export()
 				ask = c.ask or tern.json.null,
 				turn = s.turn,
 				columns = cols,
-				restart = board.outdated(s, now),
+				restart = bundled and board.outdated(s, now),
 			})
 		end
 		groups[g.id] = cards
@@ -436,46 +450,74 @@ end
 -- ---- writing to the board folder ----
 
 -- Writes `value` as JSON to `path` atomically: a dot-named sibling renamed into place.
+local sequence = 0
 local function write_json(path: string, value: any, after: ((boolean) -> ())?)
 	local dir = string.match(path, "^(.*)/[^/]+$") or "."
 	local name = string.match(path, "([^/]+)$") or path
-	local tmp = dir .. "/." .. name .. "." .. math.floor(tern.now()) .. ".tmp"
-	tern.fs.mkdir(dir)
-	tern.fs.write(tmp, tern.json.encode(value, true) .. "\n")
-	tern.process.run({ "mv", "-f", tmp, path }, { timeout_ms = 5000 }, function(r: ProcessResult)
-		if r.status ~= 0 then
-			tern.log.error("session-board: writing", path, "failed:", r.stderr)
+	sequence += 1
+	local tmp = dir .. "/." .. name .. "." .. math.floor(tern.now()) .. "-" .. sequence .. ".tmp"
+	local argv = { "mv", "-f", tmp, path }
+	local opts: ProcessOptions = { timeout_ms = 5000 }
+	if WINDOWS then
+		argv = { "pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", [[
+$ErrorActionPreference = 'Stop'
+if ($PSVersionTable.PSVersion -lt [semver]'7.2.0') { throw 'PowerShell 7.2+ required' }
+[IO.File]::Move($env:BOARD_TMP, $env:BOARD_DEST, $true)
+]] }
+		opts.env = { BOARD_TMP = tmp, BOARD_DEST = path }
+	end
+	local function finish(ok: boolean, detail: string)
+		if not ok then
+			pcall(tern.fs.remove, tmp)
+			tern.log.error("session-board: writing", path, "failed:", detail)
 		end
-		if after then
-			after(r.status == 0)
-		end
+		if after then after(ok) end
+	end
+	local started, err = pcall(function()
+		tern.fs.mkdir(dir)
+		tern.fs.write(tmp, tern.json.encode(value, true) .. "\n")
+		tern.process.run(argv, opts, function(r: ProcessResult)
+			finish(r.status == 0, r.stderr)
+		end)
 	end)
+	if not started then finish(false, tostring(err)) end
 end
 
-local function request(id: string, action: string)
+local function request(id: string, action: string, after: (boolean) -> ())
 	write_json(CONTROL .. "/" .. id .. ".json", {
 		schema = "omp-session-board/control@1",
 		action = action,
 		at = os.date("!%Y-%m-%dT%H:%M:%S.000Z"),
-	})
+	}, after)
 end
 
+-- Starting pwsh can take longer than the gap between edits. Keep new edits
+-- in memory and publish them in order; never retry an old shared file.
 save_config = function(migration: boolean?)
 	local c = cfg
-	if c then
-		write_json(CONFIG_FILE, config.encode(c, tern.json.array), function(ok)
-			if migration then
-				migration_pending = false
-			end
-			if ok or not migration then
-				refresh()
-			end
-		end)
-		if migration then
-			migration_pending = true
-		end
+	if not c then return end
+	if writing then
+		dirty = true
+		return
 	end
+	writing = true
+	write_json(CONFIG_FILE, config.encode(c, tern.json.array), function(ok)
+		writing = false
+		if dirty then
+			dirty = false
+			save_config()
+		elseif ok or not migration then
+			refresh()
+		end
+	end)
 end
+
+-- A surviving child publishes the first edit, but its callback belongs to
+-- this VM. Never replay a stale copy over another editor's config on reload.
+tern.on("unload", function(cx: EffectCx)
+	if dirty then cx:toast("warning", i18n.t("toast.unsaved_settings")) end
+	if pending_keep_off then cx:toast("warning", i18n.t("toast.interrupted_keep_off")) end
+end)
 
 -- ---- actions ----
 
@@ -663,15 +705,60 @@ local function resume(cx: BlockCx, s: board.Session)
 	end)
 end
 
--- Stops tracking; an exited session also loses its card (its next run starts untracked).
-local function untrack(s: board.Session)
-	request(s.id, "untrack")
-	if board.exited(s, os.time()) then
-		remove_files(s.id)
-		local p = prefs()
-		p.archived[s.id] = nil
-		save_prefs(p)
+local function request_failed(cx: BlockCx, s: board.Session)
+	toast(cx, "error", i18n.t("toast.control_failed", { title = s.title }))
+end
+
+-- Publish one request at a time, including on Windows where each move
+-- starts pwsh. Never discard history or turn off Keep exited on a failed move.
+local function untrack(cx: BlockCx, targets: { board.Session }, keep_off: boolean)
+	if keep_off then
+		if pending_keep_off then return end
+		pending_keep_off = true
 	end
+	local function finish(ok: boolean)
+		if keep_off then
+			pending_keep_off = false
+			local c = cfg
+			if ok and c then
+				config.apply(c, "keepExited", false)
+				save_config()
+			end
+		end
+		refresh()
+	end
+	local function publish(index: number)
+		local s = targets[index]
+		if not s then
+			finish(true)
+			return
+		end
+		local exited = board.exited(s, os.time())
+		local function unchanged(): boolean
+			local current = board.parse(read_json(SESSIONS .. "/" .. s.id .. ".json", MAX_STATE_BYTES))
+			if board.same_exit(s, current, os.time()) then return true end
+			finish(false)
+			toast(cx, "error", i18n.t("toast.exit_changed", { title = s.title }))
+			return false
+		end
+		if exited and not unchanged() then return end
+		request(s.id, "untrack", function(ok)
+			if not ok then
+				finish(false)
+				request_failed(cx, s)
+				return
+			end
+			if exited then
+				if not unchanged() then return end
+				remove_files(s.id)
+				local p = prefs()
+				p.archived[s.id], p.seen[s.id] = nil, nil
+				save_prefs(p)
+			end
+			publish(index + 1)
+		end)
+	end
+	publish(1)
 end
 
 local function exited_tracked(): { board.Session }
@@ -685,7 +772,7 @@ local function exited_tracked(): { board.Session }
 	return out
 end
 
-local function run_confirm(state: BlockState)
+local function run_confirm(state: BlockState, cx: BlockCx)
 	local c = state.confirm
 	state.confirm = nil
 	if not c then
@@ -696,14 +783,12 @@ local function run_confirm(state: BlockState)
 	elseif c.act == "untrack" then
 		local s = find(c.value)
 		if s then
-			untrack(s)
+			untrack(cx, { s }, false)
+			return
 		end
 	elseif c.act == "keep_off" and cfg then
-		for _, s in exited_tracked() do
-			untrack(s)
-		end
-		config.apply(cfg :: config.Config, "keepExited", false)
-		save_config()
+		untrack(cx, exited_tracked(), true)
+		return
 	end
 	refresh()
 end
@@ -867,7 +952,7 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 		end
 		return
 	elseif act == "confirm" then
-		run_confirm(state)
+		run_confirm(state, cx)
 		return
 	end
 	local s = if value then find(value) else nil
@@ -890,14 +975,18 @@ local function board_action(state: BlockState, act: string, value: string?, cx: 
 		local id = s.omp_id
 		if not id then
 			toast(cx, "error", i18n.t("toast.only_omp"))
-		elseif s.kind == "agent" then
-			-- No state file: this omp runs without the board's extension (started before it was
-			-- installed or updated). The request waits in the control folder until it starts.
-			request(id, "track")
-			toast(cx, "info", i18n.t("toast.track_on_restart", { title = s.title }), i18n.t("toast.restart_body"))
 		else
-			request(id, "track")
-			toast(cx, "info", i18n.t("toast.tracking", { title = s.title }), i18n.t("toast.tracking_body"))
+			request(id, "track", function(ok)
+				if not ok then
+					request_failed(cx, s)
+				elseif s.kind ~= "agent" then
+					toast(cx, "info", i18n.t("toast.tracking", { title = s.title }), i18n.t("toast.tracking_body"))
+				elseif extension.state().state == "ours" then
+					toast(cx, "info", i18n.t("toast.track_on_restart", { title = s.title }), i18n.t("toast.restart_body"))
+				else
+					toast(cx, "info", i18n.t("toast.track_pending", { title = s.title }), release.omp_status(extension.state()))
+				end
+			end)
 		end
 	elseif act == "stop" or act == "delete" then
 		local title = s.title
@@ -985,17 +1074,17 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 			then i18n.t("notice.no_feed_inventory")
 			else i18n.t("notice.no_feed"))
 	end
-	local outdated = 0
-	for _, s in sessions do
-		if board.outdated(s, now) then
-			outdated += 1
+	local link = extension.state()
+	if link.state == "ours" then
+		local outdated = 0
+		for _, s in sessions do
+			if board.outdated(s, now) then outdated += 1 end
+		end
+		if outdated > 0 then
+			table.insert(notices, i18n.t("notice.restart", { count = outdated, version = board.VERSION }))
 		end
 	end
-	if outdated > 0 then
-		table.insert(notices, i18n.t("notice.restart", { count = outdated, version = board.VERSION }))
-	end
-	local link = extension.state()
-	if link.state == "failed" then
+	if link.state == "failed" or link.state == "unlinked" then
 		table.insert(notices, release.omp_status(link))
 	end
 	return {
@@ -1005,6 +1094,7 @@ local function head_info(cx: BlockCx, vs: BlockState): view.HeadInfo
 		wide = cx.cols >= NARROW_COLS,
 		notices = notices,
 		offer = release.offer(update.info()),
+		bundled = link.state == "ours",
 		home = HOME,
 		now = now,
 	}
@@ -1074,7 +1164,7 @@ tern.block.define("board", {
 			if key.name == "escape" then
 				state.confirm = nil
 			elseif key.name == "enter" then
-				run_confirm(state)
+				run_confirm(state, cx)
 			end
 			return nil
 		end
@@ -1134,14 +1224,17 @@ pcall(function()
 	end)
 end)
 
-pcall(tern.process.run, { "uname", "-n" }, { timeout_ms = 5000 }, function(r: ProcessResult)
-	local name = string.match(r.stdout, "^%s*(%S+)")
-	if r.status == 0 and name then
-		machine = name
-		if tern.chrome then
-			tern.chrome.refresh()
+pcall(function()
+	local argv = if WINDOWS then { "hostname.exe" } else { "uname", "-n" }
+	tern.process.run(argv, { timeout_ms = 5000 }, function(r: ProcessResult)
+		local name = string.match(r.stdout, "^%s*(%S+)")
+		if r.status == 0 and name then
+			machine = name
+			if tern.chrome then
+				tern.chrome.refresh()
+			end
 		end
-	end
+	end)
 end)
 
 -- Reads before offering: after a reload Tern keeps the old widget on screen until this one renders.

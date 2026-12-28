@@ -6,7 +6,7 @@
 // injected so tests can drive it without omp or a model.
 
 import * as fs from "node:fs";
-import { runCommand, type CommandRunner } from "./command";
+import { COMMAND_TIMEOUT_MS, runCommand, type CommandResult, type CommandRunner } from "./command";
 import { activePreset, type BoardConfig, type ColumnDef, type Preset, retryWaitMs } from "./config";
 import {
 	applyColumns,
@@ -416,8 +416,8 @@ export class Tracker {
 		return { branch: this.#deps.branch(), messages: this.#state?.messages.items ?? [], git: this.#git };
 	}
 
-	#defs(): Map<string, ColumnDef> {
-		return new Map(activePreset(this.#deps.config()).columns.map(c => [c.id, c]));
+	#defs(config = this.#deps.config()): Map<string, ColumnDef> {
+		return new Map(activePreset(config).columns.map(c => [c.id, c]));
 	}
 
 	#readRaw(col: ColumnState, def: ColumnDef, input: SourceInput, now: string, turn: number): void {
@@ -464,7 +464,8 @@ export class Tracker {
 			this.#syncPreset();
 		}
 		this.#git = await collectDone(persisted.baseline, now, git);
-		const defs = this.#defs();
+		const config = this.#deps.config();
+		const defs = this.#defs(config);
 		const input = this.#sourceInput();
 		for (const col of state.columns) {
 			const def = defs.get(col.id);
@@ -472,23 +473,27 @@ export class Tracker {
 			if (col.method === "raw") {
 				this.#readRaw(col, def, input, now, state.turn);
 			} else if (col.method === "command") {
-				this.#runCommandColumn(def, readSource(def.source, input, def.limit).text, state.turn);
+				this.#runCommandColumn(col, def, readSource(def.source, input, def.limit).text, state.turn, config);
 			}
 		}
 	}
 
-	#runCommandColumn(def: ColumnDef, stdin: string, turn: number): void {
+	#runCommandColumn(col: ColumnState, def: ColumnDef, stdin: string, turn: number, config: BoardConfig): void {
 		const run = this.#deps.command ?? runCommand;
 		const state = this.#state;
 		if (!state) return;
 		this.#commands += 1;
 		void (async () => {
 			try {
-				const result = def.command.trim()
-					? await run(def.command, this.#meta.cwd, stdin)
-					: { ok: false, text: "", error: "no command set" };
-				const col = state.columns.find(c => c.id === def.id);
-				if (!col || this.#state !== state || col.method !== "command") return;
+				let result: CommandResult;
+				try {
+					result = def.command.trim()
+						? await run(def.command, this.#meta.cwd, stdin, COMMAND_TIMEOUT_MS, config)
+						: { ok: false, text: "", error: "no command set" };
+				} catch (error) {
+					result = { ok: false, text: "", error: message(error) };
+				}
+				if (!this.enabled || this.#state !== state || turn !== state.turn || !state.columns.includes(col)) return;
 				col.text = result.text;
 				col.items = null;
 				col.updatedAt = this.#deps.now();

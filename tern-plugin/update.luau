@@ -312,13 +312,16 @@ end
 -- `u:check`, `u:install` and `u:link` act.
 function M.apply(row: string, value: any)
 	if row == "u:check" then
+		-- Windows setup without an explicit Link is read-only. Check for a
+		-- manual registration even if the Git check is already in progress.
+		if tern.runtime.os == "windows" then extension.setup(false) end
 		M.check(false)
 		return
 	elseif row == "u:install" then
 		M.install()
 		return
 	elseif row == "u:link" then
-		extension.setup(true)
+		if value == true then extension.setup(true) end
 		return
 	end
 	local p = M.prefs()

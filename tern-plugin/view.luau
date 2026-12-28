@@ -27,6 +27,7 @@ export type HeadInfo = {
 	notices: { string },
 	-- An update to install, or the one being installed.
 	offer: release.Offer?,
+	bundled: boolean,
 	home: string?,
 	now: number,
 }
@@ -259,7 +260,7 @@ local function head(c: board.Card, info: HeadInfo): Node
 		}),
 		text({ ui.span(s.title, "strong") }, { key = "t", truncate = "end", grow = 1 }),
 	}
-	if board.outdated(s, info.now) then
+	if info.bundled and board.outdated(s, info.now) then
 		table.insert(l1, text({ ui.span(i18n.t("card.restart"), "warning") }, {
 			key = "old",
 			wrap = "none",

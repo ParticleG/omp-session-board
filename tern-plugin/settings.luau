@@ -581,9 +581,9 @@ local function updates(info: release.Info, now: number): { any }
 					id = "u:link",
 					label = i18n.t("settings.updates.link"),
 					hint = release.omp_status(info.omp),
-					control = if info.omp.state == "ours" or info.omp.state == "missing" or info.omp.state == "unknown"
-						then { k = "keys", keys = {} }
-						else { k = "action", act = "row", label = i18n.t("settings.actions.link") },
+					control = if release.omp_can_link(info.omp)
+						then { k = "action", act = "row", label = i18n.t("settings.actions.link") }
+						else { k = "keys", keys = {} },
 				},
 			},
 		},

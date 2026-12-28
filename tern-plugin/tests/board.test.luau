@@ -270,8 +270,20 @@ do
 	board.COMMIT = nil
 end
 
+do
+	local old = parse(raw("old", { live = false, ended_ago = 20 }))
+	local resumed = parse(raw("old", {}))
+	local later = parse(raw("old", { live = false, ended_ago = 5 }))
+	check("an untrack completion can remove only the same exited session",
+		board.same_exit(old, table.clone(old), NOW) and not board.same_exit(old, nil, NOW)
+			and not board.same_exit(old, resumed, NOW) and not board.same_exit(old, later, NOW))
+end
+
 -- helpers
 check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")
+check("short_path keeps different home directories distinct", board.short_path("C:\\Users\\me2\\work", "C:\\Users\\me") == "C:\\Users\\me2\\work"
+	and board.short_path("/home/u\\other", "/home/u") == "/home/u\\other"
+	and board.short_path("C:\\Users\\me\\work", "C:\\Users\\me") == "~\\work")
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")
 check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'it'\\''s here'")
 

@@ -97,6 +97,25 @@ check("status: the commit shows for main installs", release.status(info({ pendin
 	== "updates.status.available(installed=updates.installed.commit(commit=0123456, version=0.4.0), version=v0.5.0)")
 check("status: checks off", release.status(info({ prefs = release.prefs({ every = "off" }) }), now) == "updates.status.off")
 
+check("PowerShell escapes ASCII and typographic quote delimiters", release.link_command("C:\\O’Brien\\‘a‚b‛c' [$x]", true)
+	== "omp plugin link 'C:\\O’’Brien\\‘‘a‚‚b‛‛c'' [$x]'")
+check("POSIX quotes only ASCII apostrophes", release.link_command("/O’Brien/it's here", false)
+	== "omp plugin link '/O’Brien/it'\\''s here'")
+check("independent installs get migration guidance", release.omp_status({ state = "elsewhere", path = "C:\\other" })
+	== "link.status.independent(path=C:\\other)")
+local standalone: release.OmpLink = { state = "elsewhere", path = "/opt/board", posix_link = false }
+check("POSIX standalone recovery does not depend on Windows registration refresh",
+	not release.omp_can_link(standalone) and release.omp_status(standalone) == "link.status.standalone(path=/opt/board)")
+local unlinked: release.OmpLink = { state = "unlinked", detail = "omp plugin link 'C:\\测试 目录\\omp-extension'" }
+check("missing registration offers Link and a manual command", release.omp_can_link(unlinked)
+	and release.omp_status(unlinked) == "link.status.unlinked(command=omp plugin link 'C:\\测试 目录\\omp-extension')")
+check("a removed POSIX link can be restored", release.omp_can_link({ state = "removed" }))
+check("only POSIX can retry transient failures", release.omp_can_link({ state = "failed", retry = true })
+	and not release.omp_can_link({ state = "failed", retry = false }))
+check("a POSIX user can redirect a different symlink", release.omp_can_link({ state = "elsewhere", path = "/src/board", posix_link = true }))
+check("a Windows junction is never redirected", not release.omp_can_link({ state = "elsewhere", path = "C:\\board" }))
+check("a disabled extension stays disabled", not release.omp_can_link({ state = "off" }))
+
 if failures > 0 then
 	error(failures .. " test(s) failed")
 end

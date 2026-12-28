@@ -11,9 +11,10 @@ import {
 	readState,
 	sessionFile,
 	writeJsonAtomic,
+	writeState,
 	writerFile,
 } from "../src/store";
-import { type ModelRunner, type Persisted, type RunnerSpec, Tracker } from "../src/tracker";
+import { type ModelRunner, type Persisted, type RunnerSpec, Tracker, type TrackerDeps } from "../src/tracker";
 import { assistant, git, schemaErrors, tempDir, user } from "./helpers";
 
 /** A writer reply: text, a failure, or a promise of text (to hold an update open). */
@@ -48,7 +49,12 @@ function ompSessionFile(): string {
 	return file;
 }
 
-function harness(cwd: string, restored: Persisted | null = null, ompFile: string | null = ompSessionFile()): Harness {
+function harness(
+	cwd: string,
+	restored: Persisted | null = null,
+	ompFile: string | null = ompSessionFile(),
+	options: Partial<Pick<TrackerDeps, "command" | "log">> = {},
+): Harness {
 	const paths = boardPaths(tempDir("sb-board"));
 	const config = defaultConfig();
 	const h: Omit<Harness, "tracker" | "read"> = {
@@ -103,8 +109,8 @@ function harness(cwd: string, restored: Persisted | null = null, ompFile: string
 				return runner;
 			},
 			persist: p => h.persisted.push(p),
-			log: () => {},
-			command,
+			log: options.log ?? (() => {}),
+			command: options.command ?? command,
 			sleep: async () => {},
 			retryDelaysMs: [0, 0],
 			sessionFile: () => self.ompFile,
@@ -347,6 +353,29 @@ describe("tracking", () => {
 		state = await h.read();
 		expect(state.writer.state).toBe("idle");
 		expect(col(state, "inProgress")).toMatchObject({ text: "back", status: "fresh", coversTurn: 2 });
+	});
+
+	test("a missing interpreter fails only the command column and can recover on the next turn", async () => {
+		let missing = true;
+		const h = harness(tempDir("sb-plain"), null, ompSessionFile(), {
+			command: async (_cmd, _cwd, _stdin, _timeout, config) => {
+				if (missing) throw new Error("no shell installed");
+				return { ok: true, text: `ready: ${config?.commandShell}`, error: null };
+			},
+		});
+		h.config.commandShell = process.platform === "win32" ? "sh" : "pwsh";
+		const preset = h.config.presets[0]!;
+		preset.columns = [{ ...preset.columns[0]!, method: "command", command: "read-status" }];
+		await h.tracker.start();
+		await h.tracker.enable(null);
+		const failed = await h.read();
+		expect(failed.columns[0]).toMatchObject({ status: "failed", error: "no shell installed", text: "" });
+		expect(failed.writer.state).toBe("idle");
+		missing = false;
+		await h.tracker.onRunEnd();
+		expect((await h.read()).columns[0]).toMatchObject({
+			status: "fresh", error: null, text: `ready: ${h.config.commandShell}`, coversTurn: 1,
+		});
 	});
 
 	test("switching the active preset relays the columns and runs command columns on the source", async () => {
@@ -683,20 +712,89 @@ describe("board requests and exit", () => {
 });
 
 test("readers never observe a partially written state file", async () => {
-	const file = sessionFile(boardPaths(tempDir("sb-atomic")), "atomic");
-	const big = { schema: "x", payload: "y".repeat(2_000_000) };
-	await writeJsonAtomic(file, big);
+	const h = harness(tempDir("sb-atomic"));
+	await h.tracker.start();
+	const file = sessionFile(h.paths, ID);
+	const big = { ...await h.read(), title: "y".repeat(2_000_000) };
+	await writeState(h.paths, big);
 	let reads = 0;
 	let writing = true;
 	const writer = (async () => {
-		for (let i = 0; i < 20; i++) await writeJsonAtomic(file, { ...big, i });
-		writing = false;
+		try {
+			for (let i = 1; i <= 20; i++) await writeState(h.paths, { ...big, turn: i });
+		} finally {
+			writing = false;
+		}
 	})();
-	while (writing) {
-		JSON.parse(fs.readFileSync(file, "utf8")); // throws on a torn file
-		reads++;
-		await Bun.sleep(0); // yield to the I/O loop so the concurrent writer advances; no real delay
+	try {
+		while (writing) {
+			JSON.parse(fs.readFileSync(file, "utf8")); // throws on a torn file
+			reads++;
+			await Bun.sleep(0); // yield to the I/O loop
+		}
+	} finally {
+		await writer;
 	}
-	await writer;
 	expect(reads).toBeGreaterThan(0);
-});
+	expect((await h.read()).turn).toBe(20);
+}, 15_000);
+
+// Hold a real Windows handle without FILE_SHARE_DELETE in another process.
+async function withReader(file: string, run: (release: () => void) => Promise<void>) {
+	const child = Bun.spawn(["pwsh.exe", "-NoProfile", "-NonInteractive", "-Command", `
+		$ErrorActionPreference = 'Stop'
+		$f = [IO.File]::Open($env:SB_READ_PATH, 'Open', 'Read', 'ReadWrite')
+		try { [Console]::WriteLine('ready'); [Console]::In.ReadLine() | Out-Null } finally { $f.Dispose() }
+	`], { env: { ...process.env, SB_READ_PATH: file }, stdin: "pipe", stdout: "pipe", windowsHide: true });
+	let released = false;
+	const release = () => {
+		if (!released) child.stdin.end();
+		released = true;
+	};
+	try {
+		const reader = child.stdout.getReader();
+		const { value } = await reader.read();
+		reader.releaseLock();
+		expect(new TextDecoder().decode(value).trim()).toBe("ready");
+		await run(release);
+	} finally {
+		release();
+		await child.exited;
+	}
+}
+
+test.if(process.platform === "win32")("a persistent lock preserves the previous state and leaves no temporary files", async () => {
+	const h = harness(tempDir("sb-lock"));
+	await h.tracker.start();
+	const prior = await h.read();
+	await withReader(sessionFile(h.paths, ID), async () => {
+		await expect(writeState(h.paths, { ...prior, title: "blocked" })).rejects.toThrow(/EPERM|EBUSY/);
+		expect(await h.read()).toEqual(prior);
+		expect(fs.readdirSync(h.paths.sessions).filter(name => name.endsWith(".tmp"))).toEqual([]);
+	});
+}, 10_000);
+
+test.if(process.platform === "win32")("queued snapshots stay ordered across a temporary lock", async () => {
+	const errors: string[] = [];
+	const h = harness(tempDir("sb-order"), null, ompSessionFile(), { log: line => errors.push(line) });
+	await h.tracker.start();
+	await withReader(sessionFile(h.paths, ID), async release => {
+		h.tracker.setTitle("first");
+		const first = h.tracker.heartbeat();
+		// A real lock in another process outlives the first rename attempts;
+		// fake timers cannot advance filesystem operations or the reader.
+		const until = Date.now() + 2000;
+		while (!fs.readdirSync(h.paths.sessions).some(n => n.startsWith(`.${ID}.json.`) && n.endsWith(".tmp"))) {
+			if (Date.now() >= until) throw new Error("no pending replacement");
+			await Bun.sleep(2);
+		}
+		h.tracker.setTitle("second");
+		const second = h.tracker.heartbeat();
+		await Bun.sleep(30); // keep the handle across the first rename attempts
+		expect((await readState(h.paths, ID))?.title).toBe("demo");
+		release();
+		await Promise.all([first, second]);
+		expect(errors).toEqual([]);
+		expect((await h.read()).title).toBe("second");
+	});
+}, 10_000);

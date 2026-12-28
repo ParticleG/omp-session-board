@@ -172,6 +172,11 @@ retry_in = "{age}后重试"
 retrying = "正在重试"
 
 [toast]
+control_failed = "无法保存「{title}」的跟踪请求。请检查看板目录后重试。"
+exit_changed = "会话「{title}」的状态已变更，未删除其文件。"
+track_pending = "已保存「{title}」的跟踪请求，加载扩展后生效。"
+unsaved_settings = "看板关闭前未能保存全部修改。请在重新打开后检查设置。"
+interrupted_keep_off = "清理已退出会话时看板关闭了，部分会话卡片可能已删除。请重新打开看板，检查剩余卡片和「保留已退出会话」设置。"
 no_pane = "此会话没有对应的 Tern 窗格"
 go_failed = "无法前往「{title}」"
 no_resume = "「{title}」没有恢复命令"
@@ -289,7 +294,7 @@ hint = "一轮对话结束后，如果此栏目列出需要你处理的事项，
 
 [settings.column.command]
 label = "命令"
-hint = "通过 sh -c 在会话目录中运行；源数据从标准输入传入。"
+hint = "在会话目录运行，从标准输入读取内容。Windows 新配置使用 PowerShell 7.2 或更高版本，可用 [Console]::In.ReadToEnd() 读取。旧配置的自定义命令和 macOS/Linux 新配置使用 sh -c。"
 
 [settings.column.height]
 label = "高度"
@@ -562,6 +567,9 @@ no_branch = "上游仓库没有 main 分支"
 other_folder = "其他文件夹"
 
 [link.status]
+unlinked = "尚未注册扩展。点击「链接」或运行 {command}，然后新建一个 omp 会话。手动链接后，点击「立即检查」刷新状态。"
+independent = "omp 从 {path} 加载扩展，需单独更新。如要改用本插件的扩展，请运行 omp plugin uninstall omp-session-board 卸载原有副本，再依次点击「立即检查」和「链接」。"
+standalone = "omp 从 {path} 加载扩展。如要改用本插件的扩展，请运行 omp plugin uninstall omp-session-board 卸载原有副本，再重新加载会话看板。如果显示「链接」按钮，请点击该按钮。"
 ours = "omp 从本插件的 omp-extension 文件夹加载扩展。插件更新时，扩展也会更新。更新后请在 omp 会话中运行 /restart。"
 off = "omp 中已安装本插件提供的扩展，但尚未启用。请运行 omp plugin enable omp-session-board，然后在 omp 会话中运行 /restart。"
 elsewhere = "omp 从 {path} 加载 omp-session-board，而非从本插件加载。本插件更新时，那里的扩展不会更新。"
@@ -571,6 +579,7 @@ missing = "正在配置 omp 扩展…"
 unknown = "正在查看 omp 插件…"
 
 [link.error]
+pwsh = "无法检查 {path}。请确认已安装 PowerShell 7.2 或更高版本：{detail}"
 link = "{detail}（请运行：{command}）"
 no_list = "{command} 未返回插件列表"
 resolve = "无法解析路径 {path}：{detail}"

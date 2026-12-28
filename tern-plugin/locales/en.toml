@@ -177,6 +177,11 @@ retry_in = "retry in {age}"
 retrying = "retrying"
 
 [toast]
+control_failed = "Could not save the tracking request for {title}. Check the board folder and try again."
+exit_changed = "The session {title} changed. Its files were not deleted."
+track_pending = "Tracking request saved for {title}. It will take effect when the extension loads."
+unsaved_settings = "The board closed before all edits were saved. Check your settings when it reopens."
+interrupted_keep_off = "The board closed while removing exited sessions. Some may already be gone. Check the remaining cards and Keep exited when it reopens."
 no_pane = "This session has no Tern pane"
 go_failed = "Could not go to {title}"
 no_resume = "No resume command for {title}"
@@ -295,7 +300,7 @@ hint = "After a turn ends, what this column names for you moves the session to D
 
 [settings.column.command]
 label = "Command"
-hint = "Runs with sh -c in the session's folder; the source arrives on stdin."
+hint = "Runs in the session folder with the source on stdin. New Windows configurations use PowerShell 7.2+ (read with [Console]::In.ReadToEnd()). Older custom commands and new macOS/Linux configurations use sh -c."
 
 [settings.column.height]
 label = "Height"
@@ -568,6 +573,9 @@ no_branch = "the upstream has no main branch"
 other_folder = "another folder"
 
 [link.status]
+unlinked = "Extension not registered. Choose Link or run {command}, then open a new omp session. After linking manually, choose Check now to refresh."
+independent = "omp loads its own copy from {path}. Update it separately. To switch, uninstall that copy with omp plugin uninstall omp-session-board, then choose Check now and Link."
+standalone = "omp loads its own copy from {path}. To switch, run omp plugin uninstall omp-session-board, reload Session Board, then choose Link if offered."
 ours = "omp loads the extension from this plugin's omp-extension folder; updates reach it there. Run /restart in omp sessions after one."
 off = "omp has the extension from this plugin but it is turned off: omp plugin enable omp-session-board, then /restart omp sessions."
 elsewhere = "omp loads omp-session-board from {path}, not from this plugin: updates here do not reach it."
@@ -577,6 +585,7 @@ missing = "Setting up the omp extension…"
 unknown = "Looking at omp's plugins…"
 
 [link.error]
+pwsh = "Cannot check {path}. PowerShell 7.2 or newer is required: {detail}"
 link = "{detail} (run: {command})"
 no_list = "{command} gave no plugin list"
 resolve = "could not resolve {path}: {detail}"

@@ -107,6 +107,7 @@ test("config parsing keeps valid fields and replaces bad ones with defaults", ()
 	const d = defaultConfig();
 	const c = parseConfig({
 		schema: CONFIG_SCHEMA,
+		commandShell: d.commandShell,
 		autoTrack: true,
 		idleAfterMinutes: "soon",
 		writerModel: "   ",

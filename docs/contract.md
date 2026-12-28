@@ -7,6 +7,9 @@ through control files. Either side can be replaced without touching the other as
 ## Directory
 
 `$OMP_SESSION_BOARD_DIR`, else `$XDG_STATE_HOME/omp-session-board`, else `~/.local/state/omp-session-board`.
+On Windows the last choice uses `USERPROFILE` unless an existing board has a `v1` directory under
+`$HOME/.local/state/omp-session-board` or `USERPROFILE` is unset. An explicit board directory takes precedence
+even when Tern and omp inherit different home folders.
 
 | Path | Writer | Readers | Content |
 | --- | --- | --- | --- |
@@ -93,11 +96,12 @@ latest compaction summary and sets `lastDelta.reset`.
 ## Configuration
 
 `v1/config.json`, `{"schema": "omp-session-board/config@1", …}`. The backend writes the defaults when the file
-is missing and re-reads it when it changes; a field it cannot read takes its default.
+is missing and re-reads it when it changes; a field it cannot read takes its default unless noted below.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
 | `autoTrack` | `false` | Track every new main session without `/board on`, except in-memory ones (no `sessionFile`: nothing can resume them); a session's own `/board off` still wins. |
+| `commandShell` | `"pwsh"` on Windows, `"sh"` elsewhere | Interpreter for command columns. An unknown value fails the column. Missing in older files: custom commands still use `sh -c`, but on Windows exact built-in commands run as PowerShell equivalents. Windows needs PowerShell 7.2+ and for `sh` commands the first `sh.exe` on `PATH`. |
 | `keepExited` | `true` | Keep tracked sessions on the board after their omp exits. |
 | `exitedRetentionDays` | `7` | Days an exited tracked session is kept before its files are deleted; `0` keeps it. Resuming it later starts with a new state file. |
 | `idleAfterMinutes` | `30` | A finished run the user has not looked at shows as "done" this long, then "idle". |
@@ -126,7 +130,7 @@ A column definition is `{id, label, icon, method, source, command, prompt, heigh
 | `id` | `^[A-Za-z][A-Za-z0-9_-]{0,39}$`, unique in its preset; a column keeps its value across preset edits while `id`, `method` and `source` stay. |
 | `label` | The column's own name; `""` or absent for a built-in column, named by `id`. |
 | `source` | What it reads: `transcript` (prompt columns: what is new since the last update; otherwise the last `limit` lines), `user_messages`, `assistant_messages`, `last_assistant`, `tool_calls`, `git` (commits and changed files since tracking started, measured against the tree as it was then; when the session's folder became a repository only later, or the session was forked from one in another folder, since the backend first saw that repository; a session outside a git repository leaves out the columns that read it), `none`. |
-| `method` | `raw` shows the source; `command` runs `command` with `sh -c` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
+| `method` | `raw` shows the source; `command` runs `command` with `commandShell` in the session's folder, the source text on stdin (15 s limit); `prompt` has the writer model write it following `prompt`. |
 | `height` | Lines a frontend shows before the column scrolls. |
 | `limit` | Most recent items (or transcript lines) a raw or command source keeps. |
 | `attention` | What the column names for the user once the agent's turn has ended with nothing blocking, while it is `fresh`, puts the session in Decide or To do by its `attentionKind` (unclassified text other than "none" counts as Decide). A `stale` or `failed` column still holds an earlier run's text and counts for nothing. |

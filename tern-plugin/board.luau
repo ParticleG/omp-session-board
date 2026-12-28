@@ -275,6 +275,15 @@ function board.exited(s: Session, now: number): boolean
 	return not s.live or s.heartbeat == nil or now - s.heartbeat > board.HEARTBEAT_STALE_S
 end
 
+-- The control-file rename is asynchronous. A session may have resumed
+-- (and even exited again) by the time it completes.
+function board.same_exit(before: Session, current: Session?, now: number): boolean
+	return current ~= nil and before.id == current.id and before.tracking and current.tracking
+		and board.exited(before, now) and board.exited(current, now)
+		and before.session_file == current.session_file and before.turn == current.turn
+		and before.live == current.live and before.ended == current.ended and before.heartbeat == current.heartbeat
+end
+
 -- A build of the board as people read it: "v0.4.0", with its commit when known.
 function board.build_label(version: string?, commit: string?): string
 	local label = if version then "v" .. version else i18n.t("build.older")
@@ -631,7 +640,7 @@ local ENDED: { [string]: boolean } = { done = true, idle = true }
 -- not the daemon fallback's), its activity from Tern too, so every card counts
 -- as Tern's Agents panel does; the backend's question still shows. A pane not
 -- in `omp_of` yet waits: its card's id would change once it is known.
-function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number, from_tern: boolean): { Session }
+function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: OmpOf, now: number, from_tern: boolean, windows: boolean?): { Session }
 	local row_of: { [string]: agents.Row } = {}
 	for _, r in rows do
 		local id = omp_of[r.pane]
@@ -681,7 +690,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 		if activity and known ~= nil then
 			local id = omp or ("pane:" .. r.pane)
 			if ids[id] then continue end
-			local base = if r.cwd then string.match(r.cwd, "([^/]+)/*$") else nil
+			local base = if r.cwd then string.match(r.cwd, if windows then "([^/\\]+)[/\\]*$" else "([^/]+)/*$") else nil
 			local message = r.error or r.message
 			table.insert(out, {
 				id = id,
@@ -722,7 +731,10 @@ end
 -- "~/coding/x" for a path under `home`.
 function board.short_path(path: string, home: string?): string
 	if home and home ~= "" and string.sub(path, 1, #home) == home then
-		return "~" .. string.sub(path, #home + 1)
+		local separator = string.sub(path, #home + 1, #home + 1)
+		if separator == "" or separator == "/" or (separator == "\\" and string.sub(home, 1, 1) ~= "/") then
+			return "~" .. string.sub(path, #home + 1)
+		end
 	end
 	return path
 end

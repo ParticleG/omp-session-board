@@ -241,6 +241,14 @@ do
 	check("preview does not scan through an unbounded whitespace run", agents.preview("A" .. string.rep(" ", 40000) .. "B") == "A")
 end
 
+do
+	local rows: { agents.Row } = { { pane = 1, state = "idle", alert = false, since = T, cwd = "C:\\工作\\项目\\" } }
+	local ids: board.OmpOf = { [1] = false }
+	check("Windows agent titles use the last directory", board.with_agents({}, rows, ids, T, true, true)[1].title == "项目")
+	rows[1].cwd = "/home/u/a\\b"
+	check("POSIX agent titles keep literal backslashes", board.with_agents({}, rows, ids, T, true, false)[1].title == "a\\b")
+end
+
 if failures > 0 then
 	error(failures .. " failed")
 end

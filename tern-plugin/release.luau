@@ -42,8 +42,9 @@ export type Outcome = { ok: boolean, at: number, reason: string, detail: string?
 -- Whether omp loads the extension this plugin ships (extension.luau): "ours";
 -- "off" (ours, turned off in omp); "elsewhere" (another folder's, `path`);
 -- "removed" (this plugin linked it and it was uninstalled since); "missing"
--- (not set up yet); "failed" (`detail` says why); "unknown" (not looked yet).
-export type OmpLink = { state: string, path: string?, detail: string? }
+-- (linking now); "unlinked" (`detail` is the manual registration command);
+-- "failed" (`detail` says why); "unknown" (not looked yet).
+export type OmpLink = { state: string, path: string?, detail: string?, posix_link: boolean?, retry: boolean? }
 
 -- Everything the board shows about updates.
 export type Info = {
@@ -225,6 +226,27 @@ function release.status(info: Info, now: number): string
 	return if interval_for(info.prefs.every).hours then i18n.t("updates.status.unchecked") else i18n.t("updates.status.off")
 end
 
+-- For display only. PowerShell also recognizes curly single quotes as
+-- delimiters; doubling the actual character preserves it in the path.
+function release.link_command(dir: string, windows: boolean): string
+	if windows then
+		for _, quote in { "'", "‘", "’", "‚", "‛" } do
+			dir = string.gsub(dir, quote, quote .. quote)
+		end
+	else
+		dir = string.gsub(dir, "'", "'\\''")
+	end
+	return "omp plugin link '" .. dir .. "'"
+end
+
+-- Windows can add a missing registration, never replace a junction or
+-- reinstall a disabled extension. Only POSIX can redirect a known symlink.
+function release.omp_can_link(link: OmpLink): boolean
+	return link.state == "unlinked" or link.state == "removed"
+		or (link.state == "failed" and link.retry == true)
+		or (link.state == "elsewhere" and link.posix_link == true)
+end
+
 -- What the omp extension row says.
 function release.omp_status(link: OmpLink): string
 	local s = link.state
@@ -233,7 +255,14 @@ function release.omp_status(link: OmpLink): string
 	elseif s == "off" then
 		return i18n.t("link.status.off")
 	elseif s == "elsewhere" then
-		return i18n.t("link.status.elsewhere", { path = link.path or i18n.t("link.other_folder") })
+		local path = link.path or i18n.t("link.other_folder")
+		-- POSIX records whether the entry is a symlink. Windows leaves that
+		-- field unset and can recheck registration without reloading.
+		if link.posix_link == false then return i18n.t("link.status.standalone", { path = path }) end
+		if link.posix_link == nil then return i18n.t("link.status.independent", { path = path }) end
+		return i18n.t("link.status.elsewhere", { path = path })
+	elseif s == "unlinked" then
+		return i18n.t("link.status.unlinked", { command = link.detail or "" })
 	elseif s == "removed" then
 		return i18n.t("link.status.removed")
 	elseif s == "failed" then

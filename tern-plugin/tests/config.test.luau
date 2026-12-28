@@ -72,6 +72,15 @@ do
 	check("an own name shows as it is", config.column_name("goal", "My goal") == "My goal")
 end
 
+do
+	for _, shell in { "pwsh", "sh", "future" } do
+		local configWithShell = config.read({ schema = config.SCHEMA, commandShell = shell }) :: config.Config
+		assert(config.apply(configWithShell, "model", "@slow"))
+		check("settings keep the configured command interpreter: " .. shell, config.encode(configWithShell).commandShell == shell)
+	end
+	check("editing old settings does not opt sh commands into a new interpreter", config.encode(sample()).commandShell == nil)
+end
+
 local c = sample()
 check("read fills column defaults", c.presets[1].columns[2].height == 3 and c.presets[1].columns[2].icon == "note")
 check("unknown keys survive a write", (config.encode(c) :: any).futureKey.kept == true)

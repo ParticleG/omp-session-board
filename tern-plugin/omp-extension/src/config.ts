@@ -30,7 +30,7 @@ export interface ColumnDef {
 	icon: string;
 	method: ColumnMethod;
 	source: ColumnSource;
-	/** `command` method: run by `sh -c` in the session's folder, the source text on stdin. */
+	/** `command` method: run in the session's folder with the source text on stdin. */
 	command: string;
 	/** `prompt` method: what the writer model should put in this column. */
 	prompt: string;
@@ -62,8 +62,12 @@ export interface CommandTemplate {
 	command: string;
 }
 
+export const DEFAULT_COMMAND_SHELL = process.platform === "win32" ? "pwsh" : "sh";
+
 export interface BoardConfig {
 	schema: typeof CONFIG_SCHEMA;
+	/** Missing in old files (sh); null means an unrecognized interpreter, never a platform default. */
+	commandShell?: "sh" | "pwsh" | null;
 	/** Track every new main session without `/board on`; `/board off` still opts one out. */
 	autoTrack: boolean;
 	/** Keep tracked sessions on the board after their omp process exits. */
@@ -126,13 +130,28 @@ export const PROMPT_TEMPLATES: PromptTemplate[] = [
 	},
 ];
 
-export const COMMAND_TEMPLATES: CommandTemplate[] = [
-	{ id: "git_diff_stat", label: "", command: "git diff --stat" },
-	{ id: "git_status", label: "", command: "git status --short" },
-	{ id: "git_log", label: "", command: "git log --oneline -n 10" },
-	{ id: "tail", label: "", command: "tail -n 20" },
-	{ id: "grep_todo", label: "", command: "grep -i 'todo' || true" },
+// $input may already have been decoded with the system code page before
+// PowerShell switches to UTF-8. Read through the configured console instead.
+const sourceLines = "& { while ($null -ne ($line = [Console]::ReadLine())) { $line } }";
+const builtins = [
+	{ id: "git_diff_stat", sh: "git diff --stat" },
+	{ id: "git_status", sh: "git status --short" },
+	{ id: "git_log", sh: "git log --oneline -n 10" },
+	{ id: "tail", sh: "tail -n 20", pwsh: `${sourceLines} | Select-Object -Last 20` },
+	{ id: "grep_todo", sh: "grep -i 'todo' || true", pwsh: `${sourceLines} | Where-Object { $_ -match 'todo' }` },
 ];
+
+function commandTemplates(shell: "sh" | "pwsh"): CommandTemplate[] {
+	return builtins.map(t => ({ id: t.id, label: "", command: t[shell] ?? t.sh }));
+}
+
+export const COMMAND_TEMPLATES = commandTemplates(DEFAULT_COMMAND_SHELL);
+
+/** Only an exact built-in is portable. A template id or similar text is not enough. */
+export function windowsBuiltin(command: string): string | undefined {
+	const match = builtins.find(t => command === t.sh || command === t.pwsh);
+	return match?.pwsh ?? match?.sh;
+}
 
 function column(partial: Partial<ColumnDef> & Pick<ColumnDef, "id" | "method" | "source">): ColumnDef {
 	return { label: "", icon: "note", command: "", prompt: "", height: 3, limit: 20, attention: false, ...partial };
@@ -193,6 +212,7 @@ export const DEFAULT_PRESETS: Preset[] = [
 export function defaultConfig(): BoardConfig {
 	return {
 		schema: CONFIG_SCHEMA,
+		commandShell: DEFAULT_COMMAND_SHELL,
 		autoTrack: false,
 		keepExited: true,
 		exitedRetentionDays: 7,
@@ -274,8 +294,13 @@ export function parseConfig(value: unknown): BoardConfig {
 			? { id: v.id, label: str(v.label, ""), command: v.command }
 			: null,
 	);
+	const commandShell = value.commandShell === undefined || value.commandShell === "sh" || value.commandShell === "pwsh"
+		? value.commandShell : null;
+	const templateShell = commandShell ?? "sh";
+	if (commands.length === 0 && templateShell !== DEFAULT_COMMAND_SHELL) d.templates.commands = commandTemplates(templateShell);
 	const config: BoardConfig = {
 		schema: CONFIG_SCHEMA,
+		commandShell,
 		autoTrack: typeof value.autoTrack === "boolean" ? value.autoTrack : d.autoTrack,
 		keepExited: typeof value.keepExited === "boolean" ? value.keepExited : d.keepExited,
 		exitedRetentionDays: int(value.exitedRetentionDays, d.exitedRetentionDays, 0, 365),
