@@ -1,8 +1,6 @@
 --!strict
--- The settings page: Tern's own Preferences look (a `prefs` node) over the
--- board config. Text rows are edited with the keyboard through `editing`
--- (draft and caret), as the prefs kind expects; everything else answers
--- clicks. Changes go through config.apply.
+-- Localized settings data for the pane. Only committed edits cross back to
+-- the service. Search, focus, IME composition and drafts belong to the UI.
 
 local width = require("./cardwidth")
 local config = require("./config")
@@ -11,61 +9,30 @@ local release = require("./release")
 
 local settings = {}
 
-export type Editing = { row: string, option: string?, draft: string?, cursor: number? }
-export type State = { page: string, focus: string?, editing: Editing?, query: string }
+export type State = { page: string, revisions: { [string]: number } }
 export type Models = { roles: { { id: string, model: string } }, models: { string } }
 -- How the board and its settings open, kept in tern.kv by the host: `settings_view` "page" or
 -- "window", `open_how` "beside" (a split) or "glimpse" (a floating window over the tab). `open_keys`: the
 -- chords that open the board now, as the window half reads them from Tern's keymap; nil until it has.
 export type Ui = {
-	settings_view: string, open_how: string, open_keys: { string }?,
-	card_mode: string?, card_px: number?, machine: string?, native: boolean?, semantic: boolean?,
+	settings_view: string, open_how: string, open_keys: { string }?, native: boolean?, native_unavailable: boolean?,
+	semantic: boolean?, semantic_default: boolean?,
+	card_mode: string?, card_px: number?, machine: string?,
 }
 
 -- What the host does after an event: apply a row change, leave the page, or ask first.
 export type Outcome = { kind: "apply", row: string, value: any } | { kind: "close" } | { kind: "none" }
 
 function settings.new(): State
-	return { page = "general", focus = nil, editing = nil, query = "" }
+	return { page = "general", revisions = {} }
 end
 
-local TEXT_ROWS: { [string]: boolean } = { modelCustom = true, fallbackCustom = true, presetName = true }
--- A text row that edits another row's value.
-local TEXT_TARGET: { [string]: string } = { modelCustom = "model", fallbackCustom = "fallback" }
-
-local function is_text_row(row: string): boolean
-	return TEXT_ROWS[row] == true or string.match(row, "^c:%d+:(%a+)$") == "label"
-		or string.match(row, "^c:%d+:(%a+)$") == "command"
-		or string.match(row, "^c:%d+:(%a+)$") == "prompt"
+-- Named catalogs are sent once, not once per column or model picker.
+local function choice(value: string, options: { any } | string, style: string?): { [string]: any }
+	return { k = "choice", value = value, options = options, style = style }
 end
 
--- The current text of a text row.
-function settings.current(cfg: config.Config, row: string): string
-	if row == "modelCustom" then
-		return cfg.writerModel
-	elseif row == "fallbackCustom" then
-		return cfg.writerFallbackModel
-	elseif row == "presetName" then
-		local p = config.active(cfg)
-		return if p then config.preset_name(p.id, p.name) else ""
-	end
-	local i, field = string.match(row, "^c:(%d+):(%a+)$")
-	local p = config.active(cfg)
-	local col = if p and i then p.columns[tonumber(i) :: number] else nil
-	if col and field == "label" then
-		return config.column_name(col.id, col.label)
-	elseif col and field then
-		local v = (col :: any)[field]
-		return if type(v) == "string" then v else ""
-	end
-	return ""
-end
-
-local function choice(value: string, options: { any }, style: string?): { [string]: any }
-	return { k = "choice", value = value, options = options, style = style or "menu" }
-end
-
-local function model_options(current: string, models: Models): { any }
+local function model_options(cfg: config.Config, models: Models): { any }
 	local opts: { any } = {}
 	local seen: { [string]: boolean } = {}
 	for _, r in models.roles do
@@ -78,8 +45,11 @@ local function model_options(current: string, models: Models): { any }
 			seen[m] = true
 		end
 	end
-	if current ~= "" and not seen[current] then
-		table.insert(opts, 1, { value = current, label = current, detail = i18n.t("settings.models.current") })
+	for _, current in { cfg.writerModel, cfg.writerFallbackModel } do
+		if current ~= "" and not seen[current] then
+			table.insert(opts, 1, { value = current, label = current, detail = i18n.t("settings.models.current") })
+			seen[current] = true
+		end
 	end
 	return opts
 end
@@ -107,22 +77,14 @@ local function language_row(): any
 end
 
 -- A keymap chord ("ctrl+alt+shift+z", a sequence "ctrl+a>c") as keycap names; a sequence's steps are joined by ›.
-local function keycaps(chord: string): { string }
-	local caps: { string } = {}
-	for step in string.gmatch(chord, "[^>]+") do
-		if #caps > 0 then
-			table.insert(caps, "›")
-		end
-		for key in string.gmatch(step, "[^+]+") do
-			table.insert(caps, key)
-		end
-	end
-	return caps
+local function keycaps(chord: string): string
+	local steps = string.gsub(chord, ">", " › ")
+	return (string.gsub(steps, "%+", " + "))
 end
 
 -- The board's shortcut, shown only: Tern's Settings › Keyboard changes it (plugin settings cannot).
 local function shortcut_row(keys: { string }?): any
-	local groups: { { string } } = {}
+	local groups: { string } = {}
 	if keys then
 		for _, chord in keys do
 			table.insert(groups, keycaps(chord))
@@ -147,7 +109,6 @@ local function interface_section(ux: Ui): any
 	local section: any = {
 		id = "interface",
 		title = i18n.t("settings.interface.title"),
-		page = "general",
 		rows = {
 			language_row(),
 			{
@@ -172,27 +133,10 @@ local function interface_section(ux: Ui): any
 					{ value = "glimpse", label = i18n.t("settings.open_how.glimpse") },
 				}, "segmented"),
 			},
-			shortcut_row(ux.open_keys),
-			{
-				id = "native",
-				label = i18n.t("settings.native.label"),
-				hint = i18n.t("settings.native.hint"),
-				changed = ux.native == true,
-				defaultLabel = i18n.t("settings.default.off"),
-				control = { k = "switch", on = ux.native == true },
-			},
-			{
-				id = "semantic",
-				label = i18n.t("settings.semantic.label"),
-				hint = i18n.t("settings.semantic.hint"),
-				changed = ux.semantic == true,
-				defaultLabel = i18n.t("settings.default.off"),
-				control = { k = "switch", on = ux.semantic == true, disabled = ux.native ~= true },
-			},
 			{
 				id = "cardWidth",
 				label = i18n.t("settings.card_width.label"),
-				hint = i18n.t("settings.card_width.hint", { machine = ux.machine or i18n.t("widget.local_host") }),
+				hint = i18n.t("settings.card_width.hint", { machine = if ux.machine and ux.machine ~= "" then ux.machine else i18n.t("widget.local_host") }),
 				changed = mode ~= "standard", defaultLabel = choices[2].label,
 				control = choice(mode, choices),
 			},
@@ -214,24 +158,8 @@ local function general(cfg: config.Config, ux: Ui): { any }
 	return {
 		interface_section(ux),
 		{
-			id = "tracking",
-			title = i18n.t("settings.tracking.title"),
-			page = "general",
-			rows = {
-				{
-					id = "autoTrack",
-					label = i18n.t("settings.tracking.auto.label"),
-					hint = i18n.t("settings.tracking.auto.hint"),
-					changed = cfg.autoTrack,
-					defaultLabel = i18n.t("settings.default.off"),
-					control = { k = "switch", on = cfg.autoTrack },
-				},
-			},
-		},
-		{
 			id = "groups",
 			title = i18n.t("settings.groups.title"),
-			page = "general",
 			rows = {
 				{
 					id = "idle",
@@ -239,14 +167,13 @@ local function general(cfg: config.Config, ux: Ui): { any }
 					hint = i18n.t("settings.tracking.idle.hint"),
 					changed = cfg.idleAfterMinutes ~= 30,
 					defaultLabel = i18n.t("settings.duration.minutes", { count = 30 }),
-					control = { k = "number", value = cfg.idleAfterMinutes, min = 5, max = 240, step = 5, unit = i18n.t("settings.units.minutes") },
+					control = { k = "number", value = cfg.idleAfterMinutes, min = 1, max = 1440, step = 5, unit = i18n.t("settings.units.minutes") },
 				},
 			},
 		},
 		{
 			id = "exited",
 			title = i18n.t("settings.exited.title"),
-			page = "general",
 			rows = ({
 				{
 					id = "keepExited",
@@ -276,20 +203,118 @@ local function general(cfg: config.Config, ux: Ui): { any }
 	}
 end
 
-local function writer(cfg: config.Config, models: Models): { any }
+local function native_section(ux: Ui): any
+	return {
+		id = "native-follow",
+		rows = { {
+			id = "native", label = i18n.t("tracking.native"),
+			hint = i18n.t(if ux.native_unavailable then "tracking.native_unavailable" else "tracking.native_hint"),
+			changed = ux.native == false, defaultLabel = i18n.t("settings.default.on"),
+			control = { k = "switch", on = ux.native ~= false },
+		}, {
+			id = "semantic", label = i18n.t("tracking.semantic"),
+			hint = i18n.t("tracking.semantic_hint"),
+			changed = (ux.semantic == true) ~= (ux.semantic_default == true),
+			defaultLabel = i18n.t(if ux.semantic_default then "settings.default.on" else "settings.default.off"),
+			control = { k = "switch", on = ux.semantic == true, disabled = ux.native == false },
+		} },
+	}
+end
+
+local function tracking(cfg: config.Config, ux: Ui): { any }
+	local basic = cfg.trackingMode == "basic"
+	local off = i18n.t("settings.default.off")
+	local full = i18n.t("tracking.full")
+	return {
+		native_section(ux),
+		{
+			id = "tracking",
+			rows = ({
+				{
+					id = "trackingMode",
+					label = i18n.t("tracking.mode"),
+					changed = cfg.trackingMode ~= "full",
+					defaultLabel = full,
+					control = choice(cfg.trackingMode, {
+						{ value = "basic", label = i18n.t("tracking.basic"), detail = i18n.t("tracking.basic_detail"), cost = i18n.t("tracking.basic_cost") },
+						{ value = "actions", label = i18n.t("tracking.actions"), detail = i18n.t("tracking.actions_detail"), cost = i18n.t("tracking.actions_cost") },
+						{ value = "full", label = full, detail = i18n.t("tracking.full_detail"), cost = i18n.t("tracking.full_cost") },
+					}, "radio"),
+				},
+				{
+					id = "autoTrack",
+					label = i18n.t("tracking.auto"),
+					hint = if basic then i18n.t("tracking.auto_disabled") elseif cfg.autoTrack then i18n.t("tracking.auto_on") else i18n.t("tracking.auto_off"),
+					changed = cfg.autoTrack,
+					defaultLabel = off,
+					control = { k = "switch", on = cfg.autoTrack, disabled = basic, onValue = cfg.trackingMode },
+				},
+				{
+					id = "analysisModel",
+					label = i18n.t("tracking.model"),
+					hint = i18n.t("tracking.model_hint"),
+					changed = cfg.writerModel ~= "@smol",
+					defaultLabel = "@smol",
+					control = choice(cfg.writerModel, "models"),
+				},
+			} :: { any }),
+		},
+		{
+			id = "reminders",
+			title = i18n.t("tracking.reminders"),
+			hint = i18n.t("tracking.reminders_hint"),
+			rows = {
+				{
+					id = "notifyForeground",
+					label = i18n.t("tracking.foreground"),
+					hint = i18n.t("tracking.foreground_hint"),
+					changed = cfg.notifyForeground,
+					defaultLabel = off,
+					control = { k = "switch", on = cfg.notifyForeground },
+				},
+				{
+					id = "notifyBackground",
+					label = i18n.t("tracking.background"),
+					hint = i18n.t("tracking.background_hint"),
+					changed = cfg.notifyBackground,
+					defaultLabel = off,
+					control = { k = "switch", on = cfg.notifyBackground },
+				},
+			},
+			example = {
+				label = i18n.t("tracking.example"), title = i18n.t("tracking.example_title"),
+				status = i18n.t("tracking.example_status"), text = i18n.t("tracking.example_text"),
+			},
+		},
+	}
+end
+
+local function shortcuts(ux: Ui): { any }
+	return {
+		{
+			id = "shortcuts",
+			rows = {
+				shortcut_row(ux.open_keys),
+				{ id = "findKeys", label = i18n.t("settings.pane.search"), control = { k = "keys", keys = { "⌘ + F", "Ctrl + F" } } },
+				{ id = "closeKeys", label = i18n.t("tracking.escape"), control = { k = "keys", keys = { "Esc" } } },
+			},
+		},
+	}
+end
+
+local function writer(cfg: config.Config): { any }
 	return {
 		{
 			id = "writer",
 			title = i18n.t("settings.writer.model_title"),
-			page = "writer",
 			rows = ({
 				{
 					id = "model",
 					label = i18n.t("settings.writer.model.label"),
-					hint = i18n.t("settings.writer.model.hint"),
+					hint = i18n.t("tracking.writer_hint"),
 					changed = cfg.writerModel ~= "@smol",
 					defaultLabel = "@smol",
-					control = choice(cfg.writerModel, model_options(cfg.writerModel, models)),
+					control = choice(cfg.writerModel, "models"),
 				},
 				{
 					id = "modelCustom",
@@ -303,14 +328,13 @@ local function writer(cfg: config.Config, models: Models): { any }
 					hint = i18n.t("settings.writer.history.hint"),
 					changed = cfg.writerHistoryTokens ~= config.HISTORY_TOKENS,
 					defaultLabel = i18n.t("settings.default.history"),
-					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 1000, step = 8, unit = i18n.t("settings.units.tokens") },
+					control = { k = "number", value = cfg.writerHistoryTokens // 1000, min = 0, max = 2000, step = 8, unit = i18n.t("settings.units.tokens") },
 				},
 			} :: { any }),
 		},
 		{
 			id = "fallback",
 			title = i18n.t("settings.writer.fallback_title"),
-			page = "writer",
 			rows = ({
 				{
 					id = "fallback",
@@ -318,11 +342,11 @@ local function writer(cfg: config.Config, models: Models): { any }
 					hint = i18n.t("settings.writer.fallback.hint"),
 					changed = cfg.writerFallbackModel ~= "",
 					defaultLabel = i18n.t("settings.default.none"),
-					control = choice(if cfg.writerFallbackModel == "" then "none" else cfg.writerFallbackModel, (function()
-						local opts = model_options(cfg.writerFallbackModel, models)
-						table.insert(opts, 1, { value = "none", label = i18n.t("settings.default.none"), detail = i18n.t("settings.writer.no_fallback_detail") })
-						return opts
-					end)()),
+					control = {
+						k = "choice", options = "models",
+						value = if cfg.writerFallbackModel == "" then "none" else cfg.writerFallbackModel,
+						first = { value = "none", label = i18n.t("settings.default.none"), detail = i18n.t("settings.writer.no_fallback_detail") },
+					},
 				},
 				{
 					id = "fallbackCustom",
@@ -335,7 +359,6 @@ local function writer(cfg: config.Config, models: Models): { any }
 		{
 			id = "retry",
 			title = i18n.t("settings.retry.title"),
-			page = "writer",
 			rows = ({
 				{
 					id = "retries",
@@ -378,49 +401,92 @@ function settings.column_page(col: config.Column): string
 	return "col:" .. col.id
 end
 
--- Column `i` of `n` on its own page: what it reads and how, then how it shows on the card.
-local function column_sections(cfg: config.Config, i: number, col: config.Column, n: number): { any }
-	local prefix = "c:" .. i .. ":"
-	local page = settings.column_page(col)
-	local icons: { any } = {}
+local function catalogs(cfg: config.Config, models: Models): any
+	local icons, commands, prompts = {}, {}, {}
 	for _, name in config.ICONS do
 		table.insert(icons, { value = name, label = i18n.t("settings.icons." .. name) })
 	end
+	for _, t in cfg.commands do
+		table.insert(commands, { value = t.id, label = config.template_name("commands", t.id, t.label), detail = t.command })
+	end
+	for _, t in cfg.prompts do
+		table.insert(prompts, { value = t.id, label = config.template_name("prompts", t.id, t.label), detail = t.prompt })
+	end
+	return {
+		models = model_options(cfg, models), icons = icons, commands = commands, prompts = prompts,
+		sources = config.sources(), methods = config.methods(),
+	}
+end
+
+-- Config ids survive reloads and moves, but Add can reuse them immediately
+-- after removal. Give each live object a short, host-local editing identity.
+-- Retire it at deletion, even if clients see only the post-Add snapshot.
+type Scope = { id: string, columns: { [string]: string } }
+local scopes: { [string]: Scope } = {}
+local serial = 0
+local function identity(): string
+	serial += 1
+	return tostring(serial)
+end
+
+local function reconcile(cfg: config.Config): { [string]: boolean }
+	local live: { [string]: boolean } = {}
+	for _, preset in cfg.presets do
+		local scope = scopes[preset.id]
+		if not scope then
+			scope = { id = identity(), columns = {} }
+			scopes[preset.id] = scope
+		end
+		live[scope.id] = true
+		for _, col in preset.columns do
+			local id = scope.columns[col.id] or identity()
+			scope.columns[col.id] = id
+			live[id] = true
+		end
+		for key, id in scope.columns do
+			if not live[id] then
+				scope.columns[key] = nil
+			end
+		end
+	end
+	for key, scope in scopes do
+		if not live[scope.id] then
+			scopes[key] = nil
+		end
+	end
+	return live
+end
+
+local function column_sections(preset: config.Preset, i: number, col: config.Column): { any }
+	local prefix = "c:" .. scopes[preset.id].columns[col.id] .. ":"
+	local n = #preset.columns
 	local content: { any } = {
 		{ id = prefix .. "label", label = i18n.t("settings.column.label"), control = { k = "text", value = config.column_name(col.id, col.label) } },
-		{ id = prefix .. "icon", label = i18n.t("settings.column.icon"), control = choice(col.icon, icons) },
+		{ id = prefix .. "icon", label = i18n.t("settings.column.icon"), control = choice(col.icon, "icons") },
 		{
 			id = prefix .. "source",
 			label = i18n.t("settings.column.source.label"),
 			hint = i18n.t("settings.column.source.hint"),
-			control = choice(col.source, config.sources()),
+			control = choice(col.source, "sources"),
 		},
-		{ id = prefix .. "method", label = i18n.t("settings.column.method"), control = choice(col.method, config.methods(), "segmented") },
+		{ id = prefix .. "method", label = i18n.t("settings.column.method"), control = choice(col.method, "methods", "segmented") },
 	}
 	if col.method == "command" then
-		local opts = {}
-		for _, t in cfg.commands do
-			table.insert(opts, { value = t.id, label = config.template_name("commands", t.id, t.label), detail = t.command })
-		end
 		table.insert(content, {
 			id = prefix .. "command",
 			label = i18n.t("settings.column.command.label"),
 			hint = i18n.t("settings.column.command.hint"),
 			control = { k = "text", value = col.command, mono = true, placeholder = "git diff --stat" },
 		})
-		table.insert(content, { id = prefix .. "commandTemplate", label = i18n.t("settings.column.command_template"), control = choice("", opts) })
+		table.insert(content, { id = prefix .. "commandTemplate", label = i18n.t("settings.column.command_template"), control = choice("", "commands") })
 	elseif col.method == "prompt" then
-		local opts = {}
-		for _, t in cfg.prompts do
-			table.insert(opts, { value = t.id, label = config.template_name("prompts", t.id, t.label), detail = t.prompt })
-		end
 		table.insert(content, {
 			id = prefix .. "prompt",
 			label = i18n.t("settings.column.prompt.label"),
 			hint = i18n.t("settings.column.prompt.hint"),
 			control = { k = "text", value = col.prompt, placeholder = i18n.t("settings.column.prompt.placeholder") },
 		})
-		table.insert(content, { id = prefix .. "promptTemplate", label = i18n.t("settings.column.prompt_template"), control = choice("", opts) })
+		table.insert(content, { id = prefix .. "promptTemplate", label = i18n.t("settings.column.prompt_template"), control = choice("", "prompts") })
 	end
 	if col.method ~= "prompt" then
 		table.insert(content, {
@@ -431,7 +497,7 @@ local function column_sections(cfg: config.Config, i: number, col: config.Column
 				k = "number",
 				value = col.limit,
 				min = 1,
-				max = 200,
+				max = 500,
 				step = if col.limit >= 20 then 10 else 1,
 				unit = i18n.t("settings.units.items", { count = col.limit }),
 			},
@@ -442,7 +508,7 @@ local function column_sections(cfg: config.Config, i: number, col: config.Column
 			id = prefix .. "height",
 			label = i18n.t("settings.column.height.label"),
 			hint = i18n.t("settings.column.height.hint"),
-			control = { k = "number", value = col.height, min = 1, max = 20, unit = i18n.t("settings.units.lines", { count = col.height }) },
+			control = { k = "number", value = col.height, min = 1, max = 40, unit = i18n.t("settings.units.lines", { count = col.height }) },
 		},
 		{
 			id = prefix .. "attention",
@@ -459,18 +525,21 @@ local function column_sections(cfg: config.Config, i: number, col: config.Column
 		{
 			id = prefix .. "remove",
 			label = i18n.t("settings.column.remove"),
-			control = { k = "action", act = "row", label = i18n.t("settings.actions.remove") },
+			control = {
+				k = "action", label = i18n.t("settings.actions.remove"),
+				confirm = i18n.t("settings.pane.remove", { name = config.column_name(col.id, col.label) }),
+			},
 		},
 	}
 	return {
-		{ id = "col-" .. col.id .. "-content", title = i18n.t("settings.column.content"), page = page, rows = content },
-		{ id = "col-" .. col.id .. "-card", title = i18n.t("settings.column.board"), page = page, rows = card },
+		{ id = "col-" .. col.id .. "-content", title = i18n.t("settings.column.content"), rows = content },
+		{ id = "col-" .. col.id .. "-card", title = i18n.t("settings.column.board"), rows = card },
 	}
 end
 
 -- The preset page: which preset tracked sessions follow, its name and copies, and adding a column.
-local function preset_sections(cfg: config.Config): { any }
-	local preset = config.active(cfg)
+local function preset_sections(cfg: config.Config, preset: config.Preset): { any }
+	local suffix = ":" .. scopes[preset.id].id
 	local presets = {}
 	for _, p in cfg.presets do
 		table.insert(presets, {
@@ -484,78 +553,70 @@ local function preset_sections(cfg: config.Config): { any }
 			id = "preset",
 			label = i18n.t("settings.preset.active.label"),
 			hint = i18n.t("settings.preset.active.hint"),
-			control = choice(cfg.activePreset, presets),
+			control = choice(preset.id, presets),
 		},
 		{
-			id = "presetName",
+			id = "presetName" .. suffix,
 			label = i18n.t("settings.preset.name"),
-			control = { k = "text", value = if preset then config.preset_name(preset.id, preset.name) else "" },
+			control = { k = "text", value = config.preset_name(preset.id, preset.name) },
 		},
 		{
-			id = "presetNew",
+			id = "presetNew" .. suffix,
 			label = i18n.t("settings.preset.new.label"),
 			hint = i18n.t("settings.preset.new.hint"),
-			control = { k = "action", act = "row", label = i18n.t("settings.actions.duplicate") },
+			control = { k = "action", label = i18n.t("settings.actions.duplicate") },
 		},
 	}
 	if #cfg.presets > 1 then
 		table.insert(rows, {
-			id = "presetDelete",
+			id = "presetDelete" .. suffix,
 			label = i18n.t("settings.preset.delete"),
-			control = { k = "action", act = "row", label = i18n.t("settings.actions.delete") },
+			control = {
+				k = "action", label = i18n.t("settings.actions.delete"),
+				confirm = i18n.t("settings.pane.delete", { name = config.preset_name(preset.id, preset.name) }),
+			},
 		})
 	end
 	return {
-		{ id = "preset", title = i18n.t("settings.preset.title"), page = "preset", rows = rows },
+		{ id = "preset", title = i18n.t("settings.preset.title"), rows = rows },
 		{
 			id = "add",
-			page = "preset",
 			rows = {
 				{
-					id = "colAdd",
+					id = "colAdd" .. suffix,
 					label = i18n.t("settings.column.add"),
 					hint = i18n.t("settings.column.add_row.hint"),
-					control = { k = "action", act = "row", label = i18n.t("settings.actions.add") },
+					control = { k = "action", label = i18n.t("settings.actions.add") },
 				},
 			},
 		},
 	}
 end
 
--- Every column page of the active preset, in order.
-local function columns_sections(cfg: config.Config): { any }
-	local out: { any } = {}
-	local preset = config.active(cfg)
-	if preset then
-		for i, col in preset.columns do
-			for _, s in column_sections(cfg, i, col, #preset.columns) do
-				table.insert(out, s)
-			end
-		end
+local function update_rows(info: release.Info, now: number): { any }
+	local rows: { any } = {
+		{
+			id = if info.paired then "u:version" else "u:check",
+			label = i18n.t("settings.updates.installed", { version = release.installed(info) }),
+			hint = release.status(info, now),
+			control = if info.paired then { k = "keys", keys = {} }
+				else { k = "action", label = i18n.t("settings.actions.check_now") },
+		},
+	}
+	if info.paired then
+		return rows
 	end
-	return out
-end
-
-local function updates(info: release.Info, now: number): { any }
 	local intervals: { any } = {}
 	for _, i in release.intervals() do
 		table.insert(intervals, { value = i.id, label = i.label })
 	end
-	local rows: { any } = {
-		{
-			id = "u:check",
-			label = i18n.t("settings.updates.installed", { version = release.installed(info) }),
-			hint = release.status(info, now),
-			control = { k = "action", act = "row", label = i18n.t("settings.actions.check_now") },
-		},
-	}
 	local p = info.pending
 	if p and not info.checkout and not info.installing then
 		table.insert(rows, {
 			id = "u:install",
 			label = i18n.t("settings.updates.install.label", { version = p.label }),
 			hint = i18n.t("settings.updates.install.hint"),
-			control = { k = "action", act = "row", label = i18n.t("settings.actions.install") },
+			control = { k = "action", label = i18n.t("settings.actions.install") },
 		})
 	end
 	for _, r in {
@@ -586,19 +647,22 @@ local function updates(info: release.Info, now: number): { any }
 	} :: { any } do
 		table.insert(rows, r)
 	end
+	return rows
+end
+
+local function updates(info: release.Info, now: number): { any }
 	return {
-		{ id = "updates", title = i18n.t("settings.nav.updates"), page = "updates", rows = rows },
+		{ id = "updates", title = i18n.t("settings.nav.updates"), rows = update_rows(info, now) },
 		{
 			id = "omp",
 			title = i18n.t("settings.updates.extension"),
-			page = "updates",
 			rows = {
 				{
 					id = "u:link",
 					label = i18n.t("settings.updates.link"),
-					hint = release.omp_status(info.omp),
-					control = if release.omp_can_link(info.omp)
-						then { k = "action", act = "row", label = i18n.t("settings.actions.link") }
+					hint = release.omp_status(info.omp, info.paired),
+					control = if release.omp_can_link(info.omp, info.paired)
+						then { k = "action", label = i18n.t("settings.actions.link") }
 						else { k = "keys", keys = {} },
 				},
 			},
@@ -611,13 +675,12 @@ local function about(dir: string): { any }
 		{
 			id = "about",
 			title = i18n.t("settings.title"),
-			page = "about",
 			rows = {
 				{ id = "data", label = i18n.t("settings.about.folder"), hint = dir, control = { k = "keys", keys = {} } },
 				{
 					id = "how",
 					label = i18n.t("settings.about.tracking.label"),
-					hint = i18n.t("settings.about.tracking.hint"),
+					hint = i18n.t("tracking.how"),
 					control = { k = "keys", keys = {} },
 				},
 			},
@@ -626,8 +689,11 @@ local function about(dir: string): { any }
 end
 
 local LEADS: { [string]: string } = {
-	general = "settings.lead.general",
-	writer = "settings.lead.writer",
+	general = "tracking.general_lead",
+	tracking = "tracking.lead",
+	writer = "tracking.writer_lead",
+	shortcuts = "tracking.shortcuts_lead",
+	order = "tracking.order_lead",
 	preset = "settings.lead.preset",
 	about = "settings.lead.about",
 	updates = "settings.lead.updates",
@@ -635,12 +701,11 @@ local LEADS: { [string]: string } = {
 
 local function empty_section(page: string): any
 	return {
-		id = "none",
+		id = "none-" .. page,
 		title = i18n.t("settings.empty.title"),
-		page = page,
 		rows = {
 			{
-				id = "wait",
+				id = "wait-" .. page,
 				label = i18n.t("settings.empty.start.label"),
 				hint = i18n.t("settings.empty.start.hint"),
 				control = { k = "keys", keys = {} },
@@ -651,13 +716,13 @@ end
 
 -- The page to show: `page` when it exists, else the preset page for a column that is gone, else General.
 local function resolve(cfg: config.Config?, page: string): string
-	if page == "general" or page == "writer" or page == "updates" or page == "about" then
+	if page == "general" or page == "tracking" or page == "writer" or page == "shortcuts" or page == "updates" or page == "about" then
 		return page
 	end
 	local preset = if cfg then config.active(cfg) else nil
 	if not preset then
 		return "general"
-	elseif page == "preset" then
+	elseif page == "preset" or (page == "order" and #preset.columns > 0) then
 		return page
 	end
 	for _, col in preset.columns do
@@ -668,216 +733,177 @@ local function resolve(cfg: config.Config?, page: string): string
 	return if string.sub(page, 1, 4) == "col:" then "preset" else "general"
 end
 
--- Every section of every page, in nav order.
-local function all_sections(cfg: config.Config?, models: Models, dir: string, upd: release.Info, now: number, ux: Ui): { any }
-	local all: { any } = {}
-	local function add(list: { any })
-		for _, s in list do
-			table.insert(all, s)
-		end
-	end
-	if cfg then
-		add(general(cfg, ux))
-		add(writer(cfg, models))
-		add(preset_sections(cfg))
-		add(columns_sections(cfg))
-	else
-		add({ interface_section(ux) })
-	end
-	add(updates(upd, now))
-	add(about(dir))
-	return all
-end
-
-function settings.view(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number, ux: Ui): Node
+-- Include the other pages so a search or a navigation click never waits for
+-- another round trip. The host still remembers the page for reopen/colAdd.
+function settings.model(cfg: config.Config?, models: Models, st: State, dir: string, upd: release.Info, now: number, ux: Ui): any
 	st.page = resolve(cfg, st.page)
-	local page = st.page
-	local sections: { any } = {}
-	if st.query ~= "" then
-		-- Search spans every page: the prefs kind groups the hits by each section's page.
-		local q = string.lower(st.query)
-		for _, s in all_sections(cfg, models, dir, upd, now, ux) do
-			local rows = {}
-			for _, r in s.rows do
-				local hay = string.lower((r.label or "") .. " " .. (r.hint or "") .. " " .. (s.title or ""))
-				if string.find(hay, q, 1, true) then
-					table.insert(rows, r)
+	local live = if cfg then reconcile(cfg) else nil
+	local pages: { any } = {}
+	local function add(id: string, label: string, group: string, sections: { any }, icon: string?)
+		if next(st.revisions) then
+			for _, section in sections do
+				for _, row in section.rows do
+					row.revision = st.revisions[row.id]
 				end
 			end
-			if #rows > 0 then
-				table.insert(sections, { id = s.id, title = s.title, page = s.page, rows = rows })
-			end
 		end
-	else
-		for _, s in all_sections(cfg, models, dir, upd, now, ux) do
-			if s.page == page then
-				table.insert(sections, s)
-			end
-		end
-		if cfg == nil and page ~= "updates" and page ~= "about" then
-			table.insert(sections, empty_section(page))
-		end
+		table.insert(pages, { id = id, label = label, group = group, icon = icon, lead = i18n.t(LEADS[id] or "settings.lead.column"), sections = sections })
 	end
-	local editing: any = st.editing
-	if editing and editing.draft ~= nil then
-		-- The prefs caret is a UTF-16 offset; drafts here hold BMP text, one unit per code point.
-		editing = { row = editing.row, draft = editing.draft, cursor = editing.cursor }
-	end
-	local board_group = i18n.t("settings.nav.board")
-	local plugin_group = i18n.t("settings.nav.plugin")
-	local pages: { any } = {
-		{ id = "general", label = i18n.t("settings.nav.general"), icon = "sliders", group = board_group },
-		{ id = "writer", label = i18n.t("settings.nav.writer"), icon = "sparkle", group = board_group },
-	}
+	local board = i18n.t("settings.nav.board")
+	local plugin = i18n.t("settings.nav.plugin")
+	add("general", i18n.t("settings.nav.general"), board, if cfg then general(cfg, ux) else { interface_section(ux), empty_section("general") })
+	add("tracking", i18n.t("tracking.title"), board, if cfg then tracking(cfg, ux) else { native_section(ux), empty_section("tracking") })
+	add("writer", i18n.t("settings.nav.writer"), board, if cfg then writer(cfg) else { empty_section("writer") })
+	add("shortcuts", i18n.t("tracking.shortcuts"), board, shortcuts(ux))
 	local preset = if cfg then config.active(cfg) else nil
-	if preset then
-		-- The active preset's columns, each a page of its own, under the preset's name.
+	if cfg and preset then
 		local group = i18n.t("settings.nav.columns_group", { preset = config.preset_name(preset.id, preset.name) })
-		table.insert(pages, { id = "preset", label = i18n.t("settings.nav.preset"), icon = "columns", group = group })
-		for _, col in preset.columns do
-			table.insert(pages, { id = settings.column_page(col), label = config.column_name(col.id, col.label), icon = col.icon, group = group })
+		add("preset", i18n.t("settings.nav.preset"), group, preset_sections(cfg, preset))
+		local order: { any } = {}
+		for i, col in preset.columns do
+			table.insert(order, {
+				id = "c:" .. scopes[preset.id].columns[col.id] .. ":move", label = config.column_name(col.id, col.label),
+				control = { k = "move", value = i, max = #preset.columns },
+			})
+		end
+		if #order > 0 then
+			add("order", i18n.t("tracking.order"), group, { { id = "order", rows = order } })
+		end
+		for i, col in preset.columns do
+			local icon = if table.find(config.ICONS, col.icon) then col.icon else "note"
+			add(settings.column_page(col), config.column_name(col.id, col.label), group, column_sections(preset, i, col), icon)
 		end
 	end
-	table.insert(pages, { id = "updates", label = i18n.t("settings.nav.updates"), icon = "download", group = plugin_group })
-	table.insert(pages, { id = "about", label = i18n.t("settings.nav.about"), icon = "info", group = plugin_group })
-	local lead = LEADS[page]
-	return tern.ui.node("prefs", {
-		key = "prefs",
-		title = i18n.t("settings.title"),
-		pages = pages,
-		page = page,
-		lead = if lead then i18n.t(lead) elseif string.sub(page, 1, 4) == "col:" then i18n.t("settings.lead.column") else nil,
-		focus = st.focus,
-		query = st.query,
-		cursor = if st.query ~= "" and editing == nil then utf8.len(st.query) or #st.query else nil,
-		editing = editing,
-		sections = sections,
-	})
+	add("updates", i18n.t("settings.nav.updates"), plugin, updates(upd, now))
+	add("about", i18n.t("settings.nav.about"), plugin, about(dir))
+	return {
+		page = st.page, pages = pages, live = live, catalogs = if cfg then catalogs(cfg, models) else nil,
+		words = {
+			title = i18n.t("view.settings_title"), search = i18n.t("settings.pane.search"),
+			settings = i18n.t("browser.settings"), analyzed = i18n.t("tracking.analyzed"),
+			saving = i18n.t("tracking.saving"), saved = i18n.t("tracking.saved"), failed = i18n.t("tracking.save_failed"),
+			moveUp = i18n.t("tracking.move_up"), moveDown = i18n.t("tracking.move_down"),
+			clear = i18n.t("settings.pane.clear"), close = i18n.t("settings.pane.close"),
+			results = i18n.t("settings.pane.results"), empty = i18n.t("settings.pane.empty"),
+			choose = i18n.t("settings.pane.choose"), noOptions = i18n.t("settings.pane.no_options"),
+			apply = i18n.t("settings.pane.apply"), reset = i18n.t("settings.pane.reset"),
+			decrease = i18n.t("settings.pane.decrease"), increase = i18n.t("settings.pane.increase"),
+			on = i18n.t("settings.default.on"), off = i18n.t("settings.default.off"),
+			cancel = i18n.t("confirm.cancel"), required = i18n.t("settings.pane.required"),
+			range = i18n.t("settings.pane.range"), pages = i18n.t("settings.pane.pages"),
+			previous = i18n.t("settings.pane.previous"), next = i18n.t("settings.pane.next"),
+		},
+	}
 end
 
--- ---- events ----
+local TYPES: { [string]: string } = {
+	native = "boolean", semantic = "boolean",
+	cardWidth = "choice", cardCustom = "number",
+	trackingMode = "choice", notifyForeground = "boolean", notifyBackground = "boolean", analysisModel = "choice",
+	autoTrack = "scope", keepExited = "boolean", retryExp = "boolean", ["u:auto"] = "boolean",
+	exitedDays = "number", idle = "number", historyK = "number", retries = "number", retryMinutes = "number",
+	language = "choice", settingsView = "choice", openHow = "choice", model = "choice", fallback = "choice",
+	["u:every"] = "choice", ["u:channel"] = "choice", preset = "choice",
+	modelCustom = "text", fallbackCustom = "text",
+	["u:check"] = "action", ["u:install"] = "action", ["u:link"] = "action",
+}
+local PRESET: { [string]: string } = { presetName = "text", presetNew = "action", presetDelete = "delete", colAdd = "action" }
+local COLUMN: { [string]: string } = {
+	label = "text", icon = "choice", source = "choice", method = "choice", command = "text", prompt = "text",
+	commandTemplate = "choice", promptTemplate = "choice", limit = "number", height = "number", position = "number",
+	move = "number", attention = "boolean", remove = "delete",
+}
 
-local function apply(row: string, value: any): Outcome
-	-- Reset sends nil. A malformed selection is not a request to reset.
-	if value ~= nil and ((row == "cardWidth" and width.mode(value) ~= value)
-		or (row == "cardCustom" and not width.valid(value))) then
-		return { kind = "none" }
+local function target(cfg: config.Config?, key: string): (string, string?, string?)
+	if TYPES[key] then
+		return if key == "analysisModel" then "model" else key, TYPES[key], nil
 	end
-	return { kind = "apply", row = row :: string, value = value }
+	local preset = if cfg then config.active(cfg) else nil
+	local scope = if preset then scopes[preset.id] else nil
+	if preset and scope then
+		local name, id = string.match(key, "^(%a+):(%d+)$")
+		if name and PRESET[name] and id == scope.id then
+			return name, PRESET[name], nil
+		end
+		local column, field = string.match(key, "^c:(%d+):(%a+)$")
+		if column and field and COLUMN[field] then
+			for index, col in preset.columns do
+				if scope.columns[col.id] == column then
+					return "c:" .. index .. ":" .. field, COLUMN[field], col.id
+				end
+			end
+		end
+	end
+	return key, nil, nil
 end
 
 function settings.event(st: State, cfg: config.Config?, ev: any): Outcome
-	if ev.ev == "action" and ev.act == "page" and type(ev.value) == "string" then
-		st.query = ""
-		st.page = ev.value
-		st.editing = nil
-		st.focus = nil
-	elseif ev.ev == "action" and ev.act == "close" then
-		if ev.value ~= nil then
-			st.editing = nil
-		else
-			return { kind = "close" }
-		end
-	elseif ev.ev == "action" and ev.act == "row" and type(ev.value) == "string" then
-		if ev.value == "semantic" or ev.value == "native" then return { kind = "none" } end
-		st.editing = nil
-		return apply(ev.value, true)
-	elseif ev.ev == "change" and type(ev.item) == "string" then
-		if (ev.item == "native" or ev.item == "semantic") and ev.value ~= nil and type(ev.value) ~= "boolean" then
+	local key = string.match(ev.key, "^pref%-(.+)$")
+	if key == "page" and ev.ev == "page" then
+		st.page = resolve(cfg, ev.value)
+	elseif key == "close" and ev.ev == "close" then
+		table.clear(st.revisions)
+		return { kind = "close" }
+	elseif key and (ev.ev == "apply" or ev.ev == "reset") then
+		local row, kind, column = target(cfg, key)
+		if not kind then
 			return { kind = "none" }
 		end
-		st.editing = nil
-		st.focus = ev.item
-		return apply(ev.item, ev.value)
-	elseif ev.ev == "activate" and type(ev.item) == "string" then
-		local row: string = ev.item
-		if cfg or row == "cardWidth" or row == "cardCustom" then
-			local editing: Editing = { row = row }
-			if cfg and is_text_row(row) then
-				local text = settings.current(cfg, row)
-				editing.draft, editing.cursor = text, utf8.len(text) or #text
-			end
-			st.focus, st.editing = row, editing
-		end
-	elseif ev.ev == "select" and type(ev.item) == "string" then
-		st.focus = string.match(ev.item, "^([^=]+)") or ev.item
-	end
-	return { kind = "none" }
-end
-
-local function split(s: string, at: number): (string, string)
-	local byte = utf8.offset(s, at + 1) or (#s + 1)
-	return string.sub(s, 1, byte - 1), string.sub(s, byte)
-end
-
-local function printable(key: any): string?
-	if key.ctrl or key.meta then
-		return nil
-	elseif key.name == "space" then
-		return " "
-	elseif key.name == "paste" or key.text then
-		return key.text
-	end
-	return nil
-end
-
--- A key: edits the text row being edited (Enter applies it), else types into the search.
-function settings.key(st: State, key: any): Outcome
-	local e = st.editing
-	if not e or e.draft == nil then
-		local q = st.query
-		if key.name == "escape" then
-			if q ~= "" then
-				st.query = ""
+		local value: any = ev.value
+		if ev.ev == "reset" then
+			if not TYPES[key] or kind == "action" or kind == "text" or row == "preset" then
 				return { kind = "none" }
 			end
-			return { kind = "close" }
-		elseif key.name == "backspace" and q ~= "" then
-			st.query = split(q, (utf8.len(q) or #q) - 1)
-		else
-			local t = printable(key)
-			if t and t ~= "\n" then
-				st.query = q .. t
+			value = nil
+		elseif row == "cardWidth" and width.mode(value) ~= value then
+			return { kind = "none" }
+		elseif row == "trackingMode" and not config.valid_tracking_mode(value) then
+			return { kind = "none" }
+		elseif kind == "scope" then
+			if value == "false" then
+				value = false
+			elseif not cfg or not config.can_auto_track(cfg, value) then
+				return { kind = "none" }
+			end
+		elseif kind == "delete" then
+			if value ~= "confirm" or not cfg or (not column and #cfg.presets <= 1) then
+				return { kind = "none" }
+			end
+			local preset = config.active(cfg) :: config.Preset
+			if column then
+				scopes[preset.id].columns[column] = nil
+			else
+				scopes[preset.id] = nil
+			end
+			value = true
+		elseif kind == "action" then
+			value = true
+		elseif kind == "boolean" then
+			if value ~= "true" and value ~= "false" then
+				return { kind = "none" }
+			end
+			value = value == "true"
+		elseif kind == "number" then
+			value = tonumber(value)
+			if not value or value % 1 ~= 0 or (row == "cardCustom" and not width.valid(value)) then
+				return { kind = "none" }
+			end
+		elseif kind == "text" then
+			value = string.gsub(value, "^%s+", "")
+			value = string.gsub(value, "%s+$", "")
+			if row == "modelCustom" then
+				row = "model"
+			elseif row == "fallbackCustom" then
+				row = "fallback"
 			end
 		end
-		return { kind = "none" }
-	end
-	local draft: string = e.draft
-	local cursor: number = math.clamp(e.cursor or 0, 0, utf8.len(draft) or #draft)
-	local before, after = split(draft, cursor)
-	if key.name == "escape" then
-		st.editing = nil
-		return { kind = "none" }
-	elseif key.name == "enter" and not key.shift then
-		st.editing = nil
-		local value = string.gsub(draft, "^%s+", "")
-		value = string.gsub(value, "%s+$", "")
-		local row = TEXT_TARGET[e.row] or e.row
-		return { kind = "apply", row = row, value = value }
-	elseif key.name == "enter" then
-		draft, cursor = before .. "\n" .. after, cursor + 1
-	elseif key.name == "backspace" and cursor > 0 then
-		local head = split(before, cursor - 1)
-		draft, cursor = head .. after, cursor - 1
-	elseif key.name == "delete" then
-		local _, tail = split(after, 1)
-		draft = before .. tail
-	elseif key.name == "left" then
-		cursor = math.max(0, cursor - 1)
-	elseif key.name == "right" then
-		cursor = math.min(utf8.len(draft) or #draft, cursor + 1)
-	elseif key.name == "home" then
-		cursor = 0
-	elseif key.name == "end" then
-		cursor = utf8.len(draft) or #draft
-	else
-		local t = printable(key)
-		if t then
-			draft, cursor = before .. t .. after, cursor + (utf8.len(t) or #t)
+		-- The host applies the outcome synchronously. A per-editor receipt
+		-- distinguishes a return to the original value from an old refresh.
+		if kind == "text" or kind == "number" then
+			st.revisions[key] = (st.revisions[key] or 0) + 1
 		end
+		return { kind = "apply", row = row, value = value }
 	end
-	e.draft = draft
-	e.cursor = cursor
 	return { kind = "none" }
 end
 

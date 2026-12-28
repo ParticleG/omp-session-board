@@ -5,13 +5,57 @@ local navigation = require("./navigation")
 local summary = require("./summary")
 local toolbar = {}
 type Source = summary.Source
-local TIMEOUT = { timeout_ms = 2500 }
+local TIMEOUT = { timeout_ms = 2000 }
 local VISIT = { timeout_ms = 5000 }
-local VERSION = summary.VERSION
+local VERSION = navigation.VERSION
 
 local function before(a: Source, b: Source): boolean
 	if a.here ~= b.here then return a.here end
 	return a.id < b.id
+end
+
+local function findRow(source: Source, id: string, key: string): any
+	if not source.data then return nil end
+	for _, row in source.data.rows do
+		if row.id == id and row.key == key then return row end
+	end
+	return nil
+end
+
+local function count(n: any, maximum: number): boolean
+	return type(n) == "number" and n >= 0 and n <= maximum and n % 1 == 0
+end
+
+-- Reject a broken projection at its boundary, before it can poison every
+-- subsequent repaint. Empty Luau tables can arrive as JSON objects or arrays.
+local function valid(data: any): boolean
+	if type(data) ~= "table" or type(data.rows) ~= "table" or type(data.sections) ~= "table"
+		or type(data.source) ~= "string" or type(data.partial) ~= "boolean" or not count(data.total, math.huge)
+		or #data.rows > 6 or #data.sections > 6 then return false end
+	-- Working and action may overlap. Only the preview groups are disjoint.
+	for _, k in { "action", "working", "failed", "unfinished", "follow", "analyzed", "untracked" } do
+		if not count(data[k], data.total) then return false end
+	end
+	if not count(data.eligible, data.untracked) then return false end
+	if data.need ~= nil and not count(data.need, data.action) then return false end
+	for _, k in { "semantic", "semanticFailed", "semanticPending", "recaps" } do
+		if not count(data[k], data.eligible) then return false end
+	end
+	if data.semantic + data.semanticFailed + data.semanticPending > data.eligible then return false end
+	local n, classified = 0, 0
+	for i, section in data.sections do
+		if type(i) ~= "number" or type(section) ~= "table" or type(section.id) ~= "string"
+			or not count(section.count, data.total) or not count(section.shown, section.count) then return false end
+		n += section.shown
+		classified += section.count
+	end
+	if n ~= #data.rows or classified > data.total or classified < data.action then return false end
+	for i, row in data.rows do
+		if type(i) ~= "number" or type(row) ~= "table" or type(row.title) ~= "string" or type(row.group) ~= "string"
+			or type(row.reason) ~= "string" or type(row.status) ~= "string" or type(row.age) ~= "string"
+			or (row.key ~= nil and (type(row.id) ~= "string" or type(row.key) ~= "string")) then return false end
+	end
+	return true
 end
 
 local function openFailed(cx: WindowCx)
@@ -21,24 +65,27 @@ end
 local function focusBoard(cx: WindowCx, host: ManagedHost, kind: string, editing: { number }?): boolean
 	local chosen: number? = nil
 	for _, p in cx.session:panes() do
-		if (p.block ~= kind and (p :: any).kind ~= kind) or not table.find(host.panes, p.pane) then continue end
-		if editing then
-			local skip = false
-			for _, pane in editing do
-				if navigation.samePlace(p.pane, host, pane) then skip = true; break end
+		if (p.block == kind or (p :: any).kind == kind) and table.find(host.panes, p.pane) then
+			if editing then
+				local skip = false
+				for _, pane in editing do
+					if navigation.samePlace(p.pane, host, pane) then skip = true; break end
+				end
+				if skip then continue end
 			end
-			if skip then continue end
+			if p.pane == cx.session:focused() then return true end
+			if not chosen or p.pane < chosen then chosen = p.pane end
 		end
-		if p.pane == cx.session:focused() then return true end
-		if not chosen or p.pane < chosen then chosen = p.pane end
 	end
 	if not chosen then return false end
 	cx.layout:focus(chosen)
 	return true
 end
 
-local function newBoard(cx: WindowCx, host: ManagedHost, how: any, kind: string)
-	-- new_block targets the current Host; switch on an empty Host spawns a shell.
+local function showBoard(cx: WindowCx, host: ManagedHost, how: string, kind: string, editing: { number }?)
+	if focusBoard(cx, host, kind, editing) then return end
+	-- new_block always targets the current Host. switch on an empty Host
+	-- would spawn a shell, so never use it to discover a destination.
 	if cx.hosts:current().id ~= host.id then
 		if #host.sessions == 0 then openFailed(cx); return end
 		cx.hosts:switch(host.id)
@@ -49,30 +96,36 @@ local function newBoard(cx: WindowCx, host: ManagedHost, how: any, kind: string)
 	if not pane then openFailed(cx) end
 end
 
-function toolbar.new(api: typeof(tern))
+function toolbar.new(api: typeof(tern), notify: (WindowCx, string, any) -> ())
 	local kind = api.plugin.id .. ".board"
 	local sources: { Source } = {}
 	local byId: { [number]: Source } = {}
 	local active: Source? = nil
-	local serial, click, page = 0, 0, 1
+	local selection, serial, click, page = 0, 0, 0, 1
+	local opening: { source: Source, route: string? }? = nil
+	local jumping: Source? = nil
 	local candidates: navigation.Fileless? = nil
-	local widget: WidgetView? = nil
 
 	local function invalidate(ev: { pane: number })
 		if candidates then candidates[ev.pane] = nil end
 	end
+	local widget: WidgetView = { text = "", tone = "muted" }
 
 	local function repaint()
 		page = math.clamp(page, 1, math.max(1, math.ceil(#sources / summary.PAGE)))
-		local view = summary.aggregate(sources, page)
-		view.command = "plugin." .. api.plugin.id .. ".open"
-		widget = view
+		widget = summary.aggregate(sources, page)
 		api.chrome.refresh()
 	end
 
 	local function cancel()
 		click += 1
 		candidates = nil
+		opening = nil
+		if jumping then
+			jumping.jumping = nil
+			jumping = nil
+			repaint()
+		end
 	end
 
 	local function epoch(): string
@@ -80,8 +133,8 @@ function toolbar.new(api: typeof(tern))
 		return tostring(serial)
 	end
 
-	-- Slot reuse and reconnect replace just one source. A selection change
-	-- cancels navigation, not the independent polls for all attached Hosts.
+	-- Slot reuse and reconnect replace just one source. Other Hosts keep their
+	-- data, in-flight calls and button identities, even across A -> B -> A.
 	local function sync(cx: WindowCx): (boolean, { [number]: ManagedHost })
 		local hosts: { [number]: ManagedHost } = {}
 		local changed = false
@@ -102,46 +155,67 @@ function toolbar.new(api: typeof(tern))
 			table.clear(sources)
 			for _, src in byId do table.insert(sources, src) end
 			table.sort(sources, before)
-			repaint()
 		end
 		local current = byId[cx.hosts:current().id]
 		if current ~= active then
+			if active then notify(cx, active.address or active.name, nil) end
 			active = current
+			selection += 1
 			cancel()
 			changed = true
+		elseif (jumping and byId[jumping.id] ~= jumping) or (opening and byId[opening.source.id] ~= opening.source) then
+			cancel()
 		end
+		if changed then repaint() end
 		return changed, hosts
 	end
 
 	local function request(cx: WindowCx, s: Source)
 		if s.pending or s.connection ~= "connected" or api.now() < s.retryAt then return end
 		s.pending = true
-		local function answered(reply: any, err: any, fresh: WindowCx?)
+		local selected = if s == active then selection else nil
+		cx.hosts:send(s.id, { op = "summary", version = VERSION, reminders = selected ~= nil }, TIMEOUT):next(function(reply, err, fresh)
 			s.pending = false
 			if not fresh then return end
-			sync(fresh)
+			local _, hosts = sync(fresh)
 			if byId[s.id] ~= s then return end
 			local response = not err and type(reply) == "table"
-			local compatible = response and reply.version == VERSION and type(reply.route) == "string" and reply.route ~= ""
-			local data = if compatible and summary.valid(reply.data) then reply.data else nil
-			local status = if data then "ready" elseif response and reply.version ~= VERSION then "mismatch" else "unavailable_host"
+			local compatible = response and reply.version == VERSION and type(reply.route) == "string"
+				and (reply.how == "glimpse" or reply.how == "beside")
+			local data = if compatible and valid(reply.data) then reply.data else nil
+			local status = if data then "ready" elseif response and reply.version ~= VERSION then "mismatch" else "unavailable"
 			local route = if compatible then reply.route else nil
-			local replaced = s.route ~= route or (s.data ~= nil) ~= (data ~= nil)
-			if replaced then s.epoch = epoch() end
+			local replaced = s.route ~= nil and s.route ~= route
+			if replaced or (s.data and not data) then
+				s.epoch = epoch()
+				if jumping == s then cancel() end
+			end
 			s.route = route
-			-- An old Host may not answer this operation at all. Never let a
-			-- failed probe hold up the others or display its previous totals.
-			s.retryAt = if data then 0 else api.now() + (if status == "mismatch" or s.status == status then 60000 else 5000)
+			s.retryAt = if status == "mismatch" then api.now() + 60000 else 0
+			if data and (not s.here or data.source == "") then data.source = s.name end
 			local encoded = if data then api.json.encode(data) else nil
 			if replaced or s.status ~= status or s.encoded ~= encoded then
 				s.data, s.encoded, s.status = data, encoded, status
 				repaint()
 			end
-		end
-		local ok = pcall(function()
-			cx.hosts:send(s.id, { op = "summary", version = VERSION, follow = true }, TIMEOUT):next(answered)
+			-- No answer is not evidence that a previously delivered task went away.
+			if data and selected == selection and s == active then
+				local changes = reply.reminders
+				notify(fresh, s.address or s.name, changes)
+				if changes and changes.claim then
+					fresh.hosts:send(s.id, { op = "ack", version = VERSION, route = route, claim = changes.claim }, TIMEOUT)
+				end
+			end
+			local intent = opening
+			if intent and intent.source == s then
+				opening = nil
+				if compatible and (not intent.route or intent.route == route) then
+					showBoard(fresh, hosts[s.id], reply.how, kind, if type(reply.editing) == "table" then reply.editing else nil)
+				else
+					openFailed(fresh)
+				end
+			end
 		end)
-		if not ok then answered(nil, true, cx) end
 	end
 
 	local function poll(cx: WindowCx)
@@ -149,85 +223,49 @@ function toolbar.new(api: typeof(tern))
 		for _, s in sources do request(cx, s) end
 	end
 
-	-- The shortcut and older Hosts still use open_how, independently of
-	-- summary availability. A card with a route must verify it before opening.
-	local function openSource(cx: WindowCx, s: Source, host: ManagedHost, list: boolean)
-		if s.connection ~= "connected" then openFailed(cx); return end
-		if not list and focusBoard(cx, host, kind, nil) then return end
-		local ok, own = pcall(api.kv.get, "open_how")
-		local fallback = if ok then own else nil
-		if not list and s.here then newBoard(cx, host, fallback, kind); return end
-		local route = if list then s.route else nil
-		local requestId, window, ticket = click, cx:window_key(), s.epoch
-		local function opened(answer: any, err: any, fresh: WindowCx?)
-			if requestId ~= click or not fresh or fresh:window_key() ~= window then return end
-			local _, hosts = sync(fresh)
-			if requestId ~= click or byId[s.id] ~= s or (route and ticket ~= s.epoch) then return end
-			if route and (err or type(answer) ~= "table" or answer.route ~= route or type(answer.editing) ~= "table") then
-				openFailed(fresh)
-				return
-			end
-			local how = if type(answer) == "table" then answer.how else answer
-			local editing = if not err and type(answer) == "table" and type(answer.editing) == "table" then answer.editing else nil
-			-- Without a list of settings panes an old Host can tell us how to
-			-- open a new board, but not which existing board is safe to reuse.
-			if (not list or editing) and focusBoard(fresh, hosts[s.id], kind, editing) then return end
-			newBoard(fresh, hosts[s.id], if how == "beside" or how == "glimpse" then how else fallback, kind)
-		end
-		local asked = pcall(function()
-			cx.hosts:send(s.id, { op = "open_how", list = list, version = if route then VERSION else nil, route = route }, TIMEOUT):next(opened)
-		end)
-		if not asked then opened(nil, true, cx) end
-	end
-
 	local function open(cx: WindowCx)
 		local _, hosts = sync(cx)
 		cancel()
-		if not active then openFailed(cx); return end
-		openSource(cx, active, hosts[active.id], false)
+		local s = active
+		if not s or s.connection ~= "connected" then openFailed(cx); return end
+		if focusBoard(cx, hosts[s.id], kind, nil) then return end
+		opening, s.retryAt = { source = s }, 0
+		request(cx, s)
 	end
 
-	local function offered(id: string, act: string): boolean
-		local view = widget
-		if not view or not view.card then return false end
-		for _, row in view.card do
-			if row.id == id and row.actions and row.actions[1].id == act then return true end
-		end
-		return false
-	end
-
-	-- A poll may reorder the previews while locate is in flight. Check the
-	-- current button for this session, not the old occupant of a row number.
-	local function visible(s: Source, id: string, key: string): boolean
-		if not s.data then return false end
-		for i, row in s.data.rows do
-			if row.id == id and row.key == key then return offered(s.epoch .. ":" .. i, key) end
-		end
-		return false
-	end
-
-	local function go(cx: WindowCx, s: Source, host: ManagedHost, ev: WidgetActionEvent, id: string)
-		local requestId, window, route, ticket = click, cx:window_key(), s.route, s.epoch
-		candidates = navigation.fileless(cx, host, id)
-		cx.hosts:send(s.id, { op = "locate", version = VERSION, route = route, id = id, key = ev.act }, VISIT):next(function(reply, err, fresh)
+	local function go(cx: WindowCx, s: Source, hostAtClick: ManagedHost, row: any)
+		local requestId, window, route = click, cx:window_key(), s.route
+		candidates = navigation.fileless(cx, hostAtClick, row.id)
+		jumping, s.jumping = s, row.id
+		repaint()
+		cx.hosts:send(s.id, { op = "locate", version = VERSION, route = route, id = row.id, key = row.key }, VISIT):next(function(reply, err, fresh)
 			if requestId ~= click then return end
 			local fileless = candidates
 			candidates = nil
+			jumping, s.jumping = nil, nil
+			repaint()
 			if not fresh or fresh:window_key() ~= window then return end
 			local _, hosts = sync(fresh)
-			if requestId ~= click or byId[s.id] ~= s or ticket ~= s.epoch or route ~= s.route or not visible(s, id, ev.act) then return end
+			if requestId ~= click or byId[s.id] ~= s or route ~= s.route or not findRow(s, row.id, row.key) then return end
+			local host = hosts[s.id]
 			local pane: number?, tab: number? = nil, nil
 			if not err and type(reply) == "table" and reply.route == route and type(reply.file) == "string"
 				and type(reply.shared) == "boolean" and type(reply.pane) == "number" then
-				pane, tab = navigation.window_target(fresh, hosts[s.id], id, reply, api.sha256, fileless)
+				pane, tab = navigation.window_target(fresh, host, row.id, reply, api.sha256, fileless)
 			end
-			if not pane or not tab or (reply.shared and not navigation.single(fresh.session:layout(tab), pane)) then
-				fresh:toast("error", i18n.t("widget.unavailable"))
+			if not pane or not tab then
+				fresh:toast("error", i18n.t(if type(reply) == "table" and reply.blocked then "widget.shared_split" else "widget.jump_failed"))
+			elseif reply.shared and not navigation.single(fresh.session:layout(tab), pane) then
+				fresh:toast("error", i18n.t("widget.shared_split"))
 			elseif not pcall(function() fresh.layout:focus(pane) end) or fresh.session:focused() ~= pane or fresh.hosts:current().id ~= s.id then
-				fresh:toast("error", i18n.t("widget.unavailable"))
-			elseif reply.unread == true then
-				fresh.hosts:send(s.id, { op = "visited", version = VERSION, route = route, id = id, key = ev.act, pane = reply.pane }, VISIT)
+				fresh:toast("error", i18n.t("widget.jump_failed"))
+			else
+				fresh:toast("info", i18n.t("widget.located"), row.location or row.title)
+				if reply.unread then
+					fresh.hosts:send(s.id, { op = "visited", version = VERSION, route = route, id = row.id, key = row.key, pane = reply.pane }, VISIT)
+				end
 			end
+			poll(fresh)
 		end)
 	end
 
@@ -235,28 +273,35 @@ function toolbar.new(api: typeof(tern))
 		if ev.widget ~= "board" then return false end
 		local _, hosts = sync(cx)
 		cancel()
-		if not offered(ev.row, ev.act) then cx:toast("error", i18n.t("widget.unavailable")); return true end
-		if ev.act == "next" then
+		if ev.act == "next" and ev.row == "page:" .. page and #sources > summary.PAGE then
 			page = page % math.ceil(#sources / summary.PAGE) + 1
 			repaint()
 			return true
 		end
-		local prefix, index = string.match(ev.row, "^(%d+):(%d+)$")
+		local prefix, id = string.match(ev.row, "^(%d+):(.+)$")
 		local group = string.match(ev.row, "^group%-%a+:(%d+)$")
 		for _, s in sources do
+			if not s.data then continue end
 			if ev.act == "open" and (ev.row == s.epoch or group == s.epoch) then
-				openSource(cx, s, hosts[s.id], true)
+				opening = { source = s, route = s.route }
+				request(cx, s)
 				return true
-			elseif prefix == s.epoch and index and s.data then
-				local row = s.data.rows[tonumber(index) :: number]
-				if row.id and row.key == ev.act then go(cx, s, hosts[s.id], ev, row.id); return true end
+			elseif prefix == s.epoch and id then
+				local row = findRow(s, id, ev.act)
+				if row then go(cx, s, hosts[s.id], row); return true end
 			end
 		end
+		cx:toast("error", i18n.t("widget.jump_failed"))
 		return true
 	end
 
+	local function localNeed(): number
+		local first = sources[1]
+		return if first and first.here and first.data then first.data.need or 0 else 0
+	end
+
 	return { sync = sync, poll = poll, open = open, action = action, invalidate = invalidate,
-		repaint = repaint, render = function() return widget end }
+		repaint = repaint, render = function() return widget end, localNeed = localNeed }
 end
 
 return toolbar

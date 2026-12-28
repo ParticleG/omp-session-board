@@ -174,6 +174,12 @@ function config.valid_tracking_mode(value: any): boolean
 	return value == "basic" or value == "actions" or value == "full"
 end
 
+-- An opt-in belongs to the scope shown by the originating board, not
+-- whatever default another board may have chosen in the meantime.
+function config.can_auto_track(c: Config, scope: any): boolean
+	return scope == c.trackingMode and (scope == "actions" or scope == "full")
+end
+
 local KNOWN = {
 	schema = true, autoTrack = true, keepExited = true, exitedRetentionDays = true, idleAfterMinutes = true, writerModel = true,
 	trackingMode = true, autoTrackActions = true, notifyForeground = true, notifyBackground = true,
@@ -329,7 +335,7 @@ local function unique_id(taken: { [string]: boolean }, base: string): string
 end
 
 -- Applies settings row `row` taking `value`. Returns false for an unknown row.
--- Rows: `trackingMode`, `autoTrack`, `notifyForeground`, `notifyBackground`,
+-- Rows: `trackingMode`, `autoTrack` (displayed scope or false), `notifyForeground`, `notifyBackground`,
 -- `keepExited`, `exitedDays`, `idle`, `model`, `fallback` ("none" clears it),
 -- `historyK` (thousands of tokens), `retries`, `retryMinutes`, `retryExp`, `preset`, `presetName`,
 -- `presetNew`, `presetDelete`, `colAdd`, and `c:<index>:<field>` for a column
@@ -342,9 +348,9 @@ function config.apply(c: Config, row: string, value: any): boolean
 		-- actions-only automatic opt-in to raw data and preset commands.
 		if value == "basic" or (value == "full" and c.trackingMode ~= "full") then c.autoTrack = false end
 		c.trackingMode = value
-	elseif row == "autoTrack" and type(value) == "boolean" then
-		if value and c.trackingMode == "basic" then return false end
-		c.autoTrack = value
+	elseif row == "autoTrack" then
+		if value ~= false and not config.can_auto_track(c, value) then return false end
+		c.autoTrack = value ~= false
 	elseif row == "notifyForeground" and type(value) == "boolean" then
 		c.notifyForeground = value
 	elseif row == "notifyBackground" and type(value) == "boolean" then

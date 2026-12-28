@@ -1,9 +1,48 @@
 --!strict
--- An inspection can finish after the first file announcement from a window.
--- Compare against what was known when it started, not when it returned.
-local agents = require("./agents")
+-- Destructive actions authorize a generation, not all future uses of an id.
+-- The heartbeat changes every 30s on a live session; for a crash it identifies
+-- the last record, and must not change during an exited-session confirmation.
 local board = require("./board")
+local agents = require("./agents")
 local guard = {}
+
+export type Targets = { [string]: string }
+
+function guard.generation(s: board.Session, now: number): string
+	local exit = if board.exited(s, now) then tostring(s.ended or s.heartbeat) else "live"
+	return table.concat({ s.started_at or "", tostring(s.backend_pid), exit, tostring(s.turn),
+		tostring(s.tracking), s.session_file or "" }, "\n")
+end
+
+function guard.exited(sessions: { board.Session }, now: number): (Targets, number)
+	local targets: Targets = {}
+	local n = 0
+	for _, s in sessions do
+		if s.tracking and board.exited(s, now) then
+			targets[s.id] = guard.generation(s, now)
+			n += 1
+		end
+	end
+	return targets, n
+end
+
+function guard.same(expected: Targets, actual: Targets): boolean
+	for id, stamp in expected do
+		if actual[id] ~= stamp then return false end
+	end
+	for id in actual do
+		if not expected[id] then return false end
+	end
+	return true
+end
+
+function guard.running(ids: board.OmpOf): { [string]: boolean }
+	local running: { [string]: boolean } = {}
+	for _, id in ids do
+		if type(id) == "string" then running[id] = true end
+	end
+	return running
+end
 
 export type Evidence = { [number]: { session: string?, file: string?, observed: boolean?, file_digest: string? } }
 

@@ -2,6 +2,7 @@
 -- Focus only a pane listed by this Window, never an ID from the daemon.
 local board = require("./board")
 local navigation = {}
+navigation.VERSION = 3
 
 local function belongs(path: any, id: string): boolean
 	return type(path) == "string" and string.match(path, "_(%x[%x%-]*)%.jsonl$") == id
@@ -9,7 +10,7 @@ end
 
 function navigation.file(s: board.Session, files: { [number]: string }): string?
 	local file = if s.pane then files[s.pane] else nil
-	if not file or not s.omp_id or #s.omp_id > 64 or s.since == "" or not belongs(file, s.omp_id) then return nil end
+	if not file or not s.omp_id or not belongs(file, s.omp_id) then return nil end
 	if s.kind == "board" and file ~= s.session_file then return nil end
 	return file
 end
@@ -22,16 +23,11 @@ function navigation.key(s: board.Session, file: string, client: number, receipt:
 		activity, tostring(s.turn), s.since, s.source_since or "", s.source_activity or "", s.started_at or "", tostring(s.backend_pid) }, "\0")
 end
 
--- The merged pane may be inferred. Only an independently reported pane
--- from the same live backend can vouch for a fileless remote window.
-function navigation.matches(s: board.Session, source: board.Session?, now: number): (boolean, number?)
-	if not source or source.id ~= s.id or source.session_file ~= s.session_file
-		or source.started_at ~= s.started_at or source.backend_pid ~= s.backend_pid
-		or source.turn ~= s.turn or source.since ~= s.source_since or source.activity ~= s.source_activity
-		or board.exited(source, now) then return false, nil end
-	local pid = source.backend_pid
-	local verified = source.pane == s.pane and source.started_at and source.started_at ~= "" and pid and pid > 0
-	return true, if verified then source.pane else nil
+function navigation.matches(s: board.Session, source: board.Session?, now: number): boolean
+	return source ~= nil and source.id == s.id and source.session_file == s.session_file
+		and source.started_at == s.started_at and source.backend_pid == s.backend_pid
+		and source.turn == s.turn and source.since == s.source_since and source.activity == s.source_activity
+		and not board.exited(source, now)
 end
 
 function navigation.unread(s: board.Session, seen: string?, receipt: boolean): boolean
@@ -39,7 +35,7 @@ function navigation.unread(s: board.Session, seen: string?, receipt: boolean): b
 		and (s.activity == "done" or (receipt and s.activity == "idle"))
 end
 
-function navigation.target(tree: any, id: string, file: string, client: number, window: string): (number?, boolean, number?)
+function navigation.target(tree: any, id: string, file: string, client: number, window: string, cli: boolean?): (number?, boolean, number?)
 	if type(tree) ~= "table" or type(tree.panes) ~= "table" or type(tree.sessions) ~= "table"
 		or type(tree.clients) ~= "table" then return nil, false, nil end
 	local connected, shared = false, false
@@ -52,8 +48,9 @@ function navigation.target(tree: any, id: string, file: string, client: number, 
 	local found: number? = nil
 	for _, p in tree.panes do
 		if type(p) ~= "table" or type(p.pane) ~= "number" then return nil, false, nil end
-		if type(p.exited) ~= "number" and belongs(p.omp_session_file, id) then
-			if found or p.hibernated or p.omp_session_file ~= file then return nil, false, nil end
+		-- Match agents.liveInventory: sleeping owners count only for retention.
+		if type(p.exited) ~= "number" and p.hibernated ~= true and belongs(p.omp_session_file, id) then
+			if found or p.omp_session_file ~= file then return nil, false, nil end
 			found = p.pane
 		end
 	end
@@ -76,8 +73,8 @@ function navigation.target(tree: any, id: string, file: string, client: number, 
 			end
 		end
 		if target then
-			-- Tern shares split focus, even when only the requesting window changes tabs.
-			if shared and #target.blocks > 1 then return nil, true, nil end
+			-- Tern shares split focus. A CLI reveal also switches tabs on peers.
+			if shared and (cli or #target.blocks > 1) then return nil, true, nil end
 			return found, shared, target.id
 		end
 	end

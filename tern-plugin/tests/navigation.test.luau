@@ -24,7 +24,7 @@ tree.clients[2].window = "2"
 assert(target() == 3)
 tree.clients[2].window = ""
 table.remove(tree.sessions[1].tabs[1].blocks)
-assert(target() == 3)
+assert(target() == 3 and not nav.target(tree, id, file, 5, "", true))
 tree.sessions[1].tabs[1].id = 42
 local single, isShared, tab = nav.target(tree, id, file, 5, "")
 assert(single == 3 and isShared and tab == 42)
@@ -40,6 +40,21 @@ assert(not target())
 tree.panes[1].hibernated = false
 tree.panes[2] = { pane = 8, omp_session_file = file }
 assert(not target())
+tree.panes[2].hibernated = true
+do
+	local _, _, retained = agents.from_inspect(tree, now)
+	local live, files = agents.liveInventory(tree, retained)
+	local active = board.with_agents({ s }, {}, live, now, true)[1]
+	assert(retained[8] == id and not live[8] and nav.file(active, files) == file)
+	assert(target() == 3 and not nav.target(tree, id, file, 5, "", true), "shared CLI focus is still forbidden")
+	tree.clients[2].window = "2"
+	assert(nav.target(tree, id, file, 5, "", true) == 3, "a sleeping sibling does not compete for Go")
+	tree.clients[2].window = ""
+	tree.panes[2].pane = 3
+	assert(not target(), "conflicting records for the same pane remain ambiguous even when one is asleep")
+	tree.panes[2].pane = 8
+end
+tree.panes[2].hibernated = false
 tree.panes[2].exited = 0
 assert(target() == 3)
 tree.panes[1].omp_session_file = "elsewhere_ab-cd.jsonl"
@@ -132,16 +147,6 @@ cleared.activity = "idle"
 assert(nav.key(cleared, file, 5, true) == key and nav.key(cleared, file, 5, false) ~= key)
 assert(nav.unread(cleared, nil, true) and not nav.unread(cleared, nil, false))
 assert(nav.key(s, file, 6, true) ~= key and nav.matches(cleared, s, now))
-local valid, reported = nav.matches(cleared, s, now)
-assert(valid and reported == 3)
-local inferred = table.clone(cleared)
-inferred.pane = 9
-local same, wrongPane = nav.matches(inferred, s, now)
-assert(same and not wrongPane, "an inferred pane is not an independent witness")
-local legacy = table.clone(s)
-legacy.backend_pid = nil
-local compatible, legacyPane = nav.matches(legacy, legacy, now)
-assert(compatible and not legacyPane, "a file match alone cannot vouch for a fileless window")
 for _, field in { "backend_pid", "started_at", "source_activity" } do
 	local resumedSession: any = table.clone(s)
 	resumedSession[field] = if field == "backend_pid" then 124 else "changed"
@@ -178,8 +183,9 @@ local inactive: { { pane: number, omp_session_file: string, exited: number?, hib
 for _, other in inactive do
 	local staleTree = { panes = { { pane = 3 }, other } }
 	local _, _, retained = agents.from_inspect(staleTree, now)
-	local _, liveFiles = agents.locations(staleTree)
-	local seen = guard.align(retained, liveFiles, prior, prior, digest)
+	local liveIds, liveFiles = agents.liveInventory(staleTree, retained)
+	local seen = guard.align(liveIds, liveFiles, prior, prior, digest)
+	if other.hibernated then assert(retained[4] == id and not liveIds[4]) end
 	local merged = board.with_agents({ s }, rows, seen, now, true)
 	assert(#merged == 1 and not merged[1].pane and not board.can_prune(rows, seen),
 		"an exited or sleeping owner cannot expose a resumed session under pane:3")
@@ -216,6 +222,12 @@ assert(not board.with_agents({ saved }, rows, unresolved, now, true)[1].pane, "n
 local conflict = guard.align(ids, { [3] = "other_ab-cd.jsonl" }, current, current, digest)
 assert(not board.resolved(rows, conflict))
 local aligned = guard.align(ids, files, current, current, digest)
-local settled = board.with_agents({ s }, rows, aligned, now, true)
+local settled = board.with_agents({ s }, rows, aligned, now, true, { [3] = "Default › 2" })
+assert(settled[1].location == "Default › 2")
 assert(#settled == 1 and board.can_prune(rows, aligned) and nav.file(settled[1], files) == file)
+do
+local paths: { agents.Row } = { { pane = 3, state = "idle", alert = false, since = now, cwd = "/work/a\\b" } }
+assert(board.with_agents({}, paths, shell, now, true, nil, false)[1].title == "a\\b")
+assert(board.with_agents({}, paths, shell, now, true, nil, true)[1].title == "b")
+end
 print("all passed")

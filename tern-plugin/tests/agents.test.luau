@@ -5,7 +5,6 @@
 require("./i18n_stub")
 local agents = require("../agents")
 local board = require("../board")
-local navigation = require("../navigation")
 
 local failures = 0
 local function check(name: string, cond: boolean, detail: string?)
@@ -18,6 +17,15 @@ local function check(name: string, cond: boolean, detail: string?)
 end
 
 local T = 1_000_000
+
+local function group_of(model: board.Model, id: string): string?
+	for _, group in model.groups do
+		for _, card in group.cards do
+			if card.session.id == id then return group.id end
+		end
+	end
+	return nil
+end
 
 local function raw(pane: number, state: string, extra: { [string]: any }?): agents.Raw
 	local e: { [string]: any } = extra or {}
@@ -42,6 +50,8 @@ do
 	check("once Tern clears the mark it is idle, since kept", activity(m, 4) == "idle" and m["4"].since == T)
 	check("panes no longer listed are forgotten", m["1"] == nil and m["3"] == nil)
 
+	agents.observe(m, { raw(4, "idle", { alert = true }) }, T + 7)
+	check("an unseen turn entirely between samples has a new stamp", m["4"].since == T + 7)
 	agents.observe(m, { raw(2, "exited") }, T + 8)
 	check("exited has no activity", activity(m, 2) == nil)
 end
@@ -66,7 +76,7 @@ do
 	check("the daemon fallback lists live omp panes only", #list == 2 and list[1].pane == 1 and list[2].pane == 2, tostring(#list))
 	check("the daemon says working or idle", list[1].state == "working" and list[2].state == "idle")
 	check("an idle pane started when it went quiet", quiet[2] == T - 120)
-	check("omp ids come from the session file name", omp_of[1] == "01a1edce-b10e" and omp_of[3] == false and omp_of[4] == "01a1bbbb-0000")
+	check("only live panes supply session identities", omp_of[1] == "01a1edce-b10e" and omp_of[3] == false and omp_of[4] == nil)
 	local m: agents.Memory = {}
 	agents.observe(m, list, T, quiet)
 	check("the fallback has no need-you or done", activity(m, 1) == "working" and activity(m, 2) == "idle")
@@ -78,9 +88,84 @@ do
 	agents.observe(m, { raw(7, "idle", { message = "\n  first line  \nsecond line" }), raw(8, "idle", { message = long }) }, T)
 	check("only the first line of a reply is kept", m["7"].message == "first line")
 	check("a long line is cut by characters", utf8.len(m["8"].message :: string) == agents.HEADLINE_CHARS)
-	local decoded = agents.decode({ schema = agents.SCHEMA, at = T, agents = { { pane = 9, state = "idle", since = T, message = "a\nb", alert = true } } })
-	check("decode keeps only the headline too", decoded["9"].message == "a" and decoded["9"].alert == true)
-	check("decode refuses other schemas", next(agents.decode({ schema = "x", agents = {} })) == nil)
+end
+
+do
+	local feeds: agents.Feeds = {}
+	local first, second = {}, {}
+	agents.observe(first, { raw(4, "idle"), raw(5, "working") }, T)
+	agents.observe(second, { raw(5, "waiting_input"), raw(6, "working") }, T + 1)
+	agents.receive(feeds, "", agents.rows(first), T)
+	agents.receive(feeds, "other", agents.rows(second), T + 1)
+	agents.receive(feeds, "", agents.rows(first), T + 2)
+	local merged = agents.merge(feeds, T + 2) :: { agents.Row }
+	check("overlap keeps the latest state, not a stale heartbeat", #merged == 3
+		and merged[1].pane == 4 and merged[2].state == "waiting_input" and merged[3].pane == 6)
+	agents.receive(feeds, "", {}, T + 3)
+	local left = agents.merge(feeds, T + 3) :: { agents.Row }
+	check("empty report cannot remove another window's rows", #left == 2 and left[1].pane == 5)
+	local empty = agents.merge(feeds, T + agents.STALE_S + 2)
+	check("only the stale window expires", empty ~= nil and #empty == 0)
+	check("no reporting window differs from zero agents", agents.merge(feeds, T + agents.STALE_S + 4) == nil)
+	local _, _, ids = agents.from_inspect({ panes = { { pane = 4, exited = 0, omp_session_file = "old_abcd.jsonl" } } }, T)
+	check("an exited shell is not a target", ids[4] == nil)
+end
+
+do
+	local list, _, ids, valid = agents.from_inspect({ panes = {
+		{ pane = 5, omp_session_file = "first_abcd.jsonl" },
+		{ pane = 5, omp_session_file = "second_cdef.jsonl" },
+		{ pane = -1, omp_session_file = "bad_abcd.jsonl" },
+		{ pane = 1.5, omp_session_file = "bad_cdef.jsonl" },
+	} }, T)
+	check("invalid and contradictory pane evidence cannot create a card or target",
+		not valid and #list == 0 and not next(ids))
+	local _, _, _, empty = agents.from_inspect({ panes = {} }, T)
+	local _, _, _, missing = agents.from_inspect({}, T)
+	check("an empty inspection proves absence; a missing inventory does not", empty and not missing)
+	local panes: { { [string]: any } } = {
+		{ pane = 1, omp_session_file = "" }, { pane = 2, omp_session_file = false }, { pane = 3, exited = 0 },
+	}
+	local _, _, known, complete = agents.from_inspect({ panes = panes }, T)
+	check("non-omp and exited panes do not invalidate inspection",
+		complete and known[1] == false and known[2] == false and known[3] == nil)
+	local _, _, unknown, trusted = agents.from_inspect({ panes = { { pane = 8, omp_session_file = "broken.jsonl" } } }, T)
+	check("a malformed session path cannot prove a pane is non-omp", not trusted and unknown[8] == nil)
+end
+
+do
+	local feeds: agents.Feeds = {}
+	local stamps: agents.Memory = {}
+	local first: agents.Memory = {}
+	local second: agents.Memory = {}
+	local ids: board.OmpOf = { [4] = "omp-a" }
+	local function sample(key: string, window: agents.Memory, now: number): board.Session
+		agents.receive(feeds, key, agents.rows(window), now)
+		local rows = agents.merge(feeds, now) :: { agents.Row }
+		local stable = agents.stabilize(stamps, rows, ids, now)
+		return board.with_agents({}, stable, ids, now, true)[1]
+	end
+	agents.observe(first, { raw(4, "idle", { alert = true }) }, T)
+	local done = sample("first", first, T)
+	local prefs: board.Prefs = { archived = {}, seen = { [done.id] = done.since } }
+	local settings: board.Settings = { keep_exited = true, idle_after_s = 1800 }
+	agents.observe(second, { raw(4, "idle", { alert = true, title = "Updated" }) }, T + 5)
+	local joined = sample("second", second, T + 5)
+	check("a new window cannot reset the age or unread status of a finished turn",
+		joined.since_s == T and joined.title == "Updated" and board.group(joined, prefs, settings, T + 5) == "idle")
+	check("stabilizing does not change the source used to order reports", feeds.second.rows[1].since == T + 5)
+	agents.observe(second, { raw(4, "working") }, T + 6)
+	check("a real transition gets a new stamp", sample("second", second, T + 6).since_s == T + 6)
+	agents.observe(second, { raw(4, "idle", { alert = true }) }, T + 8)
+	local finished = sample("second", second, T + 8)
+	check("the next finished turn is unread", finished.since_s == T + 8 and board.group(finished, prefs, settings, T + 8) == "done")
+	ids[4] = "omp-b"
+	local switched = sample("second", second, T + 9)
+	check("an unchanged pane state cannot date a different session", switched.id == "omp-b" and switched.since_s == T + 9)
+	agents.stabilize(stamps, {}, ids, T + 10)
+	agents.observe(first, {}, T + 10)
+	agents.observe(first, { raw(4, "idle", { alert = true }) }, T + 11)
+	check("a returning session does not inherit a stamp across a gap", sample("first", first, T + 11).since_s == T + 11)
 end
 
 do
@@ -107,10 +192,25 @@ do
 	end
 	check("a session with a state file is not listed twice", #list == 4, tostring(#list))
 	check("an omp agent is keyed by its session id", by["omp-b"] ~= nil and by["omp-b"].kind == "agent")
-	check("a waiting agent carries its question", by["omp-b"].question == "Pick A or B?")
+	check("a prior reply is not a current approval", by["omp-b"].question == "session.waiting_for_you")
 	check("another agent is keyed by pane and has no omp id", by["pane:3"] ~= nil and by["pane:3"].omp_id == nil)
 	check("a state file wins over an agent with its session id", by["omp-a"].kind == "board")
 	check("a stale saved pane: the state file follows its session id", by["omp-a"].pane == 4 and by["omp-a"].activity == "done")
+	local addresses = agents.locations({ sessions = {
+		{ name = "Default", tabs = { { number = 1, name = "Meeting", blocks = { { id = 1 } } } } },
+		{ name = "AstrBot Child", tabs = { { number = 3, name = "Meeting", blocks = { { id = 4 }, { id = 2 } } } } },
+	} })
+	local bound = board.with_agents({ s }, {}, { [1] = false, [4] = s.id }, T, true, addresses)[1]
+	check("a renamed tab in another session is found even between agent reports",
+		bound.pane == 4 and bound.location == "AstrBot Child › 3 · Meeting" and addresses[2] == bound.location)
+	local moved = agents.locations({ sessions = { { name = "Inbox", tabs = { { number = 2, blocks = { { id = 4 } } } } } } })
+	check("moving the tab updates the address without changing the cached file",
+		board.with_agents({ s }, {}, { [4] = s.id }, T, true, moved)[1].location == "Inbox › 2" and not s.location and s.pane == 1)
+	local conflicts: { [string]: board.OmpOf } = { replaced = { [1] = false }, ambiguous = { [1] = s.id, [4] = s.id } }
+	for kind, ids in conflicts do
+		local missing = board.with_agents({ s }, agents.rows(m), ids, T, true, addresses)[1]
+		check(kind .. " binding supplies neither address nor jump", not missing.location and not missing.pane)
+	end
 	check("a stale saved pane: the agent now there keeps its own card", by["pane:1"] ~= nil and by["pane:1"].pane == 1 and by["pane:1"].activity == "working")
 	check("the daemon fallback still fixes the pane, not the state", board.with_agents({ s }, agents.rows(m), { [4] = "omp-a" }, T, false)[1].pane == 4
 		and board.with_agents({ s }, agents.rows(m), { [4] = "omp-a" }, T, false)[1].activity == "idle")
@@ -145,16 +245,22 @@ do
 	check("the state file itself is left as it was", s.activity == "done")
 	agents.observe(m, { raw(11, "idle", { alert = true }) }, T)
 	check("an agreeing state keeps the state file's since", board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1].since == iso)
-	s.activity = "failed"
-	s.pane = 3
-	for _, alert in { true, false } do
-		agents.observe(m, { raw(11, "idle", { alert = alert }) }, T)
-		local failure = board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1]
-		check("failed runs survive the idle or done feed and still follow pane changes",
-			failure.activity == "failed" and failure.since == iso and failure.pane == 11)
-	end
-	agents.observe(m, { raw(11, "working") }, T + 1)
-	check("a new run takes over after a failure", board.with_agents({ s }, agents.rows(m), omp_of, T + 1, true)[1].activity == "working")
+	s.activity = "working"
+	check("a quiet background run does not finish early", board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1].activity == "working")
+	s.activity = "waiting"
+	s.question = "Approve?"
+	local blocked = board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1]
+	check("an outstanding approval wins over an idle pane", blocked.activity == "waiting" and blocked.question == "Approve?")
+	s.activity, s.question, s.message = "failed", nil, "Run stopped with an error"
+	local failed = board.with_agents({ s }, agents.rows(m), omp_of, T, true)[1]
+	check("unread alerts cannot turn an execution failure into a reply", failed.activity == "failed")
+	local request = raw(11, "waiting_input")
+	request.delivery_error = "Cannot deliver prompt"
+	agents.observe(m, { request }, T + 7)
+	local waiting = board.with_agents({ s }, agents.rows(m), omp_of, T + 7, true)[1]
+	check("a Tern delivery wait is not a run error", waiting.activity == "waiting" and waiting.question == request.delivery_error)
+	agents.observe(m, { raw(11, "working") }, T + 8)
+	check("a new run clears the error", board.with_agents({ s }, agents.rows(m), omp_of, T + 8, true)[1].activity == "working")
 end
 
 do
@@ -168,11 +274,14 @@ do
 	check("after a reload, panes not inspected yet get no card", #before == 0)
 	check("ids are not settled before inspect answers", not board.resolved(rows, {}))
 	check("one known pane is not enough", not board.resolved(rows, { [6] = "omp-f" }))
+	agents.observe(m, { raw(6, "idle"), raw(7, "exited") }, T + 1)
+	check("exited panes are not required for coverage or preference pruning",
+		board.can_prune(agents.rows(m), { [6] = "omp-f" }))
 	local omp_of: board.OmpOf = { [6] = "omp-f", [7] = false }
 	check("ids settle once every pane is known", board.resolved(rows, omp_of))
 	local model = board.build(board.with_agents({}, rows, omp_of, T, true), p, settings, T)
-	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and model.groups[10].cards[1].session.id == "omp-f")
-	check("another agent keeps its pane id", model.groups[5].cards[1].session.id == "pane:7")
+	check("a hidden omp agent is still archived after the reload", model.counts.archived == 1 and group_of(model, "omp-f") == "archived")
+	check("another agent keeps its pane id", group_of(model, "pane:7") == "working")
 end
 
 do
@@ -185,78 +294,7 @@ do
 	check("the daemon fallback never prunes", not board.can_prune(nil, omp_of))
 	local p: board.Prefs = { archived = { ["pane:9"] = true }, seen = {} }
 	local model = board.build(board.with_agents({}, window_rows, omp_of, T, true), p, { keep_exited = true, idle_after_s = 1800 }, T)
-	check("the restored non-omp agent is still archived", model.counts.archived == 1 and model.groups[10].cards[1].session.id == "pane:9")
-end
-
-do
-	local panes: { { pane: number, title: string, omp_session_file: string, exited: number?, hibernated: boolean? } } = {
-		{ pane = 8, title = "Build", omp_session_file = "/s/t_abc.jsonl", exited = 0 },
-		{ pane = 9, title = "Build", omp_session_file = "/s/t_def.jsonl" },
-		{ pane = 10, title = "Build", omp_session_file = "/s/t_abc.jsonl" },
-	}
-	local block = { id = 10, live = true, focused = true }
-	local tab = { number = 4, name = "QA", shown = true, blocks = { block } }
-	local session = { name = "Release", shown = false, tabs = { tab } }
-	local clients = {
-		{ conn = 6, window = "", kind = "window" },
-		{ conn = 7, window = "", kind = "window" },
-		{ conn = 8, window = "2", kind = "window" },
-	}
-	local tree = { panes = panes, sessions = { session }, clients = clients }
-	local file = "/s/t_abc.jsonl"
-	local function target(): number?
-		return (navigation.target(tree, "abc", file, 6, ""))
-	end
-	check("Go follows the live session, ignoring the exited and same-name panes", target() == 10)
-	check("preview gives the searchable sidebar name", agents.locations(tree)[10] == "Release › 4 · QA")
-	check("a different window key cannot receive the visit", navigation.target(tree, "abc", file, 8, "") == nil)
-	clients[1].conn = 9
-	check("a reconnect or another client sharing the key is not the sender", target() == nil)
-	clients[1].conn = 6
-	table.insert(tab.blocks, { id = 9, live = true, focused = true })
-	check("a shared split would move another client's focus", target() == nil)
-	clients[2].kind = "remote"
-	check("a remote viewer also shares the selected split", target() == nil)
-	clients[2].kind = "cli"
-	check("an inspector and a different window key do not block a split", target() == 10)
-	clients[1].kind = "remote"
-	check("an unshared remote connection can navigate", target() == 10)
-	table.remove(tab.blocks)
-	block.live = false
-	check("a dead block cannot be visited", target() == nil)
-	block.live = true
-	check("a detached pane cannot be focused", navigation.target({ panes = panes, sessions = {}, clients = clients }, "abc", file, 6, "") == nil)
-	panes[3].hibernated = true
-	check("a frozen or waking pane still has a file but must not be visited", target() == nil)
-	panes[3].hibernated = false
-	panes[3].omp_session_file = "/other/t_abc.jsonl"
-	check("same ID in another window's data directory cannot stand in for the target", target() == nil)
-	panes[3].omp_session_file = file
-	table.insert(panes, { pane = 11, title = "Build", omp_session_file = "/s/t_abc.jsonl" })
-	check("two live owners are ambiguous", target() == nil)
-end
-
-do
-	local m: agents.Memory = {}
-	local agent = raw(10, "working")
-	agent.file_digest = "first"
-	agents.observe(m, { agent }, T)
-	m = agents.decode({ schema = agents.SCHEMA, agents = agents.rows(m) })
-	check("the title's file identity survives the feed", m["10"].file_digest == "first")
-	agent.file_digest = "replacement"
-	agents.observe(m, { agent }, T + 5)
-	check("a new agent in the same pane starts its own activity", m["10"].since == T + 5)
-	local line = string.rep("界", 40000)
-	check("preview cuts a long UTF-8 title at a character boundary", agents.preview(line) == string.rep("界", 159) .. "…")
-	check("preview does not scan through an unbounded whitespace run", agents.preview("A" .. string.rep(" ", 40000) .. "B") == "A")
-end
-
-do
-	local rows: { agents.Row } = { { pane = 1, state = "idle", alert = false, since = T, cwd = "C:\\工作\\项目\\" } }
-	local ids: board.OmpOf = { [1] = false }
-	check("Windows agent titles use the last directory", board.with_agents({}, rows, ids, T, true, true)[1].title == "项目")
-	rows[1].cwd = "/home/u/a\\b"
-	check("POSIX agent titles keep literal backslashes", board.with_agents({}, rows, ids, T, true, false)[1].title == "a\\b")
+	check("the restored non-omp agent is still archived", model.counts.archived == 1 and group_of(model, "pane:9") == "archived")
 end
 
 if failures > 0 then

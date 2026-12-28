@@ -12,6 +12,8 @@
 -- install updates it; running omp sessions keep the old one until restarted.
 -- A copy `tern plugin link` runs from a git checkout is checked but never
 -- replaced: its owner updates it with git.
+-- A paired preview is managed outside Tern. Leave the ordinary copy's KV
+-- records and staging folder untouched, including an interrupted install.
 
 local board = require("./board")
 local extension = require("./extension")
@@ -102,27 +104,37 @@ local function installing(): Installing?
 	return { label = v.label, ref = v.ref, sha = str(v.sha), at = v.at }
 end
 
-function M.prefs(): release.Prefs
-	return release.prefs(kv_get(KV_PREFS))
+-- Identify the running copy once, not a replacement on disk awaiting reload.
+-- Only installed.json marks a preview; Tern's git origin can supply a commit.
+local function metadata(file: string): { [string]: any }?
+	local ok, text = pcall(tern.fs.read, file, 64 * 1024)
+	if not ok then
+		return nil
+	end
+	local decoded, doc = pcall(tern.json.decode, text)
+	return if decoded and type(doc) == "table" then doc else nil
 end
 
--- Where a copy records the commit it was installed from: the updater writes
--- installed.json into each copy it installs, Tern writes .tern-origin.json when
--- it installs from git (the README's install). The omp extension reads the same.
-local COMMIT_FILES = { { file = INSTALLED_FILE, key = "sha" }, { file = ".tern-origin.json", key = "commit" } }
-
--- The commit this copy was installed from, as its files say; nil for a checkout
--- or a copy installed from a folder by hand.
-function M.installed_commit(): string?
-	for _, c in COMMIT_FILES do
-		local ok, text = pcall(tern.fs.read, c.file, 64 * 1024)
-		local decoded, doc = pcall(tern.json.decode, if ok then text else "")
-		local sha = if decoded and type(doc) == "table" then str(doc[c.key]) else nil
-		if sha and string.match(sha, "^%x+$") then
-			return sha
-		end
+local function installation(): (string?, boolean)
+	local installed = metadata(INSTALLED_FILE)
+	local paired = installed ~= nil and installed.preview == "paired"
+	local sha = if installed then str(installed.sha) else nil
+	if sha and string.match(sha, "^%x+$") then
+		return sha, paired
 	end
-	return nil
+	local origin = metadata(".tern-origin.json")
+	local commit = if origin then str(origin.commit) else nil
+	return if commit then string.match(commit, "^%x+$") else nil, paired
+end
+
+local INSTALLED_SHA, PAIRED = installation()
+
+function M.prefs(): release.Prefs
+	return release.prefs(if PAIRED then { every = "off" } else kv_get(KV_PREFS))
+end
+
+function M.installed_commit(): string?
+	return INSTALLED_SHA
 end
 
 -- The commit this copy came from: its checkout's HEAD, else what its files say.
@@ -134,18 +146,19 @@ local function installed_sha(): string?
 end
 
 function M.info(): release.Info
-	local st = state()
-	local inst = installing()
+	local st = if PAIRED then nil else state()
+	local inst = if PAIRED then nil else installing()
 	return {
 		version = board.VERSION,
 		sha = installed_sha(),
+		paired = PAIRED,
 		checkout = checkout,
 		prefs = M.prefs(),
-		checked_at = st.checked_at,
+		checked_at = st and st.checked_at,
 		checking = checking,
-		pending = st.pending,
+		pending = st and st.pending,
 		installing = if inst then inst.label else nil,
-		outcome = st.outcome,
+		outcome = st and st.outcome,
 		omp = extension.state(),
 	}
 end
@@ -188,6 +201,9 @@ end
 
 -- Records how an install went, once this copy is the new one (or never became it).
 function M.finish()
+	if PAIRED then
+		return
+	end
 	local inst = installing()
 	if inst == nil then
 		return
@@ -207,6 +223,9 @@ end
 
 -- Installs the pending update; see the top.
 function M.install()
+	if PAIRED then
+		return
+	end
 	local st = state()
 	local p = st.pending
 	if p == nil or checkout or installing() then
@@ -259,7 +278,7 @@ end
 -- Asks the upstream what is newest; `then_install`: install what it finds
 -- (automatic installs). A check's own failure is kept for the Updates page.
 function M.check(then_install: boolean)
-	if checking or installing() then
+	if PAIRED or checking or installing() then
 		return
 	end
 	local prefs = M.prefs()
@@ -311,17 +330,19 @@ end
 -- A row of the Updates page: `u:every`, `u:channel`, `u:auto` set a preference;
 -- `u:check`, `u:install` and `u:link` act.
 function M.apply(row: string, value: any)
-	if row == "u:check" then
-		-- Windows setup without an explicit Link is read-only. Check for a
-		-- manual registration even if the Git check is already in progress.
-		if tern.runtime.os == "windows" then extension.setup(false) end
+	if row == "u:link" then
+		if value == true then
+			extension.setup(true, PAIRED)
+		end
+		return
+	elseif PAIRED then
+		return
+	elseif row == "u:check" then
+		if tern.runtime.os == "windows" then extension.setup(false, PAIRED) end
 		M.check(false)
 		return
 	elseif row == "u:install" then
 		M.install()
-		return
-	elseif row == "u:link" then
-		if value == true then extension.setup(true) end
 		return
 	end
 	local p = M.prefs()
@@ -364,6 +385,12 @@ function M.start()
 		return
 	end
 	started = true
+	tern.timer(3000, function()
+		extension.setup(false, PAIRED)
+	end)
+	if PAIRED then
+		return
+	end
 	local dir = tern.plugin.dir
 	for _, root in { dir, dir .. "/.." } do
 		if checkout == nil and tern.fs.exists(root .. "/.git") then
@@ -386,9 +413,6 @@ function M.start()
 			M.finish()
 		end)
 	end
-	tern.timer(3000, function()
-		extension.setup(false)
-	end)
 	tern.timer(FIRST_CHECK_MS, tick)
 end
 

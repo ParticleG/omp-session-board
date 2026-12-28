@@ -4,7 +4,7 @@
 -- plugin `omp-session-board`, and an update of this plugin reaches omp because
 -- the link points at the folder updates replace. The host half runs this a few
 -- seconds after it loads, and the Updates page's Link runs it on request
--- (`asked`). On Windows, startup only inspects registrations and Link can
+-- (`asked`). Windows and paired builds only inspect on startup and Link can
 -- only add a missing registration. Regular POSIX installs migrate omp's old
 -- standalone install and link automatically unless the user removed a link we
 -- made (KV_LINKED). A different symlink is replaced only on an explicit Link.
@@ -74,7 +74,7 @@ local function omp(args: { string }, done: (ProcessResult) -> ())
 	run(argv, OMP_ENV, done)
 end
 
-local function linked()
+local function linked(manual: boolean)
 	omp({ "link", DIR }, function(r)
 		running = false
 		if r.status ~= 0 then
@@ -84,7 +84,7 @@ local function linked()
 			set("failed", nil, i18n.t("link.error.link", { detail = why(r, "omp"), command = command }))
 			return
 		end
-		if not WINDOWS then
+		if not manual then
 			pcall(tern.kv.set, KV_LINKED, DIR)
 		end
 		set("ours", DIR)
@@ -125,10 +125,11 @@ end
 
 -- Recheck even after a click: another installer may have registered the
 -- extension since the settings page was drawn.
-function M.setup(asked: boolean)
-	if running or (asked and not release.omp_can_link(link)) then
+function M.setup(asked: boolean, paired: boolean)
+	if running or (asked and not release.omp_can_link(link, paired)) then
 		return
 	end
+	local manual = WINDOWS or paired
 	running = true
 	omp({ "list", "--json" }, function(r)
 		local function no_list()
@@ -155,7 +156,7 @@ function M.setup(asked: boolean)
 			end
 		end
 		if entry == nil then
-			if WINDOWS and not asked then
+			if manual and not asked then
 				running = false
 				set("unlinked", nil, release.link_command(DIR, WINDOWS))
 			elseif not asked and kv_get(KV_LINKED) == DIR then
@@ -163,7 +164,7 @@ function M.setup(asked: boolean)
 				set("removed")
 			else
 				set("missing")
-				linked()
+				linked(manual)
 			end
 			return
 		end
@@ -181,14 +182,16 @@ function M.setup(asked: boolean)
 				set("failed", nil, i18n.t("link.error.resolve", { path = found.path, detail = why(r2, "sh") }))
 			elseif there == here then
 				running = false
-				pcall(tern.kv.set, KV_LINKED, DIR)
+				if not manual then
+					pcall(tern.kv.set, KV_LINKED, DIR)
+				end
 				set(if found.enabled then "ours" else "off", DIR)
-			elseif kind == "link" and asked and link.state == "elsewhere" and link.path == there then
+			elseif kind == "link" and asked and not manual and link.state == "elsewhere" and link.path == there then
 				-- The user chose to replace this very link, not one that appeared
 				-- or changed targets while the settings page was open.
 				set("missing")
-				linked()
-			elseif kind == "link" or (asked and not (link.state == "failed" and link.path == there)) then
+				linked(false)
+			elseif manual or kind == "link" or (asked and not (link.state == "failed" and link.path == there)) then
 				running = false
 				set("elsewhere", there, nil, kind == "link")
 			else
@@ -199,7 +202,7 @@ function M.setup(asked: boolean)
 						set("failed", there, i18n.t("link.error.uninstall", { detail = why(r3, "omp") }))
 						return
 					end
-					linked()
+					linked(false)
 				end)
 			end
 		end)

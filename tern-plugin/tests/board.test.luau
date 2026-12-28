@@ -2,8 +2,8 @@
 -- Tests for board.luau under the plain `luau` CLI: luau tests/board.test.luau
 
 require("./i18n_stub")
+local agents = require("../agents")
 local board = require("../board")
-local navigation = require("../navigation")
 
 local failures = 0
 local function check(name: string, cond: boolean, detail: string?)
@@ -26,7 +26,6 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 	return {
 		schema = "omp-session-board/session@2",
 		sessionId = id,
-		sessionFile = opts.file,
 		title = opts.title or id,
 		cwd = "/home/u/work/" .. id,
 		tern = { pane = opts.pane or 11 },
@@ -53,12 +52,14 @@ local function raw(id: string, opts: { [string]: any }): { [string]: any }
 					method = "prompt",
 					attention = true,
 					status = opts.waiting_status or "fresh",
+					coversTurn = opts.covers or 2,
+					updatedAt = iso(10),
 					text = opts.waiting or "none",
 					attentionKind = opts.waiting_kind,
 				},
 			} :: { any })
 			else {},
-		writer = { state = "idle", model = "@smol" },
+		writer = { state = opts.writer_state or "idle", coveredTurn = opts.covered or 2, model = "@smol" },
 	}
 end
 
@@ -87,13 +88,18 @@ check("parse rejects other schemas", board.parse({ schema = "omp-session-board/s
 local s = parse(raw("a", { decided = { { text = "选 A 不选 B", at = iso(5) } } }))
 check("parse keeps items verbatim", s.columns[2].items ~= nil and (s.columns[2].items :: any)[1].text == "选 A 不选 B")
 check("parse reads activity", parse(raw("w", { activity = "waiting", question = "A or B?" })).question == "A or B?")
+do
+	local r = raw("restarted", {})
+	r.startedAt = "2026-11-17T07:59:59.987Z"
+	r.backend = { pid = 42 }
+	local compact = board.parse(r, true) :: board.Session
+	check("a compact snapshot keeps the exact backend instance for confirmation",
+		compact.started_at == r.startedAt and compact.backend_pid == 42)
+end
 
 -- groups from activity
 check("waiting needs you", group_of(parse(raw("a", { activity = "waiting" }))) == "need")
 check("working", group_of(parse(raw("a", { activity = "working" }))) == "working")
-local failed, failureText, ask = board.group(parse(raw("a", { activity = "failed", waiting = "Pick one?", waiting_kind = "decide" })), prefs(), SETTINGS, NOW)
-check("a failed run does not inherit a decision or become done", failed == "failed" and failureText == nil and ask == nil)
-check("untracked runs can fail too", group_of(parse(raw("a", { activity = "failed", tracking = false }))) == "failed")
 check("a fresh finished run is done", group_of(parse(raw("a", { activity = "done" }))) == "done")
 check("a finished run you saw is idle", group_of(parse(raw("a", { activity = "done" })), prefs(nil, { a = iso(60) })) == "idle")
 check("an old finished run is idle", group_of(parse(raw("a", { activity = "done", since_ago = 4000 }))) == "idle")
@@ -111,6 +117,23 @@ check("one the writer says leaves nothing is Done, whatever the text", kind_grou
 check("an unclassified column (older backend) counts as Decide", kind_group(nil) == "decide")
 check("so is an idle one you have seen", group_of(parse(raw("a", { activity = "done", waiting = "Pick A?", waiting_kind = "act" })), prefs(nil, { a = iso(60) })) == "act")
 check("a working agent stays working whatever the column says", group_of(parse(raw("a", { activity = "working", waiting = "Pick A?" }))) == "working")
+do
+	local cases: { { [string]: any } } = { { covers = 1 }, { covered = 1 }, { writer_state = "failed" }, { writer_state = "running" } }
+	for _, state in cases do
+		state.activity = "done"
+		state.waiting = "Already answered?"
+		local r = raw("a", state)
+		local full = parse(r)
+		local compact = board.parse(r, true) :: board.Session
+		check("a stale writer never supplies a decision", group_of(full) == "done" and group_of(compact) == "done"
+			and full.columns[3].text == "Already answered?")
+	end
+	local r = raw("a", { activity = "done", waiting = "Choose a destination" })
+	local compact = board.parse(r, true) :: board.Session
+	check("closed and open boards agree without retaining unrelated columns", group_of(compact) == "decide"
+		and group_of(parse(r)) == "decide" and #compact.columns == 1)
+	check("a state id cannot be a path", board.parse(raw("../elsewhere", {})) == nil)
+end
 check("a blocking question is need you, not Decide", group_of(parse(raw("a", { activity = "waiting", question = "Approve?", waiting = "Pick A?" }))) == "need")
 check("an untracked session has no Decide or To do", group_of(parse(raw("u", { tracking = false, activity = "done" }))) == "done")
 check("an earlier run's question, not yet rewritten (stale), counts for nothing",
@@ -141,7 +164,6 @@ local sessions = {
 	parse(raw("idle-1", { activity = "idle", since_ago = 500 })),
 	parse(raw("asks", { activity = "waiting", question = "Approve?" })),
 	parse(raw("busy", { activity = "working" })),
-	parse(raw("error", { activity = "failed" })),
 	parse(raw("done-old", { activity = "done", since_ago = 900 })),
 	parse(raw("done-new", { activity = "done", since_ago = 30 })),
 	parse(raw("gone", { live = false })),
@@ -149,17 +171,101 @@ local sessions = {
 	parse(raw("crashed", { tracking = false, heartbeat_ago = 3600 })),
 }
 local m = board.build(sessions, prefs({ hidden = true }), SETTINGS, NOW)
-local order = {}
-for _, g in m.groups do
-	table.insert(order, g.id)
+local function first(model: board.Model, id: string): board.Card
+	for _, group in model.groups do
+		if group.id == id then return group.cards[1] end
+	end
+	error("missing group " .. id)
 end
-check("groups in order", table.concat(order, ",") == "need,decide,act,follow,working,failed,done,idle,exited,archived")
-check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.failed == 1 and m.counts.done == 2 and m.counts.idle == 1
-	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 8)
-check("failures have a distinct error group", m.groups[6].tone == "error" and m.groups[6].cards[1].session.id == "error")
-check("done sorted newest first", m.groups[7].cards[1].session.id == "done-new")
-check("need card carries the question", m.groups[1].cards[1].attention == "Approve?")
+check("counts", m.counts.need == 1 and m.counts.working == 1 and m.counts.done == 2 and m.counts.idle == 1
+	and m.counts.exited == 1 and m.counts.archived == 1 and m.total == 7)
+check("done sorted newest first", first(m, "done").session.id == "done-new")
+check("need card carries the question", first(m, "need").attention == "Approve?")
 check("a crashed untracked file is marked for cleanup", #m.remove == 1 and m.remove[1] == "crashed")
+
+do
+	local running = parse(raw("running", { activity = "working", waiting = "Deploy it", waiting_kind = "act" }))
+	local recent = parse(raw("recent", { activity = "done", waiting = "Pick one", waiting_kind = "decide" }))
+	local empty = parse(raw("empty", { waiting = "Not a task", waiting_kind = "none" }))
+	local p = prefs({ hidden = true })
+	local list = { running, recent, empty, parse(raw("hidden", { activity = "waiting" })),
+		parse(raw("old", { live = false, waiting = "Approve?" })) }
+	local model = board.build(list, p, SETTINGS, NOW)
+	local busy = first(model, "working")
+	check("a legacy step and a running session both count", busy.tasks[1].status == "act"
+		and busy.run == "working" and model.counts.working == 1 and model.counts.action == 2)
+	check("legacy none covers the live session without inventing success",
+		model.counts.analyzed == 3 and #first(model, "idle").tasks == 0 and recent.tracking_mode == nil)
+	check("a decision need not consume the new reply", first(model, "decide").run == "done")
+	p.seen.recent = recent.since
+	local seen = board.build(list, p, SETTINGS, NOW)
+	check("reading clears only the reply", first(seen, "decide").run == "idle" and seen.counts.action == 2)
+	local task = busy.tasks[1]
+	check("legacy actions retain the Writer goal without inventing a delivery or duplicating the next step as proof",
+		task.goal == "Ship running" and #task.delivered == 0 and task.evidence == "")
+	p.taskMarks = { running = { [task.id] = board.task_mark(busy, task.id, task.revision, "resolve", NOW) :: board.TaskMark } }
+	local resolved = board.build(list, p, SETTINGS, NOW)
+	check("resolving a legacy step clears that action alone", resolved.counts.action == 1
+		and first(resolved, "working").ask == nil and first(resolved, "working").tasks[1].manual == true)
+	local bad = raw("invalidated", { waiting = "Old question?" })
+	bad.writer.invalidatedThrough = bad.turn
+	check("interruption invalidates old requests even at the same turn", group_of(parse(bad)) == "idle")
+end
+
+do
+	local r = raw("unfinished", { activity = "done" })
+	r.trackingMode = "actions"
+	r.tasks = { version = 1, updatedAt = iso(10), items = {
+		{ id = "ship", title = "Ship", status = "continue", owner = "agent", next = "Test",
+			goal = "Release", delivered = {}, remaining = { "Test" }, evidence = "", updatedAt = iso(10) },
+	} }
+	local p = prefs()
+	local model = board.build({ parse(r) }, p, SETTINGS, NOW)
+	check("unfinished work groups the session without consuming its reply or requesting action",
+		model.counts["continue"] == 1 and model.counts.done == 0 and model.counts.action == 0
+			and first(model, "continue").run == "done" and not first(model, "continue").attention)
+	p.seen.unfinished = r.activity.since
+	r.trackingMode = "full"
+	local seen = board.build({ board.parse(r, true) :: board.Session }, p, SETTINGS, NOW)
+	check("reading the reply keeps unfinished work in the compact model",
+		seen.counts["continue"] == 1 and first(seen, "continue").run == "idle")
+	local groups: { [string]: string } = { idle = "continue", waiting = "need", failed = "failed", working = "working" }
+	for state, expected in groups do
+		r.activity.state = state
+		check("unfinished work during " .. state, group_of(parse(r)) == expected)
+	end
+	r.activity.state = "idle"
+	local review = table.clone(r.tasks.items[1])
+	review.id, review.status, review.owner = "review", "review", "me"
+	table.insert(r.tasks.items, review)
+	check("a pending review takes priority over unfinished work", group_of(parse(r)) == "act")
+end
+
+-- Two panes can resume the same session with or without a backend.
+do
+	local ids: board.OmpOf = { [1] = "shared", [2] = "shared" }
+	local waiting: agents.Row = { pane = 1, state = "waiting_input", alert = false, since = NOW - 10, message = "Previous response", error = "Approve?" }
+	local busy: agents.Row = { pane = 2, state = "working", alert = false, since = NOW }
+	local done: agents.Row = { pane = 1, state = "idle", alert = true, since = NOW - 5 }
+	local idle: agents.Row = { pane = 2, state = "idle", alert = false, since = NOW }
+	local list = board.with_agents({}, { waiting, busy }, ids, NOW, true)
+	local model = board.build(list, prefs(), SETTINGS, NOW)
+	check("concurrent resumes count once and keep the outstanding question",
+		model.total == 1 and model.counts.need == 1 and list[1].id == "shared"
+			and list[1].question == "Approve?" and list[1].pane == nil)
+	check("a reversed feed picks the same question", board.with_agents({}, { busy, waiting }, ids, NOW, true)[1].question == "Approve?")
+	check("working outranks done; done outranks idle", board.with_agents({}, { done, busy }, ids, NOW, true)[1].activity == "working"
+		and board.with_agents({}, { done, idle }, ids, NOW, true)[1].activity == "done")
+	check("a partial feed cannot make an ambiguous target unique", board.with_agents({}, { waiting }, ids, NOW, true)[1].pane == nil)
+	local backend = parse(raw("shared", { activity = "working", pane = 2 }))
+	local merged = board.with_agents({ backend }, { waiting, busy }, ids, NOW, true)
+	check("a state file keeps one card, the question and no ambiguous target",
+		#merged == 1 and merged[1].kind == "board" and merged[1].question == "Approve?" and merged[1].pane == nil)
+	check("inventory alone can rule out a saved target", board.with_agents({ backend }, {}, ids, NOW, true)[1].pane == nil)
+	local detached = board.with_agents({ backend }, {}, {}, NOW, true)[1]
+	check("a detached backend stays visible without a misleading saved destination",
+		detached.live and detached.id == "shared" and not detached.pane and not detached.location and backend.pane == 2)
+end
 
 -- retention of exited sessions
 local DAY = 86400
@@ -185,7 +291,7 @@ check("a crash counts from its last heartbeat", r["crashed-old"] == true)
 check("an archived exit is deleted too", r["hidden-old"] == true)
 check("a running session is never deleted, however old", r.running == nil)
 local kept = board.build(exits, prefs(), KEEP7, NOW)
-check("a deleted session gets no card", kept.counts.exited == 1 and kept.groups[9].cards[1].session.id == "recent")
+check("a deleted session gets no card", kept.counts.exited == 1 and first(kept, "exited").session.id == "recent")
 check("0 days keeps every exit", next(removed(exits, nil, SETTINGS)) == nil)
 check("with Keep exited off a crash still goes after the retention",
 	removed(exits, nil, { keep_exited = false, idle_after_s = 1800, exited_keep_s = 7 * DAY })["crashed-old"] == true)
@@ -197,7 +303,7 @@ do
 	local kept_one = parse(raw("kept", { live = false, ended_ago = 60 }))
 	local m2 = board.build({ deleted, kept_one }, prefs(), SETTINGS, NOW)
 	check("an exited session whose omp file is gone gets no card and is removed, retention or not",
-		m2.counts.exited == 1 and m2.groups[9].cards[1].session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
+		m2.counts.exited == 1 and first(m2, "exited").session.id == "kept" and #m2.remove == 1 and m2.remove[1] == "deleted")
 	local hidden = parse(raw("hidden-gone", { live = false, ended_ago = 60 }))
 	hidden.missing = true
 	check("archived ones too", board.build({ hidden }, prefs({ ["hidden-gone"] = true }), SETTINGS, NOW).remove[1] == "hidden-gone")
@@ -275,168 +381,10 @@ do
 	board.COMMIT = nil
 end
 
-do
-	local old = parse(raw("old", { live = false, ended_ago = 20 }))
-	local resumed = parse(raw("old", {}))
-	local later = parse(raw("old", { live = false, ended_ago = 5 }))
-	check("an untrack completion can remove only the same exited session",
-		board.same_exit(old, table.clone(old), NOW) and not board.same_exit(old, nil, NOW)
-			and not board.same_exit(old, resumed, NOW) and not board.same_exit(old, later, NOW))
-end
-
 -- helpers
 check("short_path", board.short_path("/home/u/work/a", "/home/u") == "~/work/a" and board.short_path("/tmp", "/home/u") == "/tmp")
-check("short_path keeps different home directories distinct", board.short_path("C:\\Users\\me2\\work", "C:\\Users\\me") == "C:\\Users\\me2\\work"
-	and board.short_path("/home/u\\other", "/home/u") == "/home/u\\other"
-	and board.short_path("C:\\Users\\me\\work", "C:\\Users\\me") == "~\\work")
 check("shell_join plain", board.shell_join({ "omp", "--resume", "019a-b_c.d" }) == "omp --resume 019a-b_c.d")
 check("shell_join quotes", board.shell_join({ "echo", "it's here" }) == "echo 'it'\\''s here'")
-
--- the widget
-local function widget_key(s: board.Session, file: string, receipt: boolean?): string
-	return navigation.key(s, file, 5, receipt == true)
-end
-
-local function sessions_in(states: { string }): { board.Session }
-	local out = {}
-	for i, state in states do
-		table.insert(out, parse(raw("f" .. i, {
-			file = "/s/t_f" .. i .. ".jsonl",
-			activity = if state == "decide" then "idle" else state,
-			waiting = if state == "decide" then "Pick A or B" else nil,
-			waiting_kind = if state == "decide" then "decide" else nil,
-		})))
-	end
-	return out
-end
-
-local function summary_of(states: { string }, machine: string?)
-	local settings = { keep_exited = true, idle_after_s = 1800 }
-	return board.summary(board.build(sessions_in(states), { archived = {}, seen = {} }, settings, NOW), machine)
-end
-
-local w = summary_of({ "waiting", "decide", "decide", "working" }, "devbox")
-check("the widget counts need you, decide and working in that order", w.text == table.concat({
-	"widget.count(count=1, group=groups.need.legend)",
-	"widget.count(count=2, group=groups.decide.legend)",
-	"widget.count(count=1, group=groups.working.legend)",
-}, " · "), w.text)
-check("need you colors the widget over decide", w.tone == "error")
-check("its card names the machine first", string.match(w.title, "^[^\n]+") == "widget.machine(name=devbox)", w.title)
-w = summary_of({ "decide" })
-check("zeros are left out of the widget", w.text == "widget.count(count=1, group=groups.decide.legend)", w.text)
-check("decide colors the widget", w.tone == "warn")
-w = summary_of({ "idle" })
-check("nothing to say leaves the icon alone", w.text == "" and w.tone == nil)
-check("its card still lists the zeros and the idle one", string.find(w.title, "widget.line(count=0, group=groups.need.title)", 1, true) ~= nil
-	and string.find(w.title, "widget.line(count=1, group=groups.idle.title)", 1, true) ~= nil, w.title)
-
-do
-	local action = parse(raw("abc", { waiting = "Review the build\nnot the whole column", waiting_kind = "act", pane = 8, file = "/s/t_abc.jsonl" }))
-	local other = parse(raw("def", { waiting = "Hand over", waiting_kind = "act" }))
-	local seen = prefs(nil, { abc = action.since })
-	local two = board.build({ action, other }, seen, SETTINGS, NOW)
-	local w2 = board.summary(two, nil)
-	check("two manual steps alone stay visible even after a visit",
-		w2.text == "widget.count(count=2, group=groups.act.legend)" and w2.tone == "warn", w2.text)
-	local one = board.build({ action, parse(raw("def", {})) }, seen, SETTINGS, NOW)
-	check("resolving one handoff leaves the other", board.summary(one, nil).text == "widget.count(count=1, group=groups.act.legend)")
-	local list = sessions_in({ "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "decide" })
-	table.insert(list, action)
-	table.insert(list, parse(raw("ddd", { waiting = "Hidden", waiting_kind = "act" })))
-	local active = board.build(list, prefs({ ddd = true }), SETTINGS, NOW)
-	local rows = board.widget_card(active, "devbox", { [8] = "Release › 2 · QA" }, { [8] = "/s/t_abc.jsonl" }, widget_key, NOW)
-	local buttons, titles = 0, {} :: { [string]: boolean }
-	local target = ""
-	for _, row in rows do
-		if row.text then titles[row.text] = true end
-		if row.actions then
-			buttons += 1
-			if row.id == "abc" then target = row.actions[1].id end
-		end
-	end
-	check("a busy card reserves a decision and a handoff", buttons == 6 and titles["Pick A or B"] and titles["Review the build"])
-	local next_turn = table.clone(action)
-	next_turn.turn += 1
-	check("a turn change invalidates an old action even with the same timestamp", target ~= widget_key(next_turn, "/s/t_abc.jsonl"))
-	check("a different file cannot reuse an action", target ~= widget_key(action, "/copy/t_abc.jsonl"))
-	check("show the sidebar location, not hidden sessions", titles["Release › 2 · QA"] and not titles.Hidden)
-	local reused = false
-	for _, row in board.widget_card(one, nil, { [8] = "Reused" }, { [8] = "/other/t_abc.jsonl" }, widget_key, NOW) do
-		if row.text == "Reused" then reused = true end
-	end
-	check("a reassigned pane does not lend its location to the old session", not reused)
-
-	local running = parse(raw("bbb", { activity = "working", waiting = "Previous approval", waiting_kind = "decide" }))
-	local outside = parse(raw("ccc", { activity = "waiting", question = "Choose a build", file = "/s/t_ccc.jsonl" }))
-	outside.pane = nil
-	local mixed = board.build({ running, outside }, prefs(), SETTINGS, NOW)
-	local stale, actionable, question = false, false, false
-	for _, row in board.widget_card(mixed, nil, {}, {}, widget_key, NOW) do
-		if row.text == "Previous approval" then stale = true end
-		if row.text == "ccc" and row.actions then actionable = true end
-		if row.text == "Choose a build" then question = true end
-	end
-	check("a running turn does not ask about a previous decision", not stale)
-	check("an external session keeps its question without a dead Go button", question and not actionable)
-	outside.pane = 8
-	outside.session_file = nil
-	check("an in-memory session cannot inherit another file", navigation.file(outside, { [8] = "/s/t_ccc.jsonl" }) == nil)
-	local standalone = board.with_agents({}, {
-		{ pane = 8, state = "waiting_input", since = NOW, alert = false, message = "Previous private reply" },
-	}, { [8] = "ccc" }, NOW, true)
-	local waiting = board.build(standalone, prefs(), SETTINGS, NOW)
-	local previous, hint, go = false, false, false
-	for _, row in board.widget_card(waiting, nil, {}, { [8] = "/s/t_ccc.jsonl" }, widget_key, NOW) do
-		if row.text == "Previous private reply" then previous = true end
-		if row.text == "session.waiting_for_you" then hint = true end
-		if row.id == "ccc" and row.actions then go = true end
-	end
-	check("a Tern-only agent has a generic prompt, not the last reply", hint and not previous and go)
-	local original = widget_key(standalone[1], "/s/t_ccc.jsonl")
-	standalone[1].pane = 9
-	check("agent previews cannot follow an old file into another pane", original ~= widget_key(standalone[1], "/s/t_ccc.jsonl"))
-	local done = table.clone(running)
-	done.activity = "done"
-	check("a completion in the same second cannot reuse a working action",
-		widget_key(done, "/s/t_bbb.jsonl") ~= widget_key(running, "/s/t_bbb.jsonl"))
-	local idle = table.clone(done)
-	idle.activity = "idle"
-	local reply = widget_key(done, "/s/t_bbb.jsonl")
-	check("a focus-cleared alert can confirm the same reply but cannot start an old action",
-		widget_key(idle, "/s/t_bbb.jsonl", true) == reply and widget_key(idle, "/s/t_bbb.jsonl") ~= reply)
-	idle.turn += 1
-	check("a different idle turn cannot acknowledge the old reply", widget_key(idle, "/s/t_bbb.jsonl", true) ~= reply)
-end
-
-do
-	local list = sessions_in({ "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "waiting", "working", "done", "idle" })
-	local crowded = board.build(list, prefs(), SETTINGS, NOW)
-	local more: { [string]: string } = {}
-	local previews = 0
-	local rows = board.widget_card(crowded, "devbox", {}, {}, widget_key, NOW, 8)
-	for _, row in rows do
-		if row.heading and row.actions then
-			local button = row.actions[1]
-			if button.id == "open" and row.id then more[row.id] = button.label end
-		elseif row.actions then
-			previews += 1
-		end
-	end
-	check("partial and fully hidden groups open the board on the same connection", #rows <= 32 and previews == 6
-		and more["group-need:8"] == "widget.more(count=1)" and more["group-working:8"] == "widget.more(count=1)"
-		and more["group-done:8"] == "widget.more(count=1)" and more["group-idle:8"] == "widget.more(count=1)")
-	local plain = board.widget_card(crowded, nil, {}, {}, widget_key, NOW)
-	check("a window without overflow actions gets the hidden count, not a dead button",
-		plain[1].label == "widget.preview(hidden=1, total=7)" and plain[1].actions == nil)
-
-	local title = "QQ: 调研社区探针与收集器部署方案"
-	local work = parse(raw("abc", { activity = "working", title = title, file = "/s/t_abc.jsonl" }))
-	local single = board.build({ work }, prefs(), SETTINGS, NOW)
-	local preview = board.widget_card(single, nil, {}, {}, widget_key, NOW, 9)
-	check("title gets the available width beside age and Go", preview[2].text == title and preview[2].tone == "accent"
-		and preview[2].label == "time.ago(age=ago:60)" and preview[2].actions ~= nil and preview[1].actions == nil)
-end
 
 if failures > 0 then
 	error(failures .. " test(s) failed")

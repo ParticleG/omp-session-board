@@ -1,12 +1,19 @@
 --!strict
--- One cache per Host, shared by every board and widget. Only the worker's
--- opaque decisions and the user's per-answer dismissals survive a reload.
+-- The Host owns this cache, including for already-running pre-upgrade sessions.
+-- Never amend an omp snapshot or persist suggestions, assistant text or recaps.
 local board = require("./board")
-local followups = {}
+local guard = require("./guard")
+local i18n = require("./i18n")
+local progress = require("./progress")
 
+local followups = {}
+type Hint = {
+	kind: string, at: string, anchor: string, reason: string, historical: boolean,
+	recap: string?, prediction: string?,
+}
 type Entry = {
-	key: string, due: number?, since: number, started: number, retry: boolean?, hint: board.Hint?,
-	analysis: ("pending" | "unavailable")?, pendingSince: number?, job: string?, modelRetry: number?,
+	key: string, due: number?, hint: Hint?, recap: boolean?, retry: boolean?, since: number, started: number,
+	semantic: boolean?, pendingSince: number?, job: string?, dispatched: boolean?, retriedModel: boolean?, localOnly: boolean?,
 	resolvedModel: string?,
 }
 type Batch = { [string]: Entry }
@@ -20,121 +27,153 @@ export type Worker = { model: string, run: ({ Job }, ({ string }?) -> ()) -> (),
 type Request = { id: string, path: string, localOnly: boolean?, probeRole: boolean? }
 type Read = ({ Request }, (any) -> ()) -> ()
 local KINDS: { [string]: boolean } = { reply = true, choice = true, resume = true, check = true }
-local DECISIONS: { [string]: string } = {
-	reply = "reply", choice = "choice", review = "check", unfinished = "resume", next = "next",
-	waiting = "waiting", done = "done", handoff = "handoff", unclear = "unclear",
-}
+local OWNERS: { [string]: string } = { act = "me", ["continue"] = "agent", external = "external", completed = "none", unknown = "none" }
 
--- One revision per conversation. Evict by answer time only on a new
--- dismissal, never during scans or just because a backend disappeared.
-function followups.dismiss(marks: { [string]: string }, id: string, revision: string)
-	if not marks[id] then
-		local count = 0
-		local oldest: string?, earliest: string? = nil, nil
-		for other, mark in marks do
-			count += 1
-			local at = string.match(mark, "^[^:]+:(.*)$") or ""
-			if not earliest or at < earliest then oldest, earliest = other, at end
-		end
-		if count >= 512 and oldest then marks[oldest] = nil end
+-- A native disposition belongs to an answer, not to a transient backend
+-- snapshot. Bound retained entries without evicting Writer tasks.
+type Marks = { [string]: board.TaskMark }
+function followups.marked(marks: Marks, now: number): boolean
+	local mark = marks.native
+	return type(mark) == "table" and type(mark.revision) == "string" and string.sub(mark.revision, 1, 7) == "native:"
+		and (mark.action ~= "later" or (type(mark.untilAt) == "number" and mark.untilAt > now))
+end
+
+function followups.remember(all: { [string]: Marks }, id: string, mark: board.TaskMark, now: number)
+	local count, oldest, first = 0, nil :: string?, math.huge
+	for key, marks in all do
+		if key == id or not followups.marked(marks, now) then continue end
+		count += 1
+		local at = marks.native.savedAt or 0
+		if at < first then oldest, first = key, at end
 	end
-	marks[id] = revision
+	if count >= 512 and oldest then
+		all[oldest]["native"] = nil
+		if not next(all[oldest]) then all[oldest] = nil end
+	end
+	mark.savedAt = now
+	all[id] = { native = mark }
 end
 
 function followups.new(): Cache
 	return { entries = {}, busy = false, unavailable = false, retry = 0 }
 end
 
-local function stamp(value: any): number?
-	if type(value) ~= "string" or #value > 32 or not string.match(value, "^%d%d%d%d%-%d%d%-%d%dT%d%d:%d%d:%d%d%.?%d*Z$") then return nil end
-	return board.epoch(value)
+function followups.clear(cache: Cache)
+	if cache.cancel then cache.cancel(); cache.cancel = nil end
+	table.clear(cache.entries)
+	cache.model, cache.unavailable, cache.retry = nil, false, 0
+	-- Keep each process slot until its callback returns, even across an opt-out.
 end
 
--- A new activity or backend invalidates even an in-flight scan. A heartbeat
--- or a window clearing its own unseen flag does not change the answer.
-local function key(s: board.Session): string
-	return table.concat({ s.session_file or "", s.started_at or "", tostring(s.backend_pid),
-		tostring(s.turn), s.source_activity or "", s.source_since or "", s.since }, "\0")
+local function key(s: board.Session, now: number): string
+	return guard.generation(s, now) .. "\n" .. (s.source_activity or "") .. "\n" .. s.since
 end
 
-local function decode(h: any, observed: string, historical: boolean, semantic: boolean): board.Hint?
-	if type(h) ~= "table" or not stamp(h.at)
-		or (h.at ~= observed and (h.historical ~= true or h.at > observed))
+-- The assistant commits before the prediction and the idle recap. Revalidate
+-- even quiet, complete turns so later edits and deletions clear stale details.
+local function next_read(at: number, now: number): number
+	for _, delay in { 12, 60, 255, 330 } do
+		if at + delay > now then return math.min(at + delay, now + 300) end
+	end
+	return now + 300
+end
+
+-- Only retain display fields, never scanner input or excerpts. A historical
+-- hint may point through a relay, but never past the observed answer.
+local function decode(h: any, observed: string, historical: boolean, semantic: boolean): Hint?
+	if type(h) ~= "table" or not (if semantic then OWNERS[h.kind] ~= nil else KINDS[h.kind])
+		or not progress.stamp(h.at) or (h.at ~= observed and (h.historical ~= true or h.at > observed))
 		or type(h.anchor) ~= "string" or #h.anchor > 64 or not string.match(h.anchor, "^[%w_%-]+$")
 		or type(h.reason) ~= "string" or #h.reason > 320 or not string.find(h.reason, "%S") then return nil end
-	local kind = if semantic then DECISIONS[h.code] else h.kind
-	if not kind or (not semantic and not KINDS[kind]) then return nil end
 	return {
-		kind = kind, at = h.at, revision = h.anchor .. ":" .. h.at, reason = h.reason,
-		semantic = semantic :: boolean, passive = semantic and not KINDS[kind] and kind ~= "next",
-		historical = historical or h.historical == true,
+		kind = h.kind, at = h.at, anchor = h.anchor, reason = h.reason, historical = historical or h.historical == true,
 		recap = if type(h.recap) == "string" and #h.recap <= 1200 then h.recap else nil,
 		prediction = if type(h.prediction) == "string" and #h.prediction <= 720 then h.prediction else nil,
 	}
 end
 
 local function failed(entry: Entry, now: number)
-	entry.analysis, entry.pendingSince, entry.job = "unavailable", nil, nil
-	-- This budget belongs only to model dispatch. Keep checking the local
-	-- answer for replacement, deletion and late metadata even after exhaustion.
-	entry.modelRetry = if entry.modelRetry then math.huge else now + 300
+	entry.semantic, entry.pendingSince, entry.job, entry.dispatched = false, nil, nil, nil
+	entry.localOnly, entry.retriedModel = entry.retriedModel, true
 	entry.due = now + 300
 end
 
 local function receive(entry: Entry, row: any, now: number, enabled: boolean)
-	entry.hint, entry.due, entry.analysis, entry.job = nil, nil, nil, nil
-	local at = stamp(row.observedAt)
-	-- Idle on activation may legitimately point to an earlier conversation.
-	-- A new stop must match the backend's current run, not an old log tail.
+	entry.hint, entry.recap, entry.semantic, entry.due, entry.job = nil, nil, nil, nil, nil
+	local at = if progress.stamp(row.observedAt) then board.epoch(row.observedAt) else nil
+	-- A restored idle session can predate this process. A new stop cannot
+	-- reuse the old answer if the backend published before its log flushed.
 	if not at or at > now + 5 or (entry.since > entry.started and at < entry.since - 10) then
-		-- A deleted or temporarily unreadable log can return without a new turn.
 		entry.due = now + (if entry.retry then 300 else 12)
 		entry.retry = true
 		return
 	end
-	entry.retry = nil
+	entry.retry, entry.recap = nil, row.recap == true
 	local semantic = type(row.hint) == "table" and row.hint.semantic == true
-	if not semantic or (enabled and not row.semanticFailed and not row.semanticPending) then
+	if not semantic or (enabled and not entry.localOnly and not row.semanticFailed and not row.semanticPending) then
 		entry.hint = decode(row.hint, row.observedAt, at < entry.started, semantic)
 	end
-	if enabled and (row.semanticFailed == true or (semantic and not entry.hint)) then
+	if entry.localOnly then
+		entry.semantic, entry.due = false, now + 300
+	elseif enabled and (row.semanticFailed == true or (semantic and not entry.hint)) then
 		failed(entry, now)
 	elseif enabled and row.semanticPending == true then
 		local since = entry.pendingSince or now
 		local elapsed = now - since
 		if elapsed >= 600 then failed(entry, now); return end
-		entry.pendingSince, entry.analysis = since, "pending"
+		entry.pendingSince = since
 		if type(row.key) == "string" and #row.key == 64 and string.match(row.key, "^%x+$") then
+			-- A completed worker must have published a result, not a new job.
+			if entry.dispatched then failed(entry, now); return end
 			entry.job = row.key
 		else
 			-- Recap grace period, or a lease held by another Host VM.
 			entry.due = now + (if elapsed < 20 then 4 elseif elapsed < 60 then 8 else 30)
 		end
-		return
 	else
-		entry.pendingSince = nil
-		if enabled then entry.modelRetry = nil end
-		if entry.modelRetry then entry.analysis = "unavailable" end
-	end
-	entry.due = math.min(now + 300, entry.modelRetry or math.huge)
-	-- omp can add the offered draft and idle recap well after the stop.
-	if row.recap ~= true and not semantic then
-		for _, delay in { 12, 60, 255, 330 } do
-			if at + delay > now then entry.due = math.min(at + delay, entry.due :: number); break end
-		end
+		entry.pendingSince, entry.dispatched = nil, nil
+		if semantic and entry.hint then entry.semantic = true end
+		entry.due = if entry.recap or semantic then now + 300 else next_read(at, now)
 	end
 end
 
+local function apply(s: board.Session, entry: Entry): board.Session
+	if entry.recap == nil then return s end
+	if not entry.hint and not entry.recap and entry.semantic == nil and not entry.pendingSince then return s end
+	local copy = table.clone(s)
+	copy.has_recap = entry.recap
+	copy.semantic = entry.semantic
+	copy.semantic_pending = entry.pendingSince ~= nil
+	local h = entry.hint
+	if h then
+		copy.tasks = { {
+			id = "native", revision = "native:" .. h.anchor, updatedAt = h.at,
+			status = if entry.semantic then h.kind else "follow", nativeKind = h.kind, historical = h.historical,
+			title = if entry.semantic then s.title else i18n.t("task_ui.follow_" .. h.kind),
+			next = h.reason, owner = OWNERS[h.kind] or "none", goal = "", evidence = "", remaining = {}, delivered = {},
+			recap = h.recap, prediction = h.prediction,
+		} }
+	end
+	return copy
+end
+
+-- Applied to fresh state again when a client marks the task. The revision is
+-- the originating assistant entry, not the later recap, a heartbeat or a resume.
+function followups.project(cache: Cache, s: board.Session, now: number): board.Session
+	if not s.native_eligible or s.tracking or (s.activity ~= "done" and s.activity ~= "idle") then return s end
+	local entry = cache.entries[s.id]
+	if not entry or entry.key ~= key(s, now) then return s end
+	return apply(s, entry)
+end
+
 -- Dispatch only from a fresh Host snapshot, never from an async completion.
--- A queued key lives on its exact entry and cannot survive a generation change.
+-- Queued work belongs to one stopped turn, not a session id or a window.
 function followups.sync(cache: Cache, list: { board.Session }, p: board.Prefs, enabled: boolean, now: number, read: Read, worker: Worker?)
-	if p.unavailable then enabled = false end
 	local model = if enabled and worker then worker.model else nil
 	if not enabled or cache.model ~= model then
-		if cache.cancel then cache.cancel(); cache.cancel = nil end
-		table.clear(cache.entries)
-		cache.model, cache.unavailable, cache.retry = model, false, 0
+		followups.clear(cache)
 		if not enabled then return end
+		cache.model = model
 	end
 	local requests: { Request } = {}
 	local batch: Batch = {}
@@ -145,35 +184,31 @@ function followups.sync(cache: Cache, list: { board.Session }, p: board.Prefs, e
 		local file = s.session_file
 		if s.kind ~= "board" or not s.native_eligible or s.tracking or not file or #file > 4096 or not string.match(file, "%.jsonl$")
 			or #s.id > 128 or not string.match(s.id, "^[%w][%w._%-]*$") or p.archived[s.id] or board.exited(s, now)
-			or (s.activity ~= "done" and s.activity ~= "idle") or (s.source_activity ~= "done" and s.source_activity ~= "idle") then continue end
-		local started, since = stamp(s.started_at), stamp(s.since)
-		if not started or not since or since ~= s.since_s or since > now + 5 or started > now + 5 then continue end
+			or (s.activity ~= "done" and s.activity ~= "idle") or (s.source_activity ~= "done" and s.source_activity ~= "idle")
+			or s.source_since ~= s.since or not progress.stamp(s.started_at) or not progress.stamp(s.since) then continue end
+		local started, since = board.epoch(s.started_at), s.since_s
+		if not started or not since or since > now + 5 or started > now + 5 then continue end
 		active[s.id] = true
-		local k = key(s)
+		local stamp = key(s, now)
 		local entry = cache.entries[s.id]
-		if not entry or entry.key ~= k then
-			local current: Entry = { key = k, due = now, since = since, started = started }
+		if not entry or entry.key ~= stamp then
+			local current: Entry = { key = stamp, due = now, since = since, started = started }
 			cache.entries[s.id], entry = current, current
 		end
 		if entry.job and worker then
-			if not s.backend_pid or not s.source_since or (entry.pendingSince and now - entry.pendingSince >= 600) then
+			if not s.backend_pid or (entry.pendingSince and now - entry.pendingSince >= 600) then
 				failed(entry, now)
 			elseif not cache.running and #jobs < 9 then
 				table.insert(jobs, { id = s.id, path = file, key = entry.job, pid = s.backend_pid, startedAt = s.started_at :: string,
-					since = s.source_since, activity = s.source_activity :: string, turn = s.turn })
-				submitted[s.id], entry.job = entry, nil
+					since = s.since, activity = s.source_activity :: string, turn = s.turn })
+				submitted[s.id], entry.job, entry.dispatched = entry, nil, true
 			end
 		end
 		if entry.due and entry.due <= now and not cache.busy and now >= cache.retry and #requests < 64 then
-			table.insert(requests, { id = s.id, path = file, localOnly = if entry.modelRetry and now < entry.modelRetry then true else nil,
-				probeRole = if entry.modelRetry == math.huge then true else nil })
+			table.insert(requests, { id = s.id, path = file, localOnly = entry.localOnly, probeRole = entry.localOnly })
 			batch[s.id] = entry
 		end
-		if entry.hint or entry.analysis then
-			local copy = table.clone(s)
-			copy.hint, copy.analysis = entry.hint, entry.analysis
-			list[i] = copy
-		end
+		list[i] = apply(s, entry)
 	end
 	for id in cache.entries do if not active[id] then cache.entries[id] = nil end end
 	if not next(active) then cache.unavailable = false end
@@ -201,11 +236,14 @@ function followups.sync(cache: Cache, list: { board.Session }, p: board.Prefs, e
 			local row = if type(rows) == "table" and #rows == #requests then rows[i] else nil
 			if type(row) == "table" and row.id == request.id then
 				local changed = row.resolvedModel ~= nil and row.resolvedModel ~= entry.resolvedModel
-				if changed then entry.modelRetry, entry.resolvedModel = nil, row.resolvedModel end
+				if changed then
+					entry.retriedModel, entry.localOnly, entry.dispatched = nil, nil, nil
+					entry.resolvedModel = row.resolvedModel
+				end
 				receive(entry, row, now, model ~= nil and not request.localOnly)
 				if request.probeRole and changed then entry.due = 0 end
 			else
-				entry.hint, entry.analysis = nil, nil
+				entry.hint, entry.recap, entry.semantic = nil, nil, nil
 				cache.unavailable, cache.retry = true, now + 300
 			end
 		end

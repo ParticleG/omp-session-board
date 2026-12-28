@@ -4,17 +4,12 @@
 -- idle, exited) and `alert`, the unseen mark of Tern's inbox, which makes an
 -- idle agent with an unseen finished turn "done" here as in the inbox. Tern
 -- keeps both; the board adds only when each state started, which Tern does not
--- report. Agent state exists only in windows, so window.luau writes this to a
--- file in the plugin's data folder, where the board block (host.luau) reads
--- it. With no window open here, the board falls back to the daemon's
--- `tern inspect`: omp panes, working or idle. Pure Luau with no `tern` access,
--- so tests run under the plain `luau` CLI.
+-- report. Each local window sends its observations to the host independently.
+-- Without a fresh window the host uses `tern inspect`: omp panes, working or idle.
 
 local agents = {}
 
-agents.SCHEMA = "omp-session-board/agents@2"
-agents.FILE = "agents.json"
--- A window rewrites the file at least this often; the board trusts it this long.
+-- A window publishes at least this often; a closed window ages out on its own.
 agents.HEARTBEAT_S = 5
 agents.STALE_S = 15
 -- The feed keeps an agent's last reply as one line, the way its card shows it:
@@ -73,17 +68,6 @@ function agents.headline(text: string?): string?
 	return nil
 end
 
--- Bound the work before looking for a non-blank line, even on a huge column.
-function agents.preview(text: string?): string?
-	if not text then return nil end
-	local limit = agents.HEADLINE_CHARS * 2
-	if #text > limit then
-		local stop = utf8.offset(text, limit + 1)
-		if stop then text = string.sub(text, 1, stop - 1) end
-	end
-	return agents.headline(text)
-end
-
 -- Updates `memory` from the agents listed now; panes no longer listed are
 -- forgotten. A state seen first, or changed, starts at `now` unless `started`
 -- says when it began.
@@ -93,7 +77,9 @@ function agents.observe(memory: Memory, list: { Raw }, now: number, started: { [
 		local key = tostring(a.pane)
 		present[key] = true
 		local m = memory[key]
-		if m == nil or m.state ~= a.state or m.file_digest ~= a.file_digest then
+		-- A short turn may fit between two idle samples. A rising unread mark
+		-- starts a new reply; clearing it must keep that reply's original age.
+		if m == nil or m.state ~= a.state or m.file_digest ~= a.file_digest or (a.state == "idle" and a.alert and not m.alert) then
 			local at = if started then started[a.pane] else nil
 			m = { pane = a.pane, state = a.state, alert = a.alert, since = at or now }
 			memory[key] = m
@@ -112,7 +98,7 @@ function agents.observe(memory: Memory, list: { Raw }, now: number, started: { [
 	end
 end
 
--- The rows in pane order, for the file.
+-- Stable ordering lets a window suppress unchanged reports between heartbeats.
 function agents.rows(memory: Memory): { Row }
 	local out: { Row } = {}
 	for _, m in memory do
@@ -124,32 +110,39 @@ function agents.rows(memory: Memory): { Row }
 	return out
 end
 
--- A decoded file's rows as memory; anything malformed is skipped.
-function agents.decode(raw: any): Memory
+export type Feeds = { [string]: { at: number, rows: { Row } } }
+
+-- Every report replaces just its own window's view. Arrival times come from the
+-- host: a reconnecting window cannot extend another window's lease.
+function agents.receive(feeds: Feeds, key: string, rows: { Row }, now: number)
+	feeds[key] = { at = now, rows = rows }
+end
+
+function agents.merge(feeds: Feeds, now: number): { Row }?
 	local memory: Memory = {}
-	if type(raw) ~= "table" or raw.schema ~= agents.SCHEMA or type(raw.agents) ~= "table" then
-		return memory
-	end
-	for _, r in raw.agents do
-		if type(r) == "table" and type(r.pane) == "number" and type(r.state) == "string" and type(r.since) == "number" then
-			memory[tostring(r.pane)] = {
-				pane = r.pane,
-				state = r.state,
-				alert = r.alert == true,
-				since = r.since,
-				title = str(r.title),
-				cwd = str(r.cwd),
-				message = agents.headline(str(r.message)),
-				error = agents.headline(str(r.error)),
-				file_digest = str(r.file_digest),
-			}
+	local owners: { [string]: string } = {}
+	for key, feed in feeds do
+		if now < feed.at or now - feed.at > agents.STALE_S then
+			feeds[key] = nil
+			continue
+		end
+		for _, r in feed.rows do
+			local id = tostring(r.pane)
+			local previous, owner = memory[id], owners[id]
+			if not previous or r.since > previous.since or (r.since == previous.since
+				and (feed.at > feeds[owner].at or (feed.at == feeds[owner].at and key < owner))) then
+				memory[id] = r
+				owners[id] = key
+			end
 		end
 	end
-	return memory
+	return if next(feeds) then agents.rows(memory) else nil
 end
 
 -- The activity a row stands for, in the backend's words (docs/contract.md):
 -- waiting, working, done (idle with an unseen finished turn) or idle; nil when exited.
+-- delivery_error explains a prompt that Tern could not deliver, not a run
+-- failure. Only the matching backend can report the latter.
 function agents.activity(r: Row): string?
 	if r.state == "exited" then
 		return nil
@@ -163,66 +156,148 @@ function agents.activity(r: Row): string?
 	return "idle"
 end
 
-function agents.session_id(file: string?): string?
-	return if file then string.match(file, "_([%x%-]+)%.jsonl$") else nil
+-- The same session may be running in two panes in different activities. Only
+-- carry a stamp forward while that identity and activity remain visible.
+local function stamp_key(r: Row, id: string | boolean): string
+	local name = if type(id) == "string" then id else "pane:" .. r.pane
+	return name .. ":" .. (agents.activity(r) :: string)
 end
 
--- A custom tab name is what the sidebar shows instead of the agent's title.
-function agents.locations(tree: any): ({ [number]: string }, { [number]: string })
-	local out: { [number]: string } = {}
-	local files: { [number]: string } = {}
-	for _, p in tree.panes do
-		if type(p) == "table" and type(p.pane) == "number" and type(p.omp_session_file) == "string"
-			and type(p.exited) ~= "number" and not p.hibernated then
-			files[p.pane] = p.omp_session_file
+-- A new window dates an existing state from its first sample. Keep the host's
+-- stamp, but take the current window's text and alert. Neither the merged rows
+-- nor the source feeds (which share their Row objects) may be changed.
+function agents.stabilize(memory: Memory, rows: { Row }, ids: { [number]: string | false }, now: number): { Row }
+	local rebound: { [number]: boolean } = {}
+	for key, old in memory do
+		local id = ids[old.pane]
+		if id ~= nil and key ~= stamp_key(old, id) then
+			rebound[old.pane] = true
 		end
 	end
-	if type(tree.sessions) ~= "table" then return out, files end
-	for _, session in tree.sessions do
-		local name = agents.preview(str(session.name))
-		if not name or type(session.tabs) ~= "table" then continue end
-		for _, tab in session.tabs do
-			if type(tab.number) ~= "number" or type(tab.blocks) ~= "table" then continue end
-			local alias = agents.preview(str(tab.name))
-			local label = name .. " › " .. tab.number .. (if alias then " · " .. alias else "")
-			for _, block in tab.blocks do
-				if type(block.id) == "number" then out[block.id] = label end
+	local present: { [string]: boolean } = {}
+	local out = rows
+	for i, r in rows do
+		local id = ids[r.pane]
+		if id == nil or r.state == "exited" then
+			continue
+		end
+		local key = stamp_key(r, id)
+		local old = memory[key]
+		-- A window can miss a session switch in a pane that stayed idle.
+		local since = if old then old.since elseif rebound[r.pane] then now else math.min(r.since, now)
+		if since ~= r.since then
+			if out == rows then
+				out = table.clone(rows)
 			end
+			local copy = table.clone(r)
+			copy.since = since
+			out[i] = copy
+		end
+		memory[key] = out[i]
+		present[key] = true
+	end
+	for key in memory do
+		if not present[key] then
+			memory[key] = nil
 		end
 	end
-	return out, files
+	return out
 end
 
 -- The omp panes of a `tern inspect --json` answer, for when no window reports
 -- agents: working or idle (the daemon tells no more), and when the pane last
--- printed. Also the omp session id of every pane, false for other panes.
-function agents.from_inspect(tree: any, now: number): ({ Raw }, { [number]: number }, { [number]: string | false })
+-- printed. Also the omp session id of every pane, false for other panes. The
+-- last result says whether the inventory can be trusted to prove absence.
+function agents.from_inspect(tree: any, now: number): ({ Raw }, { [number]: number }, { [number]: string | false }, boolean)
 	local list: { Raw } = {}
 	local quiet_since: { [number]: number } = {}
 	local omp_of: { [number]: string | false } = {}
 	if type(tree) ~= "table" or type(tree.panes) ~= "table" then
-		return list, quiet_since, omp_of
+		return list, quiet_since, omp_of, false
+	end
+	-- Two entries for one pane are not evidence of which session owns it.
+	local valid = true
+	local unique: { [number]: boolean } = {}
+	for _, p in tree.panes do
+		if type(p) ~= "table" or type(p.pane) ~= "number" or p.pane < 0 or p.pane % 1 ~= 0 then
+			valid = false
+		elseif unique[p.pane] ~= nil then
+			unique[p.pane] = false
+			valid = false
+		else
+			unique[p.pane] = true
+		end
 	end
 	for _, p in tree.panes do
-		if type(p) == "table" and type(p.pane) == "number" then
-			local id = agents.session_id(str(p.omp_session_file))
-			omp_of[p.pane] = id or false
-			-- `exited` is the exit status, or JSON null (not nil) while the program runs.
-			if id and type(p.exited) ~= "number" then
-				table.insert(list, {
-					pane = p.pane,
-					state = if p.working == true then "working" else "idle",
-					alert = false,
-					cwd = str(p.cwd),
-					title = str(p.title),
-				})
-				if type(p.quiet_ms) == "number" then
-					quiet_since[p.pane] = now - p.quiet_ms // 1000
-				end
+		if type(p) ~= "table" or not unique[p.pane] then
+			continue
+		end
+		-- Null object members may be absent or the decoder's null userdata.
+		local file = p.omp_session_file
+		local id: string? = nil
+		if file and file ~= "" and type(file) ~= "userdata" then
+			id = if type(file) == "string" then string.match(file, "_(%x[%x%-]*)%.jsonl$") else nil
+			if not id or string.find(id, "--", 1, true) or string.sub(id, -1) == "-" then
+				valid = false
+				continue
+			end
+		end
+		-- `exited` is the exit status, or JSON null while the program runs.
+		if type(p.exited) == "number" then
+			continue
+		end
+		omp_of[p.pane] = id or false
+		if id then
+			table.insert(list, {
+				pane = p.pane,
+				state = if p.working == true then "working" else "idle",
+				alert = false,
+				cwd = str(p.cwd),
+				title = str(p.title),
+			})
+			if type(p.quiet_ms) == "number" then
+				quiet_since[p.pane] = now - p.quiet_ms // 1000
 			end
 		end
 	end
-	return list, quiet_since, omp_of
+	return list, quiet_since, omp_of, valid
+end
+
+-- Sleeping panes count for retention, but cannot prove a live location.
+type Ids = { [number]: string | false }
+function agents.liveInventory(tree: any, ids: Ids): (Ids, { [number]: string })
+	local live = ids
+	local files: { [number]: string } = {}
+	for _, p in tree.panes do
+		if p.hibernated == true then
+			if live == ids then live = table.clone(ids) end
+			live[p.pane] = nil
+		elseif ids[p.pane] then
+			files[p.pane] = p.omp_session_file
+		end
+	end
+	return live, files
+end
+
+-- Only display names belong in the UI. A custom tab name replaces its
+-- focused pane's title in Tern's sidebar, including when filtering tabs.
+export type Locations = { [number]: string }
+function agents.locations(tree: any): Locations
+	local locations: Locations = {}
+	if type(tree.sessions) ~= "table" then return locations end
+	for _, session in tree.sessions do
+		local name = agents.headline(str(session.name))
+		if not name or type(session.tabs) ~= "table" then continue end
+		for _, tab in session.tabs do
+			if type(tab.number) ~= "number" or type(tab.blocks) ~= "table" then continue end
+			local alias = agents.headline(str(tab.name))
+			local label = name .. " › " .. tab.number .. (if alias then " · " .. alias else "")
+			for _, block in tab.blocks do
+				if type(block.id) == "number" then locations[block.id] = label end
+			end
+		end
+	end
+	return locations
 end
 
 return agents

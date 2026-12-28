@@ -153,7 +153,7 @@ is missing and re-reads it when it changes; a field it cannot read takes its def
 | `autoTrack` | `false` | Automatically start **full** tracking on new main sessions, except in-memory ones. An explicit `/board off` wins. |
 | `autoTrackActions` | `false` | Equivalent opt-in for `trackingMode: "actions"`. Keep `autoTrack` false so older extensions cannot start a full preset. |
 | `trackingMode` | `full` | Default when starting tracking. `basic` disables automatic tracking; `actions` and `full` use the Writer. An absent mode keeps legacy behavior; an explicit `null` or invalid mode disables automatic tracking. Tracking stays off by default. Already tracked sessions keep their chosen mode on resume; existing tracked sessions without a mode remain full. |
-| `notifyForeground`, `notifyBackground` | `false` | Reserved for reminder-capable clients. The classic board preserves these fields but does not deliver reminders. |
+| `notifyForeground`, `notifyBackground` | `false` | Separate opt-ins for foreground and background reminders; neither starts tracking. |
 | `keepExited` | `true` | Keep tracked sessions on the board after their omp exits. |
 | `exitedRetentionDays` | `7` | Days an exited tracked session is kept before its files are deleted; `0` keeps it. Resuming it later starts with a new state file. |
 | `idleAfterMinutes` | `30` | A finished run the user has not looked at shows as "done" this long, then "idle". |

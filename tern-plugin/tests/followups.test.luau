@@ -2,48 +2,48 @@
 local i18n = require("./i18n_stub")
 local board = require("../board")
 local followups = require("../followups")
-local settings = require("../settings")
+local reminders = require("../reminders")
+local summary = require("../summary")
+local view = require("../view")
 
 local start = board.epoch("2026-12-21T10:00:00.000Z") :: number
 local function iso(offset: number): string
 	return os.date("!%Y-%m-%dT%H:%M:%S.000Z", start + offset) :: string
 end
 local function session(id: string, activity: string): board.Session
-	return assert(board.parse({
+	local s = assert(board.parse({
 		schema = board.SCHEMA, sessionId = id, sessionFile = "/sessions/" .. id .. ".jsonl",
 		title = id, backend = { kind = "omp", pid = 1 }, live = true, startedAt = iso(-60), heartbeatAt = iso(0),
-		activity = { state = activity, since = iso(0), message = "private-answer" }, turn = 0, tracking = false,
-		tern = { pane = 7 },
-	}))
+		activity = { state = activity, since = iso(0), message = if id == "a" then "private-answer" else "status" }, turn = 0, tracking = false,
+	}, true))
+	s.location = "workspace › 1"
+	return s
 end
-local marks: { [string]: string } = {}
-local prefs: board.Prefs = { archived = { hidden = true }, seen = {}, dismissed = marks }
-local cfg: board.Settings = { keep_exited = true, idle_after_s = 120 }
+local p: board.Prefs = { archived = { hidden = true }, seen = {}, taskMarks = {} }
+local cfg: board.Settings = { keep_exited = true, idle_after_s = 4 }
 local cache = followups.new()
 local waiting, working, failed = session("wait", "waiting"), session("run", "working"), session("failed", "failed")
 local s, tracked, gone = session("a", "done"), session("writer", "idle"), session("gone", "idle")
 tracked.tracking, gone.live = true, false
-local in_memory, mismatch = session("memory", "idle"), session("old", "idle")
-in_memory.session_file, mismatch.source_activity = nil, "working"
 local calls = 0
+local worker: followups.Worker? = nil
 local localOnly = false
-local pending: (any) -> () = function() error("no scan") end
-local function tick(n: number, enabled: boolean?, worker: followups.Worker?): board.Model
-	local list = { s, working, failed, waiting, tracked, session("hidden", "idle"), gone, in_memory, mismatch }
+local pending: (any) -> () = function() error("no read") end
+local function tick(n: number, enabled: boolean?): board.Model
+	local list = { s, working, failed, waiting, tracked, session("hidden", "idle"), gone }
 	for _, row in list do row.heartbeat = start + n end
-	followups.sync(cache, list, prefs, enabled ~= false, start + n, function(requests, done)
+	followups.sync(cache, list, p, enabled ~= false, start + n, function(requests, done)
 		assert(#requests == 1 and requests[1].id == "a" and requests[1].path == s.session_file)
 		calls += 1
 		localOnly = requests[1].localOnly == true
 		pending = done
 	end, worker)
-	return board.build(list, prefs, cfg, start + n)
+	return board.build(list, p, cfg, start + n)
 end
-local function answer(anchor: string, recap: boolean, at: number?, observed: number?): any
-	return { { id = "a", observedAt = iso(observed or at or 0), recap = recap, hint = {
-		anchor = anchor, at = iso(at or 0), historical = observed ~= nil,
-		kind = "reply", reason = "A reply may be needed", recap = if recap then "private-recap" else nil,
-		prediction = "private-draft", excerpt = "private-excerpt",
+local function answer(anchor: string, recap: boolean, historical: boolean?): any
+	return { { id = "a", observedAt = iso(0), recap = recap, hint = {
+		anchor = anchor, at = iso(if historical then -7200 else 0), historical = historical,
+		kind = "reply", reason = "Please reply", recap = "private-recap", prediction = "private-draft",
 	} } }
 end
 local function card(model: board.Model): board.Card
@@ -52,296 +52,371 @@ local function card(model: board.Model): board.Card
 	end
 	error("lost session")
 end
-
-local st = settings.new()
-assert(settings.event(st, nil, { ev = "change", item = "native", value = "yes" }).kind == "none")
-local reset = settings.event(st, nil, { ev = "change", item = "native" })
-assert(reset.kind == "apply" and reset.value == nil)
-assert(tick(0, false).counts.follow == 0 and calls == 0)
-tick(0)
+local r = reminders.new()
+reminders.observe(r, tick(0), start, true, true)
 assert(tick(1).counts.follow == 0 and calls == 1)
 pending(answer("abc", false))
 local m = tick(2)
-assert(m.counts.follow == 1 and m.counts.need == 1 and m.counts.working == 1)
-assert(not card(m).ask and not card(m).attention and not s.hint and not s.tracking)
-assert(m.counts.decide == 0 and m.counts.act == 0)
-local hint = assert(card(m).session.hint)
-assert(not (hint :: any).excerpt and hint.prediction == "private-draft")
-local only = board.build({ card(m).session }, prefs, cfg, start + 2)
-local summary = board.summary(only, nil)
-assert(summary.text == "widget.count(count=1, group=groups.follow.legend)" and not summary.tone)
-local function widget(model: board.Model, now: number, source: string)
-	local visit, label, history = false, false, false
-	for _, row in board.widget_card(model, nil, {}, {}, function(row) return row.id .. "-key" end, start + now) do
-		if row.actions and row.id == "a" then visit = row.actions[1].id == "a-key" end
-		if row.label == "follow.reply" then label = true end
-		if row.label == source and row.text == hint.reason then history = true end
-		assert(not string.find((row.text or "") .. (row.label or ""), "private-", 1, true))
-	end
-	assert(visit and label and history)
+assert(m.counts.follow == 1 and m.counts.action == 1 and m.counts.working == 1 and m.counts.failed == 1)
+assert(m.counts.analyzed == 0 and card(m).analysis == "untracked" and not card(m).ask and #s.tasks == 0)
+reminders.observe(r, m, start + 2, true, true)
+assert(#reminders.take(r, start + 2, "client").notices == 0)
+local data = summary.build(m, start + 2, "local", false)
+assert(data.follow == 1 and data.rows[3].id == "a" and data.rows[3].reason == "Please reply")
+data.rows[3].key = "visit-key"
+local widget = summary.native(data, "42", true)
+assert(string.find(widget.text, "widget.follows(count=1)", 1, true))
+local jump = false
+for _, row in widget.card :: { WidgetCardRow } do
+	if row.actions and row.actions[1].id == "visit-key" then jump = row.id == "42:a" end
+	assert(not string.find(row.text or "", "private-", 1, true))
 end
-widget(only, 2, i18n.t("follow.source", { age = i18n.ago(start, start + 2) }))
-marks.a = hint.revision
-assert(card(tick(10)).group == "done" and calls == 1, "dismissal must not acknowledge a reply")
-prefs.seen.a = s.since
-assert(card(tick(12)).group == "idle" and calls == 2)
+assert(jump)
+p.seen.a = iso(0)
+assert(card(tick(11)).group == "follow" and calls == 1)
+local marks: { [string]: board.TaskMark } = {}
+p.taskMarks = { a = marks }
+local task = card(m).tasks[1]
+marks.native = assert(board.task_mark(card(m), "native", task.revision, "resolve", start + 11))
+assert(tick(12).counts.follow == 0 and calls == 2)
 pending(answer("abc", true))
-assert(card(tick(14)).group == "idle" and (card(tick(14)).session.hint :: board.Hint).recap == "private-recap")
-marks[s.id] = nil
-assert(card(tick(300)).group == "follow" and calls == 2, "reading or restoring is independent of a delayed recap")
-
-local function stop(n: number)
-	s.since, s.source_since, s.since_s = iso(n), iso(n), start + n
-	tick(n)
+local closed = card(tick(14))
+assert(closed.tasks[1].status == "completed" and closed.session.has_recap)
+assert(not board.task_mark(closed, "native", task.revision, "reopen", start + 15))
+marks.native = assert(board.task_mark(closed, "native", closed.tasks[1].revision, "reopen", start + 15))
+assert(tick(300).counts.follow == 1 and calls == 2)
+-- Resume and relays: only a changed source anchor supersedes a mark.
+s.started_at, s.since, s.source_since, s.since_s = iso(300), iso(300), iso(300), start + 300
+assert(tick(301).counts.follow == 0)
+pending(answer("abc", true, true))
+local old = card(tick(303))
+assert(old.group == "follow" and old.tasks[1].historical and old.tasks[1].manual)
+local earlier = summary.build(tick(304), start + 304, "local", false)
+assert(earlier.rows[3].age == i18n.ago(start - 7200, start + 304))
+earlier.rows[3].key = "earlier-key"
+local rows = summary.native(earlier, "42", true).card :: { WidgetCardRow }
+local history = false
+for i, row in rows do
+	if row.actions and row.actions[1].id == "earlier-key" then
+		assert(row.label == "task_ui.follow_reply" and row.tone == "warn")
+		history = rows[i + 1].label == "task_ui.follow_history" and rows[i + 1].text == s.location
+	end
 end
-marks.a = hint.revision
-stop(301)
-pending(answer("abc", true, 0, 301))
-assert(card(tick(302)).group == "done", "a relay cannot undo dismissal")
-marks[s.id] = nil
-widget(tick(303), 303, i18n.t("follow.earlier", { age = i18n.ago(start, start + 303) }))
-marks.a = hint.revision
+assert(history, "show the earlier turn beside its Tern location, not in the action label")
+marks.native = assert(board.task_mark(old, "native", old.tasks[1].revision, "later", start + 305))
+assert(tick(306).counts.follow == 0 and tick(3905).counts.follow == 1)
 s.backend_pid = 2
-tick(304)
-s.session_file = "/sessions/copy.jsonl"
-tick(305)
-pending(answer("wrong", true, 301))
-assert(tick(306).counts.follow == 0)
-pending(answer("new", true, 301))
-assert(card(tick(307)).group == "follow", "a new answer supersedes the old dismissal")
-s.activity = "working"
-assert(tick(308).counts.follow == 0 and not next(cache.entries))
-s.activity = "done"
-stop(309)
-pending(answer("old", true))
-assert(tick(310).counts.follow == 0)
-tick(321)
+tick(3906)
+s.backend_pid = 3
+tick(3907)
+pending(answer("wrong", true))
+assert(tick(3908).counts.follow == 0)
+pending(answer("new", true))
+assert(not card(tick(3909)).tasks[1].manual)
+assert(tick(3910, false).counts.follow == 0 and not next(cache.entries))
+-- A stale or torn log cannot revive a previous question on a newer stop.
+s.since, s.source_since, s.since_s = iso(3911), iso(3911), start + 3911
+tick(3911)
+pending(answer("stale", true))
+assert(tick(3913).counts.follow == 0)
+tick(3923)
 pending({ { id = "a" } })
-local afterRetry = calls
-assert(tick(322).counts.follow == 0 and calls == afterRetry)
-stop(323)
+local staleReads = calls
+assert(tick(3924).counts.follow == 0 and calls == staleReads)
+s.since, s.source_since, s.since_s = iso(0), iso(0), start
+tick(3925)
 pending(nil)
 local count = calls
-assert(tick(324).counts.follow == 0 and cache.unavailable and calls == count)
-assert(tick(623).counts.follow == 0 and calls == count + 1)
-tick(624, false)
-pending(answer("off", true, 323))
-assert(tick(625, false).counts.follow == 0 and not next(cache.entries))
+assert(tick(3926).counts.follow == 0 and cache.unavailable and calls == count)
+assert(tick(4226).counts.follow == 0 and calls == count + 1)
+tick(4227, false)
+pending(answer("off", true))
+assert(tick(4228, false).counts.follow == 0 and not next(cache.entries))
 
--- A clean shutdown removes untracked board state, not the native answer.
-followups.dismiss(marks, s.id, hint.revision)
-assert(board.prune(prefs, { hidden = true }))
-assert(not prefs.seen.a and prefs.archived.hidden)
-s = session("a", "idle")
-s.started_at, s.since, s.source_since, s.since_s = iso(630), iso(630), iso(630), start + 630
-tick(630)
-pending(answer("abc", true))
-assert(card(tick(631)).group == "idle" and (card(tick(631)).session.hint :: board.Hint).historical)
-marks[s.id] = nil
-
--- A late composer offer and a subsequent deletion both change the display
--- without any change to the session snapshot or activity timestamp.
-local reads = calls
-assert(tick(929).counts.follow == 1 and calls == reads)
-tick(930)
-assert(calls == reads + 1)
-local late = answer("abc", true)
-late[1].hint.prediction = "updated offer"
-pending(late)
-assert((card(tick(931)).session.hint :: board.Hint).prediction == "updated offer")
-tick(1230)
-assert(calls == reads + 2)
-pending({ { id = "a", recap = false } })
-assert(tick(1231).counts.follow == 0)
-tick(1242)
-pending({ { id = "a", recap = false } })
-tick(1541)
-assert(calls == reads + 3)
-tick(1542)
-pending(answer("replacement", true, 1542))
-assert(tick(1543).counts.follow == 1)
-
-for i = 1, 512 do marks[tostring(i)] = "answer:" .. iso(i) end
-followups.dismiss(marks, "512", "new:" .. iso(513))
-assert(marks["1"] and marks["512"] == "new:" .. iso(513))
-followups.dismiss(marks, "other", hint.revision)
-assert(not marks["1"] and marks["2"] and marks.other == hint.revision)
-
-local bulk = {}
-for i = 1, 68 do table.insert(bulk, session("item" .. i, "idle")) end
-local sizes = {}
-for i = 0, 2 do
-	followups.sync(cache, bulk, prefs, true, start + i, function(requests, done)
-		table.insert(sizes, #requests)
-		local rows = {}
-		for _, r in requests do table.insert(rows, { id = r.id, observedAt = iso(0), recap = true }) end
-		done(rows)
-	end)
+local function stop(at: number)
+	s.since, s.source_since, s.since_s = iso(at), iso(at), start + at
+	s.turn += 1
+	tick(at)
 end
-assert(#sizes == 2 and sizes[1] == 64 and sizes[2] == 4)
 
-local optIn = settings.event(st, nil, { ev = "change", item = "semantic", value = true })
-assert(optIn.kind == "apply" and optIn.row == "semantic" and optIn.value == true)
-assert(settings.event(st, nil, { ev = "change", item = "semantic", value = "true" }).kind == "none")
-assert(settings.event(st, nil, { ev = "action", act = "row", value = "semantic" }).kind == "none")
-local resetModel = settings.event(st, nil, { ev = "change", item = "semantic" })
-assert(resetModel.kind == "apply" and resetModel.value == nil)
+local function result(kind: string, at: number): any
+	local row = answer("answer" .. at, false)[1]
+	row.observedAt, row.hint.at = iso(at), iso(at)
+	row.hint.kind, row.hint.semantic = kind, true
+	row.hint.reason = "Review the handoff"
+	row.hint.excerpt = "private-edge"
+	return row
+end
 
-s = session("a", "done")
-s.backend_pid, s.since, s.source_since, s.since_s = 2, iso(323), iso(323), start + 323
-cache = followups.new()
+-- A rule remains dismissible while the model runs. Its mark applies to
+-- the same answer, not to every future request from this session.
 local launched, cancelled = 0, 0
 local finish: ({ string }?) -> () = function() error("no batch") end
-local worker: followups.Worker = {
+local classifier: followups.Worker = {
 	model = "provider/small",
 	run = function(jobs, done)
 		assert(#jobs == 1 and jobs[1].id == "a" and jobs[1].key == string.rep("a", 64))
-		assert(jobs[1].activity == "done" and jobs[1].since == iso(323) and jobs[1].pid == 2)
+		local job = jobs[1]
+		assert(job.path == s.session_file and job.activity == s.source_activity and job.since == s.source_since)
+		assert(job.startedAt == s.started_at and job.turn == s.turn and job.pid == s.backend_pid)
 		launched += 1
 		finish = done
 	end,
 	cancel = function() cancelled += 1 end,
 }
-local function analyze(n: number): board.Model
-	return tick(n, true, worker)
+worker = classifier
+cfg.idle_after_s = 100
+tracked.analysis = "analyzed"
+stop(5000)
+local queued = result("reply", 5000)
+queued.semanticPending, queued.hint.semantic = true, nil
+pending({ queued })
+local queuedCalls = calls
+local waitingModel = tick(5001)
+assert(waitingModel.counts.follow == 1 and waitingModel.counts.semanticPending == 1 and waitingModel.counts.semantic == 0)
+local provisional = card(waitingModel)
+marks.native = assert(board.task_mark(provisional, "native", provisional.tasks[1].revision, "resolve", start + 5001))
+assert(tick(5003).counts.follow == 0 and calls == queuedCalls)
+tick(5004)
+assert(calls == queuedCalls + 1)
+pending({ result("act", 5000) })
+local dismissed = card(tick(5005))
+assert(dismissed.tasks[1].status == "completed" and dismissed.run == "done" and dismissed.group == "done")
+marks.native = assert(board.task_mark(dismissed, "native", dismissed.tasks[1].revision, "reopen", start + 5005))
+local advisory = tick(5006)
+local action = card(advisory)
+assert(action.group == "act" and action.run == "done" and not action.ask and not action.attention)
+assert(action.analysis == "untracked" and action.tasks[1].owner == "me" and action.tasks[1].manual)
+assert(advisory.counts.action == 2 and advisory.counts.analyzed == 1 and advisory.counts.semantic == 1)
+assert(advisory.counts.semanticPending == 0 and advisory.counts.eligible == 1)
+reminders.observe(r, advisory, start + 5006, true, true)
+local delivery = reminders.take(r, start + 5006, "client")
+assert(not next(delivery.active) and #delivery.notices == 0, "model suggestions must never become notifications")
+local overview = summary.build(advisory, start + 5006, "local", false)
+local suggested = overview.rows[3]
+assert(suggested.id == "a" and suggested.semantic and suggested.group == "act" and suggested.reason == "Review the handoff")
+local native = summary.native(overview, "42", true)
+assert(string.find(native.text, "widget.actions(count=2)", 1, true) and string.find(native.text, "widget.running(count=1)", 1, true))
+local body = native.card :: { WidgetCardRow }
+assert(body[1].label == "widget.semantic(count=1, total=1)" and body[2].text == "widget.coverage(count=1, total=5)")
+for _, item in body do assert(not string.find(item.text or "", "private-", 1, true)) end
+
+local info: view.HeadInfo = { source = "local", model = "", model_label = "", model_options = {}, notices = {}, now = start + 5006, bundled = true }
+local state: view.ViewState = { collapsed = {}, open = {}, initial = true }
+local function page(): any
+	local data = view.main(advisory, info, state, cfg)
+	assert(data.semantic == 1 and data.analyzed == 1 and data.eligible == 1)
+	for _, row in data.rows do if row.id == "a" then return row end end
+	error("lost suggestion")
 end
-local function decision(code: string): any
-	local rows = answer("model", true, 323)
-	rows[1].hint.semantic, rows[1].hint.code = true, code
-	return rows
+local closedRow = page()
+assert(closedRow.semantic and closedRow.summary == suggested.reason and closedRow.nativeLease == "native:answer5000")
+assert(not closedRow.preview.tasks[1].prediction and not closedRow.tasks[1].recap)
+state.open.a = true
+local detail = page().detail
+assert(not detail.message and not detail.writer and detail.tasks[1].prediction == "private-draft")
+assert(not detail.tasks[1].excerpt and not (cache.entries.a.hint :: any).excerpt)
+p.seen.a = s.since
+local seen = card(tick(5061))
+assert(seen.group == "act" and seen.run == "idle" and calls == queuedCalls + 1, "a successful answer is not polled for recaps")
+
+for index, kind in { "continue", "external", "completed", "unknown" } do
+	local at = 5100 + index * 10
+	stop(at)
+	pending({ result(kind, at) })
+	local current = tick(at + 1)
+	local c = card(current)
+	assert(c.tasks[1].status == kind and not c.tasks[1].manual and c.run == "done")
+	assert(current.counts.action == 1 and current.counts.follow == 0 and current.counts.semantic == 1)
+	local preview = summary.build(current, start + at + 1, "local", false)
+	if kind == "continue" then
+		assert(c.group == "continue" and preview.unfinished == 1 and c.tasks[1].owner == "agent")
+		assert(string.find(summary.native(preview, "42", true).text, "widget.unfinished(count=1)", 1, true))
+	else
+		assert(c.group == "done" and preview.unfinished == 0, "progress cannot acknowledge an unread reply")
+		if kind == "completed" then
+			marks.native = assert(board.task_mark(c, "native", c.tasks[1].revision, "reopen", start + at + 1))
+			local reopened = card(tick(at + 2))
+			assert(reopened.group == "continue" and reopened.tasks[1].next == "")
+		end
+	end
 end
-local queued = answer("model", true, 323)
-queued[1].semanticPending, queued[1].key = true, string.rep("a", 64)
-analyze(700)
-pending(queued)
+
+-- A failed model cannot create a task on its own, and cannot requeue
+-- indefinitely even if this turn never gets a recap.
+stop(5200)
+local fallback = result("reply", 5200)
+fallback.semanticFailed, fallback.hint.semantic = true, nil
+pending({ fallback })
+local failedCalls = calls
+local fallbackModel = tick(5201)
+assert(fallbackModel.counts.semanticFailed == 1 and fallbackModel.counts.semantic == 0 and fallbackModel.counts.follow == 1)
+local fallbackData = summary.build(fallbackModel, start + 5201, "local", false)
+local warning = false
+for _, item in summary.native(fallbackData, "42", true).card :: { WidgetCardRow } do
+	if item.text == "widget.fallback(count=1)" and item.tone == "warn" then warning = true end
+end
+assert(warning, "show the failed session count even when a local rule supplies a follow-up")
+tick(5499)
+assert(calls == failedCalls)
+tick(5500)
+assert(calls == failedCalls + 1)
+fallback.hint = nil
+pending({ fallback })
+local noHint = tick(5799)
+assert(noHint.counts.semanticFailed == 1 and #card(noHint).tasks == 0 and calls == failedCalls + 1)
+tick(5800)
+assert(calls == failedCalls + 2 and localOnly)
+local late = result("reply", 5200)
+late.hint.semantic, late.recap, late.hint.prediction = nil, true, "updated draft"
+pending({ late })
+local refreshed = card(tick(5801))
+assert(refreshed.group == "follow" and refreshed.tasks[1].prediction == "updated draft")
+assert(refreshed.session.has_recap and refreshed.session.semantic == false and launched == 0)
+
+-- Neither a late inference from the previous generation nor a mismatched
+-- non-historical answer returned with a fresh timestamp can take its place.
+stop(6100)
+stop(6110)
+pending({ result("act", 6100) })
+assert(tick(6111).counts.semantic == 0)
+local mismatched = result("act", 6100)
+mismatched.observedAt = iso(6110)
+pending({ mismatched })
+assert(#card(tick(6112)).tasks == 0)
+stop(6200)
+pending({ result("act", 6200) })
+assert(tick(6201, false).counts.semantic == 0 and not next(cache.entries))
+
+-- Revalidate complete, quiet stops even when the model already answered.
+stop(6300)
+local completed = result("completed", 6300)
+completed.recap = true
+pending({ completed })
+local reads = calls
+assert(tick(6599).counts.semantic == 1 and calls == reads)
+tick(6600)
+assert(calls == reads + 1 and not localOnly)
+pending({ { id = "a", recap = false } })
+assert(#card(tick(6601)).tasks == 0)
+tick(6612)
+pending({ { id = "a", recap = false } })
+tick(6911)
+assert(calls == reads + 2)
+tick(6912)
+pending({ result("act", 6300) })
+assert(card(tick(6913)).group == "act")
+
+-- Only a fresh Host tick can dispatch a queued answer. Archive, mode and
+-- generation changes invalidate stale reads and revoke in-flight jobs.
+local function queue(at: number)
+	local row = result("reply", at)
+	row.hint.semantic, row.semanticPending, row.key = nil, true, string.rep("a", 64)
+	row.resolvedModel = "test/initial"
+	pending({ row })
+end
+stop(7000)
+queue(7000)
 assert(launched == 0)
-prefs.archived.a = true
-analyze(701)
-assert(launched == 0 and not cache.entries[s.id])
-prefs.archived[s.id] = nil
-analyze(702)
-pending(queued)
-local checking = card(analyze(703))
-assert(checking.group == "follow" and checking.session.analysis == "pending" and launched == 1)
-local reading = calls
-analyze(706)
-assert(calls == reading and launched == 1)
+p.archived.a = true
+tick(7001)
+assert(launched == 0 and not cache.entries.a)
+p.archived[s.id] = nil
+tick(7002)
+queue(7000)
+assert(tick(7003).counts.semanticPending == 1 and launched == 1)
+local before = calls
+assert(tick(7006).counts.follow == 1 and calls == before)
 finish({ "a" })
-analyze(707)
-pending(decision("choice"))
-local proposed = analyze(708)
-local suggestion = card(proposed)
-local result = assert(suggestion.session.hint)
-assert(suggestion.group == "follow" and result.kind == "choice" and result.semantic and not suggestion.session.analysis)
-assert(not suggestion.attention and not suggestion.ask and proposed.counts.act == 0 and proposed.counts.decide == 0)
-assert(board.hint_source(result, start + 708) == i18n.t("follow.model_source", { age = i18n.ago(start + 323, start + 708) }))
-marks.a = result.revision
-assert(card(analyze(709)).group == "idle")
-tick(710)
-pending(answer("model", true, 323))
-assert(card(tick(711)).group == "idle" and not (card(tick(711)).session.hint :: board.Hint).semantic)
-marks[s.id] = nil
-
-for _, code in { "waiting", "done", "handoff", "unclear" } do
-	worker.model = "provider/" .. code
-	analyze(720)
-	pending(decision(code))
-	local passive = card(analyze(721))
-	local h = assert(passive.session.hint)
-	assert(h.kind == code and h.passive and passive.group == "idle" and not passive.attention and not passive.ask)
-end
-
-worker.model = "provider/failed"
-analyze(730)
-local fallback = answer("rule", true, 323)
-fallback[1].semanticFailed = true
-fallback[1].resolvedModel = "provider/failed"
-pending(fallback)
-local beforeRetry = calls
-local localHint = card(analyze(1029))
-assert(localHint.group == "follow" and localHint.session.analysis == "unavailable" and calls == beforeRetry)
-analyze(1030)
-assert(not localOnly and calls == beforeRetry + 1)
-fallback[1].resolvedModel = nil -- a transient lookup failure must not reset the budget
-pending(fallback)
-analyze(1330)
-assert(localOnly and calls == beforeRetry + 2, "exhaustion must not stop local scans")
-local reread = answer("changed", true, 323)
-reread[1].resolvedModel = "provider/failed"
-pending(reread)
-assert((card(analyze(1331)).session.hint :: board.Hint).revision == "changed:" .. iso(323))
-assert(calls == beforeRetry + 2)
-analyze(1630)
-assert(localOnly)
-pending({ { id = "a", recap = false, resolvedModel = "provider/fixed" } })
-assert(not card(analyze(1631)).session.hint, "a deleted log clears the old fallback")
-assert(not localOnly and calls == beforeRetry + 4, "a live role change starts a new retry budget")
-pending(decision("done"))
-
--- Missing preferences are an empty archive; a failed read is not. Invalidate
--- the queue before the model batch leaves the Host, even across multiple ticks.
-assert(not board.preferences(true, nil, nil).unavailable)
-assert(board.preferences(true, { archived = "invalid" }, nil).unavailable)
-assert(board.preferences(true, { archived = { a = true } }, nil).archived.a)
-worker.model = "provider/outage"
-analyze(1700)
-pending(queued)
-local prior = prefs
-prefs = board.preferences(false, "KV unavailable", nil)
-local beforeOutage = calls
-analyze(1701)
-analyze(1702)
-assert(launched == 1 and calls == beforeOutage and not next(cache.entries))
-prefs = prior
-
-worker.model = "provider/new"
-analyze(2001)
-tick(2002)
-pending(queued)
-tick(2003)
-assert(launched == 1, "a callback from before opt-out must not dispatch")
-pending(queued)
-tick(2004)
-assert(launched == 1 and not cache.entries.a.job)
-analyze(2005)
-pending(queued)
-analyze(2006)
+tick(7007)
+pending({ result("act", 7000) })
+assert(card(tick(7008)).group == "act")
+stop(7010)
+worker = nil
+tick(7011)
+queue(7010)
+tick(7012)
+queue(7010)
+assert(tick(7013).counts.semanticPending == 0 and launched == 1)
+worker = classifier
+tick(7014)
+queue(7010)
+tick(7015)
 assert(launched == 2)
-tick(2007, false)
+stop(7020)
+assert(cancelled == 1)
 finish({ "a" })
-assert(cancelled == 1 and not next(cache.entries))
-assert(tick(2008, false).counts.follow == 0 and launched == 2)
+queue(7020)
+tick(7021)
+assert(launched == 3)
+tick(7022, false)
+finish({ "a" })
+assert(cancelled == 2 and not next(cache.entries))
 
--- Model batches are host-wide and bounded independently of the 64-row reader.
--- Archive a queued session and opt out while the first batch is still active.
+-- A failed worker gets one retry. Even a scanner that keeps returning job
+-- keys cannot restart it; local rules and deletion detection remain active.
+stop(7100)
+queue(7100)
+tick(7101)
+finish(nil)
+assert(tick(7400).counts.semanticFailed == 1 and launched == 4)
+tick(7401)
+assert(not localOnly)
+queue(7100)
+tick(7402)
+assert(launched == 5)
+finish(nil)
+tick(7702)
+assert(localOnly)
+queue(7100)
+assert(tick(7703).counts.follow == 1 and launched == 5)
+tick(8002)
+pending({ { id = "a", resolvedModel = "test/new" } })
+assert(#card(tick(8003)).tasks == 0 and launched == 5)
+assert(not localOnly, "a replacement role gets a fresh retry budget")
+pending({ result("act", 7100) })
+
+local retained: { [string]: { [string]: board.TaskMark } } = {}
+for i = 1, 513 do
+	followups.remember(retained, tostring(i), { revision = "native:" .. i, action = "resolved" }, i)
+end
+assert(not retained["1"] and followups.marked(retained["2"], 600))
+assert(not followups.marked({ native = { revision = "native:x", action = "later", untilAt = 599 } }, 600))
+assert(not followups.marked({ native = { revision = iso(1), action = "resolved" } }, 600))
+
 local pool = followups.new()
-local batchSizes: { number } = {}
-local batchWorker: followups.Worker = {
-	model = "provider/batch", cancel = worker.cancel,
+local sizes, batches = {}, {}
+local bulkWorker: followups.Worker = {
+	model = "provider/batch", cancel = classifier.cancel,
 	run = function(jobs, done)
-		table.insert(batchSizes, #jobs)
+		table.insert(batches, #jobs)
 		finish = done
 	end,
 }
 local function batchTick(n: number, enabled: boolean)
 	local list = {}
-	for i = 1, 12 do table.insert(list, session("bulk" .. i, "idle")) end
-	followups.sync(pool, list, prefs, true, start + n, function(requests, done)
+	for i = 1, 68 do table.insert(list, session("bulk" .. i, "idle")) end
+	local mismatch = session("mismatch", "idle")
+	mismatch.source_activity = "working"
+	table.insert(list, mismatch)
+	followups.sync(pool, list, p, true, start + n, function(requests, done)
+		table.insert(sizes, #requests)
 		local rows = {}
 		for _, request in requests do
 			table.insert(rows, { id = request.id, observedAt = iso(0), recap = true, semanticPending = enabled,
 				key = if enabled then string.rep("b", 64) else nil })
 		end
 		done(rows)
-	end, if enabled then batchWorker else nil)
+	end, if enabled then bulkWorker else nil)
 end
 batchTick(0, true)
 batchTick(1, true)
-prefs.archived.bulk12 = true
+p.archived.bulk12 = true
 batchTick(2, true)
-assert(#batchSizes == 1 and batchSizes[1] == 9 and not pool.entries.bulk12)
+assert(#sizes == 2 and sizes[1] == 64 and sizes[2] == 4)
+assert(#batches == 1 and batches[1] == 9 and not pool.entries.bulk12)
 batchTick(3, false)
 finish({ "bulk1" })
 batchTick(4, false)
-assert(#batchSizes == 1 and cancelled == 2 and not pool.entries.bulk1.analysis)
+assert(#batches == 1 and cancelled == 3 and not pool.entries.bulk1.semantic)
 print("all passed")

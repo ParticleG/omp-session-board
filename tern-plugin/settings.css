@@ -1,0 +1,381 @@
+/* Full page and modal use the same measured pane. The navigation folds into
+   a scrollable strip in a split, regardless of the enclosing window size. */
+.pref-page, .pref-window {
+	display: flex;
+	box-sizing: border-box;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	color: var(--t1);
+	font: 400 14px/20px var(--sans);
+}
+.pref-window {
+	position: absolute;
+	inset: 0;
+	align-items: center;
+	justify-content: center;
+	padding: 12px;
+	background: var(--dim);
+}
+.pref-frame, .pref-frame * { box-sizing: border-box; }
+.pref-frame {
+	container: prefs / inline-size;
+	display: flex;
+	flex-direction: column;
+	width: 100%;
+	height: 100%;
+	min-width: 0;
+	min-height: 0;
+	overflow: hidden;
+	background: var(--bg-3);
+}
+.pref-window .pref-frame {
+	max-width: 960px;
+	max-height: 740px;
+	border-radius: 12px;
+	border: 1px solid var(--l3);
+	background: var(--bg-6);
+}
+.pref-frame button, .pref-frame input, .pref-frame textarea {
+	min-width: 0;
+	max-width: 100%;
+	min-height: 34px;
+	padding: 6px 10px;
+	border-radius: 6px;
+	border: 1px solid var(--l3);
+	background: var(--fill-2);
+	color: var(--t1);
+	font: 500 13px/20px var(--sans);
+	overflow-wrap: anywhere;
+}
+.pref-frame button { cursor: pointer; }
+.pref-frame button:hover { background: var(--fill-3); }
+.pref-frame button:active { background: var(--fill-4); }
+.pref-frame button:disabled { color: var(--t2); cursor: default; background: var(--fill-1); }
+.pref-frame input, .pref-frame textarea {
+	background: var(--bg-1);
+	border-color: var(--l4);
+	font-weight: 400;
+	cursor: text;
+	caret-color: var(--accent-ink);
+}
+.pref-frame input::placeholder, .pref-frame textarea::placeholder { color: var(--t2); }
+.pref-frame input:focus, .pref-frame textarea:focus, .pref-frame button:focus-visible {
+	outline: 2px solid var(--accent);
+	outline-offset: 1px;
+}
+.pref-frame button.pref-quiet, .pref-frame button.pref-link, .pref-frame button.pref-part, .pref-frame button.pref-reset {
+	background: transparent;
+	border-color: transparent;
+}
+.pref-frame button.pref-quiet:hover, .pref-frame button.pref-link:hover, .pref-frame button.pref-part:hover,
+.pref-frame button.pref-reset:hover { background: var(--fill-2); }
+.pref-frame button.pref-current { background: var(--fill-3); font-weight: 600; }
+.pref-header, .pref-title, .pref-source, .pref-find, .pref-close, .pref-heading-row, .pref-save,
+.pref-body, .pref-values, .pref-edit, .pref-segment, .pref-example, .pref-sample {
+	display: flex;
+	align-items: center;
+	min-width: 0;
+}
+.pref-header {
+	flex: none;
+	gap: 16px;
+	padding: 12px 22px;
+	border-bottom: 1px solid var(--l2);
+}
+.pref-title { flex: none; gap: 10px; font-size: 15px; font-weight: 600; }
+.pref-icon { width: 16px; height: 16px; flex: none; color: inherit; }
+.pref-title .pref-icon { width: 20px; height: 20px; }
+.pref-brand { font-size: 19px; line-height: 26px; }
+.pref-slash { color: var(--t2); font-weight: 400; }
+.pref-source { gap: 7px; color: var(--t2); }
+.pref-header .pref-source { max-width: 20%; }
+.pref-cut { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.pref-find {
+	margin-left: auto;
+	flex: 0 1 300px;
+	gap: 8px;
+	padding: 0 10px;
+	height: 36px;
+	color: var(--t2);
+	background: var(--fill-1);
+	border-radius: 8px;
+	border: 1px solid var(--l3);
+}
+.pref-find:focus-within { border-color: var(--accent); }
+.pref-frame input.pref-search {
+	flex: 1;
+	width: 0;
+	padding: 0;
+	border: 0;
+	outline: none;
+	background: transparent;
+	font-size: 14px;
+}
+.pref-find-hint { flex: none; font-size: 12px; }
+.pref-frame .pref-find button { font-size: 12px; padding: 0 4px; }
+.pref-frame button.pref-close { flex: none; gap: 10px; padding: 4px; }
+.pref-close .pref-keycap { padding: 1px 4px; border: 0; font-family: var(--sans); }
+.pref-body { flex: 1; min-height: 0; align-items: stretch; }
+.pref-nav, .pref-content { overflow: auto; min-height: 0; scroll-padding: 16px; }
+.pref-nav {
+	display: flex;
+	flex-direction: column;
+	flex: 0 0 224px;
+	padding: 0 12px 20px;
+	border-right: 1px solid var(--l2);
+}
+.pref-group {
+	font-weight: 500;
+	font-size: 12px;
+	color: var(--t2);
+	padding: 24px 10px 8px;
+	overflow-wrap: anywhere;
+}
+.pref-frame button.pref-link {
+	flex: none;
+	display: flex;
+	align-items: center;
+	gap: 10px;
+	width: 100%;
+	padding: 8px 10px;
+	text-align: left;
+	font-size: 14px;
+	color: var(--t2);
+}
+.pref-frame button.pref-link:hover, .pref-frame button.pref-link.pref-current { color: var(--t1); }
+.pref-coverage {
+	display: grid;
+	gap: 7px;
+	margin-top: auto;
+	padding: 28px 10px 0;
+	font-size: 13px;
+	font-variant-numeric: tabular-nums;
+	color: var(--t2);
+}
+.pref-meter { display: block; width: 160px; height: 4px; border-radius: 2px; background: var(--fill-4); }
+.pref-content {
+	flex: 1;
+	min-width: 0;
+	padding: 26px 40px 32px;
+	overflow-wrap: anywhere;
+	container: prefcontent / inline-size;
+}
+.pref-content > div { max-width: 880px; margin: 0 auto; }
+.pref-heading-row { justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
+.pref-heading { font-size: 22px; line-height: 28px; font-weight: 600; }
+.pref-save { gap: 6px; font-size: 13px; color: var(--t2); }
+.pref-lead { padding-top: 9px; color: var(--t2); }
+.pref-content > .pref-section { margin-top: 24px; }
+.pref-subtitle { font-size: 16px; line-height: 22px; font-weight: 600; padding-bottom: 2px; }
+.pref-row {
+	display: grid;
+	grid-template-columns: minmax(0, 1.25fr) minmax(0, 1fr);
+	align-items: start;
+	gap: 20px;
+	padding: 14px 0;
+}
+.pref-row + .pref-row { border-top: 1px solid var(--l1); }
+.pref-info { display: block; }
+.pref-label { font-weight: 500; }
+.pref-hint, .pref-unit, .pref-error { font-size: 13px; line-height: 18px; color: var(--t2); }
+.pref-copy .pref-hint { margin-top: 4px; }
+.pref-controls {
+	display: flex;
+	flex-direction: column;
+	align-items: flex-end;
+	gap: 6px;
+	min-width: 0;
+}
+.pref-controls .pref-hint { text-align: right; }
+.pref-frame button.pref-reset {
+	padding: 2px 0;
+	min-height: 26px;
+	color: var(--accent-ink);
+	text-align: left;
+}
+.pref-frame button.pref-choice {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	text-align: left;
+	white-space: normal;
+}
+.pref-choice::after {
+	content: "";
+	display: block;
+	flex: none;
+	width: 6px;
+	height: 6px;
+	border-bottom: 1.5px solid currentColor;
+	border-right: 1.5px solid currentColor;
+	transform: translateY(-2px) rotate(45deg);
+}
+.pref-segment {
+	max-width: 100%;
+	flex-wrap: wrap;
+	gap: 2px;
+	padding: 3px;
+	border-radius: 8px;
+	background: var(--fill-1);
+}
+.pref-frame button.pref-part { padding: 4px 8px; flex: auto; min-height: 30px; }
+.pref-frame button.pref-switch {
+	position: relative;
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	border: 0;
+	background: transparent;
+	padding: 4px;
+}
+.pref-switch::after {
+	content: "";
+	width: 32px;
+	height: 18px;
+	border-radius: 10px;
+	background: var(--fill-4);
+}
+.pref-switch[aria-checked=true]::after { background: var(--ok); }
+.pref-switch::before {
+	content: "";
+	position: absolute;
+	right: 20px;
+	width: 14px;
+	height: 14px;
+	border-radius: 7px;
+	background: var(--t1);
+}
+.pref-switch[aria-checked=true]::before { right: 6px; background: var(--bg-6); }
+.pref-frame button.pref-switch:hover { background: var(--fill-2); }
+.pref-frame button.pref-switch:disabled { background: transparent; }
+.pref-keycap {
+	padding: 4px 8px;
+	border-radius: 4px;
+	border: 1px solid var(--l3);
+	font: 400 12px/18px var(--mono);
+	background: var(--fill-1);
+}
+.pref-entry, .pref-text { width: 100%; }
+.pref-frame textarea { height: 128px; line-height: 19px; }
+.pref-frame .pref-code { font-family: var(--mono); }
+.pref-values, .pref-edit { gap: 6px; flex-wrap: wrap; justify-content: flex-end; }
+.pref-frame .pref-number { width: 62px; text-align: right; font-variant-numeric: tabular-nums; }
+.pref-frame button.pref-step { width: 32px; padding: 4px; font-size: 16px; }
+.pref-frame button.pref-apply { background: var(--t1); color: var(--bg-6); }
+.pref-frame button.pref-apply:hover { opacity: 0.88; }
+.pref-frame button.pref-apply:disabled { background: var(--fill-1); color: var(--t2); }
+.pref-frame button.pref-danger, .pref-error { color: var(--bad-ink); }
+.pref-error:empty, .pref-hidden { display: none; }
+.pref-frame input[aria-invalid=true] { border-color: var(--bad); }
+
+/* Tracking scopes share one selection. Cost remains visible without opening
+   the model menu, including when search lands on an individual scope. */
+.pref-modes { margin-bottom: 14px; }
+.pref-modes .pref-copy { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 2px 12px; }
+.pref-modes .pref-copy .pref-label { font-size: 16px; line-height: 22px; font-weight: 600; }
+.pref-options { margin-top: 12px; padding: 0 18px; border-radius: 12px; background: var(--fill-2); }
+.pref-frame button.pref-option {
+	position: relative;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 14px;
+	width: 100%;
+	padding: 13px 0 13px 30px;
+	border: 0;
+	border-radius: 0;
+	background: transparent;
+	text-align: left;
+	font: 400 14px/20px var(--sans);
+	white-space: normal;
+}
+.pref-frame button.pref-option + button.pref-option { border-top: 1px solid var(--l2); }
+.pref-frame button.pref-option:hover { background: var(--fill-1); }
+.pref-frame button.pref-option:active { background: var(--fill-3); }
+.pref-option::before {
+	content: "";
+	position: absolute;
+	left: 0;
+	box-sizing: border-box;
+	width: 16px;
+	height: 16px;
+	padding: 3px;
+	border-radius: 50%;
+	border: 1px solid var(--t2);
+}
+.pref-option[aria-checked=true]::before {
+	border-color: var(--t1);
+	background: var(--t1);
+	background-clip: content-box;
+}
+.pref-option-copy { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.pref-option .pref-label { font-weight: 600; }
+.pref-cost { flex: none; color: var(--t2); font-size: 13px; text-align: right; }
+.pref-tracking .pref-row { align-items: center; grid-template-columns: minmax(0, 1fr) fit-content(40%); }
+.pref-tracking .pref-row .pref-label { font-weight: 600; }
+.pref-tracking .pref-row .pref-copy { display: flex; align-items: center; flex-wrap: wrap; gap: 0 12px; }
+.pref-tracking .pref-row .pref-hint { order: 1; flex-basis: 100%; }
+.pref-tracking button.pref-reset { font-size: 12px; min-height: 20px; line-height: 16px; padding: 0; }
+.pref-model { min-width: 0; }
+.pref-content > .pref-reminders { margin-top: 20px; padding-top: 22px; border-top: 1px solid var(--l2); }
+.pref-reminders .pref-lead { padding: 5px 0 6px; font-size: 13px; }
+.pref-example { gap: 16px; padding-top: 8px; border-top: 1px solid var(--l1); }
+.pref-sample {
+	flex: 1;
+	flex-wrap: wrap;
+	gap: 4px 10px;
+	padding: 8px 12px;
+	border-radius: 6px;
+	background: var(--fill-2);
+	font-size: 13px;
+}
+.pref-sample-status { color: var(--warn-ink); font-weight: 600; }
+@container prefs (max-width: 880px) {
+	.pref-find-hint, .pref-close .pref-keycap { display: none; }
+	.pref-content { padding: 22px 24px 32px; }
+	.pref-nav { flex-basis: 208px; }
+}
+@container prefs (max-width: 720px) {
+	.pref-header { gap: 8px; padding: 8px 12px; flex-wrap: wrap; }
+	.pref-body { flex-direction: column; }
+	.pref-nav {
+		flex-direction: row;
+		align-items: center;
+		flex: none;
+		gap: 4px;
+		padding: 6px 12px;
+		border-right: 0;
+		border-bottom: 1px solid var(--l2);
+	}
+	.pref-group { flex: none; padding: 0 6px; }
+	.pref-coverage { display: none; }
+	.pref-header .pref-source { max-width: 34%; }
+	.pref-find { order: 3; flex: 1 0 100%; }
+	.pref-frame button.pref-close { margin-left: auto; }
+	.pref-find-hint { display: block; }
+	.pref-frame button.pref-link { flex: none; width: auto; }
+	.pref-content { padding: 16px 16px 32px; }
+}
+@container prefs (max-width: 520px) {
+	.pref-title { gap: 6px; font-size: 14px; }
+	.pref-brand { font-size: 15px; }
+	.pref-header .pref-source { flex: 1; max-width: none; }
+	.pref-frame button { min-height: 40px; }
+}
+@container prefs (max-width: 385px) {
+	.pref-brand, .pref-slash { display: none; }
+}
+@container prefcontent (max-width: 540px) {
+	.pref-row, .pref-tracking .pref-row { grid-template-columns: minmax(0, 1fr); gap: 8px; }
+	.pref-options { padding: 0 12px; }
+	.pref-frame button.pref-option { flex-direction: column; align-items: flex-start; gap: 3px; padding-left: 26px; }
+	.pref-option::before { top: 16px; }
+	.pref-cost { text-align: left; font-weight: 500; }
+	.pref-example { align-items: stretch; flex-direction: column; gap: 6px; }
+	.pref-controls { align-items: flex-start; }
+	.pref-controls .pref-hint { text-align: left; }
+	.pref-values { justify-content: flex-start; }
+}

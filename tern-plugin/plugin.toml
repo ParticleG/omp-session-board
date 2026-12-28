@@ -2,14 +2,19 @@ schema = 1
 id = "session-board"
 name = "Session Board"
 version = "0.5.3"
-description = "Every omp session in one panel, grouped by who needs you; tracked ones show goal, your decisions, git work and what comes next."
-icon = "columns"
+description = "See actions and activity on the toolbar. Browse by task or session for what was delivered, what remains and who goes next."
+icon = "kanban"
 host = "host.luau"
 window = "window.luau"
-styles = ["board.css"]
+styles = ["widget.css"]
+
+[ui.main]
+entry = "ui.luau"
+modules = ["settingsui.luau"]
+styles = ["board.css", "settings.css"]
 
 [[blocks]]
 id = "board"
 title = "Session Board"
-icon = "columns"
+icon = "kanban"
 palette = true
