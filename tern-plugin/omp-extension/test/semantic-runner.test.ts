@@ -46,6 +46,45 @@ test("reloading during a batch cannot bill twice, and only a new answer or model
 	expect(readFileSync(file).includes(answer)).toBe(false);
 });
 
+test("quota survives reloads, respects retry-after-ms across sessions and never hides cached hits", async () => {
+	const model = "provider/small";
+	const a = new Decisions(file);
+	const before = Date.now();
+	await a.run([job("known")], async () => [decide()]);
+	const error = JSON.stringify({ type: "message_end", message: {
+		role: "assistant", provider: "provider", model: "small", stopReason: "error",
+		errorMessage: "private-diagnostic usage_limit_reached retry-after-ms=11508000",
+	} });
+	await a.run([job("limited")], async () => readDecisions(error, model, 1));
+	a.close();
+	const b = new Decisions(file);
+	expect(b.failure(job("limited"))).toBe("quota");
+	expect(b.limited(model, before + 11507000)).toBe(true);
+	expect(b.limited(model, Date.now() + 11508000)).toBe(false);
+	expect(b.lookup(job("known"), Date.now())).toMatchObject({ code: "choice" });
+	let calls = 0;
+	const other = candidate(model, "other-session", item("next"));
+	await b.run([other], async () => { calls++; return [decide()]; });
+	expect(calls).toBe(0);
+	expect(b.lookup(other, Date.now())).toBeUndefined();
+	await b.run([candidate("other/small", "other-session", item("next"))], async () => { calls++; return [decide()]; });
+	expect(calls).toBe(1);
+	b.close();
+	for (const value of ["private-diagnostic", model, answer]) expect(readFileSync(file).includes(value)).toBe(false);
+});
+
+test("wrong model and malformed replies cannot impose a provider cooldown", async () => {
+	const cache = new Decisions(file);
+	for (const reason of ["identity", "response"] as const) {
+		const message = { role: "assistant", provider: "provider", model: reason === "identity" ? "foreign" : "small",
+			stopReason: reason === "identity" ? "error" : "stop", errorMessage: "usage_limit_reached", content: [] };
+		await cache.run([job(reason)], async () => readDecisions(JSON.stringify({ type: "message_end", message }), "provider/small", 1));
+		expect(cache.failure(job(reason))).toBe(reason);
+		expect(cache.limited("provider/small", Date.now())).toBe(false);
+	}
+	cache.close();
+});
+
 test("a bad attribution fails the batch without partial results or an immediate retry", async () => {
 	const cache = new Decisions(file);
 	const batch = Array.from({ length: 10 }, (_, i) => job(`turn${i}`));

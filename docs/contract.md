@@ -64,6 +64,16 @@ still owns in a pane, including during hibernation. Tern's `hibernated` covers b
 waking. The host projects this separately from the backend state; a PTY child PID may identify a
 shell, and a remote pane may have no reported PID. Neither is a session or messaging identity.
 
+Local follow-ups may read a sleeping pane's stopped turn without resuming it. The host helper
+rechecks the unique pane, file and session ID before reading and again before model dispatch.
+Only an absent snapshot or an offline or stale, explicitly untracked basic omp snapshot at rest
+qualifies. Pending controls, unreadable state and ambiguous ownership disallow the read. The
+normal archive and follow-up preferences apply, including the separate model opt-in. A rule
+check with no match is not proof of completion. Manual dispositions refer to the original
+assistant entry. The decision cache stores opaque keys, decision codes, turn indices, failure
+categories and expiry times, never excerpts or provider error text. A quota cooldown applies
+across sessions using that model (5 minutes to 24 hours, 15 minutes without a retry hint).
+
 A tracked session adds:
 
 | Field | Meaning |

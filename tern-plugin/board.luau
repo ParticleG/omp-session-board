@@ -88,6 +88,7 @@ export type Session = {
 	-- Host-only coverage, independent of the Writer's analysis state.
 	semantic: boolean?, -- true: classified; false: fallback; nil: not yet classified
 	semantic_pending: boolean?,
+	semantic_failure: string?,
 	message_count: number?,
 	live: boolean,
 	heartbeat: number?,
@@ -402,7 +403,8 @@ function board.unavailable(s: Session, lifecycle: Lifecycle, pane: number?, loca
 	local t = table.clone(s)
 	t.lifecycle, t.pane, t.location = lifecycle, pane, location
 	t.activity, t.question, t.message = "idle", nil, nil
-	t.native_eligible, t.missing = false, false
+	t.native_eligible = lifecycle == "sleeping" and pane ~= nil and s.native_eligible == true
+	t.missing = false
 	if t.analysis == "running" then t.analysis = "stale" end
 	if t.writer_state == "running" then t.writer_state = "idle" end
 	t.writer_retry_at = nil
@@ -513,7 +515,7 @@ end
 function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, now: number): Model
 	local by: { [string]: { Card } } = {}
 	local counts: { [string]: number } = {
-		action = 0, analyzed = 0, eligible = 0, recaps = 0, semantic = 0, semanticFailed = 0, semanticPending = 0,
+		action = 0, analyzed = 0, eligible = 0, recaps = 0, semantic = 0, semanticFailed = 0, semanticPending = 0, quota = 0,
 	}
 	for _, g in board.GROUPS do
 		by[g.id] = {}
@@ -545,11 +547,14 @@ function board.build(sessions: { Session }, prefs: Prefs, settings: Settings, no
 		if not exited and card.group ~= "archived" then
 			if card.run == "waiting" or card.ask or card.group == "act" then counts.action += 1 end
 			if card.analysis == "analyzed" then counts.analyzed += 1 end
-			if not s.lifecycle and not s.tracking and s.session_file and (card.run == "idle" or card.run == "done") then
+			if (not s.lifecycle or (s.lifecycle == "sleeping" and s.native_eligible)) and not s.tracking
+				and s.session_file and (card.run == "idle" or card.run == "done") then
 				counts.eligible += 1
 				if s.has_recap then counts.recaps += 1 end
 				if s.semantic then counts.semantic += 1
-				elseif s.semantic == false then counts.semanticFailed += 1
+				elseif s.semantic == false then
+					counts.semanticFailed += 1
+					if s.semantic_failure == "quota" then counts.quota += 1 end
 				elseif s.semantic_pending then counts.semanticPending += 1 end
 			end
 		end
@@ -690,8 +695,10 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 		if sleepers[s.id] then
 			sleepers[s.id] = nil
 			if owner and owner.file == s.session_file and candidate then
-				table.insert(out, board.unavailable(s, if owner.waking then "waking" else "sleeping",
-					candidate, if locations then locations[candidate] else nil))
+				local sleeper = board.unavailable(s, if owner.waking then "waking" else "sleeping",
+					candidate, if locations then locations[candidate] else nil)
+				if live then sleeper.native_eligible = false end
+				table.insert(out, sleeper)
 			else
 				table.insert(out, board.unavailable(s, "unknown"))
 			end
@@ -748,6 +755,7 @@ function board.with_agents(sessions: { Session }, rows: { agents.Row }, omp_of: 
 			pane = pane,
 			location = if pane and locations then locations[pane] else nil,
 			lifecycle = lifecycle,
+			native_eligible = lifecycle == "sleeping" and owner ~= nil,
 			tracking = false,
 			analysis = "untracked",
 			tasks = {},

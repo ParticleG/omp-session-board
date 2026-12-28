@@ -203,7 +203,9 @@ end
 
 local function trackingLabel(row: any): string
 	if row.semantic then return words.semantic end
-	if row.semantic == false then return words.semantic_unavailable end
+	if row.semantic == false then
+		return words["semantic_" .. (row.semanticFailure or "model")] or words.semantic_unavailable
+	end
 	if row.semanticPending then return words.semantic_pending end
 	return analysisLabel(row.analysis)
 end
@@ -292,8 +294,8 @@ local function findMatches()
 	counts.all, taskCount = 0, 0
 	for _, row in model.rows do
 		local found = needle == "" or matchesSession(row)
-		local progress = progressFilter == "" or (#row.tasks == 0 and progressFilter == "not_detected" and row.analysis == "analyzed")
-			or (#row.tasks == 0 and progressFilter == "unknown" and row.analysis ~= "analyzed")
+		local progress = progressFilter == "" or (#row.tasks == 0 and progressFilter == "not_detected" and row.checked)
+			or (#row.tasks == 0 and progressFilter == "unknown" and not row.checked)
 		local taskHit = false
 		for _, task in row.tasks do
 			if task.status == progressFilter then progress = true end
@@ -358,7 +360,7 @@ local function place(ui: PaneUI, id: string, parent: string, row: any)
 end
 
 local function progressLabel(row: any): string
-	if #row.tasks == 0 then return if row.analysis == "analyzed" then "not_detected" else "unknown" end
+	if #row.tasks == 0 then return if row.checked then "not_detected" else "unknown" end
 	for _, task in row.tasks do
 		if progressFilter == task.status then return task.status end
 	end

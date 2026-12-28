@@ -257,7 +257,7 @@ local function inspect(done: (board.OmpOf?, { agents.Raw }?, { [number]: number 
 	if not ok then done(nil, nil, nil, nil) end
 end
 
-local function inspect_panes(rows: { agents.Row }?, list: { board.Session }, now: number, open: boolean)
+local function inspect_panes(rows: { agents.Row }?, list: { board.Session }, now: number)
 	local old = inventory
 	local evidence = guard.evidence(list, rows, now)
 	local changed = false
@@ -269,7 +269,7 @@ local function inspect_panes(rows: { agents.Row }?, list: { board.Session }, now
 			omp_of, changed = guard.align(omp_of, old.files, old.evidence, evidence, tern.sha256, old.owners)
 		end
 	end
-	if not open and rows and not next(rows) and not next(list) and not (inventory and next(inventory.owners)) then return end
+	-- An empty feed on startup can still have sleeping panes without snapshots.
 	local wait = if changed then 1 elseif rows and board.resolved(rows, omp_of) and inventory then INSPECT_EVERY_S else 5
 	if inspecting or (now >= inspected_at and now - inspected_at < wait) then return end
 	inspected_at, inspecting = now, true
@@ -437,7 +437,7 @@ local function sync_followups(p: board.Prefs, now: number, archive_known: boolea
 		}
 	end
 	followups.sync(native, sessions, p, archive_known and ui_prefs.native == true, now, function(requests, done)
-		helper({ requests = requests, semantic = opts }, 8000, done)
+		helper({ requests = requests, state = DIR, semantic = opts }, 8000, done)
 	end, worker)
 end
 
@@ -467,7 +467,7 @@ local function load()
 	if open or (ui_prefs.native and ui_prefs.semantic) then load_models() end
 	local rows = agents.merge(feeds, now)
 	feed_fresh = rows ~= nil
-	inspect_panes(rows, list, now, open)
+	inspect_panes(rows, list, now)
 	local inv = inventory
 	if rows then
 		rows = agents.stabilize(transitions, rows, omp_of, now)
@@ -1298,19 +1298,38 @@ local function set_task(value: string, action: string): boolean
 	if not id or not task or not revision then return false end
 	local s = find(id)
 	if not s or s.since ~= since then return false end
+	local p, known = prefs()
+	if not known or p.archived[id] then return false end
 	local fresh = snapshot.read(SESSIONS, s.id, true, read_json)
 	local now = os.time()
-	if not fresh then return false end
-	if s.lifecycle then
-		if not s.tracking or fresh.session_file ~= s.session_file then return false end
+	if s.lifecycle == "sleeping" and not s.tracking then
+		-- Only a local disposition on this exact answer. A synthetic sleeper
+		-- has no backend snapshot to reload and may never receive a control.
+		local inv, pane = inventory, s.pane
+		if not inv or now - inv.at > INSPECT_EVERY_S or not pane or omp_of[pane] ~= s.id
+			or not s.native_eligible or not ui_prefs.native or task ~= "native"
+			or tern.fs.exists(CONTROL .. "/" .. id .. ".json") then return false end
+		local owner = inv.owners[pane]
+		if not owner or not owner.sleeping or owner.waking or owner.file ~= s.session_file then return false end
+		if s.kind == "agent" then
+			if fresh or tern.fs.exists(SESSIONS .. "/" .. s.id .. ".json") then return false end
+			local synthetic = table.clone(s)
+			synthetic.tasks = {}
+			fresh = synthetic
+		elseif fresh and fresh.session_file == s.session_file and board.exited(fresh, now) then
+			fresh = board.unavailable(fresh, "sleeping", pane)
+		else
+			return false
+		end
+	elseif s.lifecycle then
+		if not s.tracking or not fresh or fresh.session_file ~= s.session_file then return false end
 		fresh = board.unavailable(fresh, s.lifecycle)
 	end
-	if guard.generation(fresh, now) ~= guard.generation(s, now) then return false end
+	if not fresh or guard.generation(fresh, now) ~= guard.generation(s, now) then return false end
 	if not s.tracking then
 		if fresh.since ~= since or not s.tasks[1] or not s.tasks[1].nativeKind then return false end
 		fresh = followups.project(native, fresh, now)
 	end
-	local p = prefs()
 	local marks = p.taskMarks :: { [string]: { [string]: board.TaskMark } }
 	local live = board.build({ fresh }, p, board_settings(), now)
 	for _, group in live.groups do

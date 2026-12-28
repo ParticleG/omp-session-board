@@ -31,9 +31,10 @@ local localOnly = false
 local pending: (any) -> () = function() error("no read") end
 local function tick(n: number, enabled: boolean?): board.Model
 	local list = { s, working, failed, waiting, tracked, session("hidden", "idle"), gone }
-	for _, row in list do row.heartbeat = start + n end
+	for _, row in list do if not row.lifecycle then row.heartbeat = start + n end end
 	followups.sync(cache, list, p, enabled ~= false, start + n, function(requests, done)
 		assert(#requests == 1 and requests[1].id == "a" and requests[1].path == s.session_file)
+		assert(requests[1].sleepingPane == (if s.lifecycle == "sleeping" then s.pane else nil))
 		calls += 1
 		localOnly = requests[1].localOnly == true
 		pending = done
@@ -157,8 +158,14 @@ local classifier: followups.Worker = {
 	run = function(jobs, done)
 		assert(#jobs == 1 and jobs[1].id == "a" and jobs[1].key == string.rep("a", 64))
 		local job = jobs[1]
-		assert(job.path == s.session_file and job.activity == s.source_activity and job.since == s.source_since)
-		assert(job.startedAt == s.started_at and job.turn == s.turn and job.pid == s.backend_pid)
+		assert(job.path == s.session_file)
+		if s.lifecycle == "sleeping" then
+			assert(job.sleepingPane == s.pane and job.sleepingPane ~= nil)
+			assert(not job.pid and not job.startedAt and not job.since and not job.activity and job.turn == nil)
+		else
+			assert(job.sleepingPane == nil and job.activity == s.source_activity and job.since == s.source_since)
+			assert(job.startedAt == s.started_at and job.turn == s.turn and job.pid == s.backend_pid)
+		end
 		launched += 1
 		finish = done
 	end,
@@ -246,11 +253,12 @@ end
 -- indefinitely even if this turn never gets a recap.
 stop(5200)
 local fallback = result("reply", 5200)
-fallback.semanticFailed, fallback.hint.semantic = true, nil
+fallback.semanticFailed, fallback.semanticFailure, fallback.hint.semantic = true, "role", nil
 pending({ fallback })
 local failedCalls = calls
 local fallbackModel = tick(5201)
 assert(fallbackModel.counts.semanticFailed == 1 and fallbackModel.counts.semantic == 0 and fallbackModel.counts.follow == 1)
+assert(card(fallbackModel).session.semantic_failure == "role")
 local fallbackData = summary.build(fallbackModel, start + 5201, "local", false)
 local warning = false
 for _, item in summary.native(fallbackData, "42", true).card :: { WidgetCardRow } do
@@ -261,10 +269,11 @@ tick(5499)
 assert(calls == failedCalls)
 tick(5500)
 assert(calls == failedCalls + 1)
-fallback.hint = nil
+fallback.hint, fallback.semanticFailure = nil, "private-model-message"
 pending({ fallback })
 local noHint = tick(5799)
 assert(noHint.counts.semanticFailed == 1 and #card(noHint).tasks == 0 and calls == failedCalls + 1)
+assert(card(noHint).session.semantic_failure == "model")
 tick(5800)
 assert(calls == failedCalls + 2 and localOnly)
 local late = result("reply", 5200)
@@ -273,6 +282,7 @@ pending({ late })
 local refreshed = card(tick(5801))
 assert(refreshed.group == "follow" and refreshed.tasks[1].prediction == "updated draft")
 assert(refreshed.session.has_recap and refreshed.session.semantic == false and launched == 0)
+assert(refreshed.session.semantic_failure == "model")
 
 -- Neither a late inference from the previous generation nor a mismatched
 -- non-historical answer returned with a fresh timestamp can take its place.
@@ -359,7 +369,9 @@ stop(7100)
 queue(7100)
 tick(7101)
 finish(nil)
-assert(tick(7400).counts.semanticFailed == 1 and launched == 4)
+local dispatchFailure = tick(7400)
+assert(dispatchFailure.counts.semanticFailed == 1 and launched == 4)
+assert(card(dispatchFailure).session.semantic_failure == "model" and card(dispatchFailure).group == "follow")
 tick(7401)
 assert(not localOnly)
 queue(7100)
@@ -419,29 +431,177 @@ batchTick(3, false)
 finish({ "bulk1" })
 batchTick(4, false)
 assert(#batches == 1 and cancelled == 3 and not pool.entries.bulk1.semantic)
--- A lifecycle transition revokes queued and running classifications, even
--- when the source snapshot still looks eligible and has the same generation.
+-- A lifecycle label alone is not proof of a sleeping pane.
 stop(8100)
 queue(8100)
 local previousLaunches, previousReads = launched, calls
 s.lifecycle = "sleeping"
 assert(#followups.project(cache, s, start + 8100).tasks == 0)
-local asleep = tick(8101)
-assert(asleep.counts.eligible == 0 and asleep.counts.follow == 0 and not cache.entries.a and launched == previousLaunches)
+tick(8101)
+assert(not cache.entries.a and launched == previousLaunches)
 s.lifecycle = "waking"
 tick(8102)
 s.lifecycle = "unknown"
 tick(8103)
 assert(calls == previousReads and not cache.entries.a)
-s.lifecycle = nil
+
+local function sleeper(snapshot: board.Session?): board.Session
+	local owners = { [12] = { file = "/sessions/a.jsonl", sleeping = true } }
+	return board.with_agents(if snapshot then { snapshot } else {}, {}, { [12] = "a" }, start + 8112,
+		false, nil, nil, owners)[1]
+end
+
+-- Matching snapshot: keep the provisional rule visible, but revoke the
+-- live lease and verify again before accepting any decision.
+s.lifecycle, s.pane = nil, 12
 stop(8110)
 queue(8110)
 tick(8111)
 assert(launched == previousLaunches + 1)
-local previousCancelled = cancelled
-s.lifecycle = "sleeping"
-tick(8112)
-assert(cancelled == previousCancelled + 1 and not cache.entries.a)
+local previousCancelled, beforeSleep = cancelled, calls
+s.live = false
+s = sleeper(s)
+local warm = tick(8112)
+assert(cancelled == previousCancelled + 1 and calls == beforeSleep + 1)
+assert(card(warm).group == "follow" and warm.counts.semanticPending == 0)
 finish({ "a" })
-assert(tick(8113).counts.semantic == 0 and not cache.entries.a)
+assert(tick(8113).counts.semantic == 0 and calls == beforeSleep + 1)
+pending({ result("act", 8110) })
+local function projected(at: number): board.Card
+	local fresh = followups.project(cache, s, start + at)
+	return card(board.build({ fresh }, p, cfg, start + at))
+end
+local sleepingAction = projected(8114)
+assert(sleepingAction.group == "act" and sleepingAction.run == "idle" and not sleepingAction.ask)
+marks.native = assert(board.task_mark(sleepingAction, "native", sleepingAction.tasks[1].revision, "resolve", start + 8114))
+
+-- No snapshot, no PID, no start or heartbeat. Reconstruct the rule on a
+-- cold Host and apply the existing mark by answer, not by feed timestamp.
+cache, worker, s = followups.new(), nil, sleeper(nil)
+assert(s.kind == "agent" and not s.started_at and not s.heartbeat and not s.backend_pid)
+tick(8120)
+local localRule = result("reply", 8110)
+localRule.hint.semantic, localRule.recap = nil, true
+pending({ localRule })
+local restored = card(tick(8121))
+assert(restored.tasks[1].manual and restored.tasks[1].status == "completed" and not restored.tasks[1].historical)
+assert(not s.heartbeat and #s.tasks == 0)
+local coldReads = calls
+s.since, s.since_s = "new-feed-time", start + 8122
+local stillClosed = projected(8122)
+marks.native = assert(board.task_mark(stillClosed, "native", stillClosed.tasks[1].revision, "reopen", start + 8122))
+assert(card(tick(8122)).group == "follow" and calls == coldReads)
+
+-- A cached decision comes back through the scanner, not a new dispatch.
+worker = classifier
+assert(#card(tick(8123)).tasks == 0 and calls == coldReads + 1)
+pending({ result("act", 8110) })
+local cached = tick(8124)
+assert(cached.counts.eligible == 1 and cached.counts.semantic == 1 and cached.counts.semanticPending == 0)
+assert(card(cached).group == "act" and card(cached).tasks[1].manual and not card(cached).tasks[1].historical)
+reminders.observe(r, cached, start + 8124, true, true)
+assert(#reminders.take(r, start + 8124, "client").notices == 0)
+assert(tick(8422).counts.semantic == 1 and calls == coldReads + 1 and launched == previousLaunches + 1)
+
+-- A changed pane, file or identity cannot borrow a projected task.
+local changed = table.clone(s)
+changed.pane = 13
+assert(#followups.project(cache, changed, start + 8422).tasks == 0)
+changed.pane, changed.session_file = 12, "/other/a.jsonl"
+assert(#followups.project(cache, changed, start + 8422).tasks == 0)
+local rejected = {}
+local overrides: { { [string]: any } } = {
+	{ native_eligible = false }, { tracking = true }, { tracking_mode = "actions" },
+	{ lifecycle = "waking" }, { lifecycle = "unknown" }, { pane = -1 }, { pane = 1.5 },
+	{ omp_id = "different" }, { session_file = "relative.jsonl" }, { session_file = "/sessions/a.txt" },
+}
+for _, override in overrides do
+	local invalid = table.clone(s)
+	for k, v in override do (invalid :: any)[k] = v end
+	assert(#followups.project(cache, invalid, start + 8422).tasks == 0)
+	table.insert(rejected, invalid)
+end
+followups.sync(followups.new(), rejected, p, true, start + 8422, function() error("unverified sleep read") end, worker)
+
+-- Quiet sleepers are revalidated on schedule. A torn/deleted log clears
+-- the overlay; activation between scan and dispatch revokes the job.
+tick(8423)
+assert(calls == coldReads + 2)
+pending({ { id = "a", recap = false } })
+assert(#projected(8424).tasks == 0)
+tick(8435)
+queue(8110)
+s.lifecycle = "waking"
+tick(8436)
+assert(not cache.entries.a and launched == previousLaunches + 1)
+s.lifecycle = "sleeping"
+tick(8437)
+queue(8110)
+assert(tick(8438).counts.semanticPending == 1 and launched == previousLaunches + 2)
+s.lifecycle = "unknown"
+tick(8439)
+assert(cancelled == previousCancelled + 2 and not cache.entries.a)
+finish({ "a" })
+s.lifecycle = "sleeping"
+tick(8440)
+s.pane = 13
+tick(8441)
+queue(8110)
+assert(#card(tick(8442)).tasks == 0 and launched == previousLaunches + 2)
+queue(8110)
+p.archived.a = true
+tick(8443)
+assert(not cache.entries.a and launched == previousLaunches + 2)
+p.archived.a = false
+
+-- Model permission changes invalidate a stale result without suppressing
+-- rules. Failure codes clear on a successful retry.
+tick(8450)
+worker = nil
+tick(8451)
+pending({ result("act", 8110) })
+assert(#card(tick(8452)).tasks == 0)
+pending({ localRule })
+assert(card(tick(8453)).group == "follow")
+worker = classifier
+tick(8454)
+localRule.semanticFailed, localRule.semanticFailure = true, "cache"
+pending({ localRule })
+local fallbackSleep = projected(8455)
+assert(fallbackSleep.group == "follow" and fallbackSleep.session.semantic_failure == "cache")
+tick(8754)
+pending({ result("act", 8110) })
+assert(projected(8755).session.semantic and not projected(8755).session.semantic_failure)
+
+-- A provider cooldown neither consumes nor restores the one paid retry.
+tick(9054)
+localRule.semanticFailure = "model"
+pending({ localRule })
+for _, at in { 9354, 9654 } do
+	tick(at)
+	assert(not localOnly)
+	localRule.semanticFailure = "quota"
+	pending({ localRule })
+	local cooldown = projected(at + 1)
+	assert(cooldown.group == "follow" and cooldown.session.semantic_failure == "quota")
+	local coolingReads = calls
+	tick(at + 299)
+	assert(calls == coolingReads)
+end
+tick(9954)
+assert(not localOnly)
+localRule.semanticFailure = "response"
+pending({ localRule })
+tick(10254)
+assert(localOnly)
+pending({ localRule })
+assert(projected(10255).group == "follow" and projected(10255).session.semantic_failure == "response")
+p.unavailable = true
+tick(10256)
+assert(not cache.entries.a and #projected(10256).tasks == 0)
+p.unavailable = nil
+tick(10257)
+tick(10258, false)
+pending({ result("act", 8110) })
+assert(not cache.entries.a and #projected(10259).tasks == 0)
 print("all passed")

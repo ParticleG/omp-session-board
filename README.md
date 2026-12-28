@@ -85,7 +85,7 @@ Standard (480 px), Wide (560 px), or Custom (320–720 px). The setting stays on
 even when its toolbar shows another host. The card fits within 90% of the window. Drag its
 lower-right corner to resize it until it closes. Long titles shorten before the **Go** button.
 
-**Follow up** is a suggestion, not a blocking request. For live, untracked omp sessions at rest, the
+**Follow up** is a suggestion, not a blocking request. For idle or sleeping untracked omp sessions, the
 host reads the end of the local session log, using omp's existing recap and suggested reply plus
 up to 520 characters from the final answer. It checks who should act, and can keep a question from
 an earlier turn across a resume or a routine agent message. It never sends a reply, starts a Writer
@@ -107,7 +107,9 @@ uncertain cases. Suggestions do not change the state of your session or mark a t
 
 The host caches up to 1,024 decisions by answer and model, not the excerpts, in the plugin data
 directory. Reopening the board does not reclassify cached answers. With no available model the
-board uses local rules, and retries a failed batch once after five minutes. On a Mac where only
+board uses local rules, and retries a failed batch once after five minutes. When the provider reports
+an exhausted quota, all sessions using that model share a cooldown. Cached results and local rules
+remain available. The board does not switch providers. On a Mac where only
 interactive zsh loads the provider environment, the local administrator can set
 `{\"interactiveZsh\":true}` in `semantic.json` in that directory; `\"enabled\":true` sets the initial
 choice for this host only. An explicit switch setting takes precedence.
@@ -126,8 +128,10 @@ the board to inspect the session; **Resume** is a separate action for exited ses
 
 On hosts with pane hibernation (on by default for idle omp and ACP chats on macOS and Linux
 in Tern 1.0.6), a sleeping omp pane is not an exited session. The board keeps outstanding
-decisions, reviews and next steps from available tracked snapshots in the counts. Sleeping
-sessions do not count as working. Opening the board, hovering and refreshing never wake them.
+decisions, reviews and next steps from available tracked snapshots in the counts. Local follow-ups
+can also read the last stopped turn of a uniquely identified sleeping pane without a board snapshot,
+including after a restart. The same opt-in and charges apply to lightweight analysis during sleep.
+Sleeping sessions do not count as working. Opening the board, hovering and refreshing never wake them.
 Choose **Wake and go** to wake the original pane and jump there, not start a second copy.
 The board waits for the host to confirm the same session file, pane and tab. A timeout or
 identity change stops the jump without marking a reply read. If ownership is uncertain,

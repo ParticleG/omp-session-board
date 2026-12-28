@@ -300,9 +300,17 @@ do
 			and synthetic.since == "sleep:8" and not synthetic.since_s and synthetic.pane == 8
 			and synthetic.title == "Ship" and synthetic.cwd == "/work/release" and synthetic.location == locations[8])
 	local listed = merge({}, { feed })
-	check("a sleeping pane with old feed activity is listed once and never scanned",
+	check("a unique sleeper can be checked without counting stale feed activity as work",
 		#listed == 1 and listed[1].since_s == feed.since and not listed[1].message and group_of(listed[1]) == "idle"
-			and board.build(listed, prefs(), SETTINGS, NOW).counts.eligible == 0)
+			and listed[1].native_eligible == true and board.build(listed, prefs(), SETTINGS, NOW).counts.eligible == 1)
+	local untracked = raw("abc", { tracking = false, activity = "done", live = false })
+	untracked.sessionFile, untracked.backend = file, { kind = "omp" }
+	check("an offline basic snapshot permits checks only for its own sleeping file",
+		merge({ parse(untracked) }, {})[1].native_eligible == true)
+	untracked.trackingMode = "actions"
+	check("a conflicting tracking scope is not eligible", not merge({ parse(untracked) }, {})[1].native_eligible)
+	untracked.trackingMode, untracked.live = "basic", true
+	check("a recent live backend conflicts with offline classification", not merge({ parse(untracked) }, {})[1].native_eligible)
 	check("an unverified inventory owner cannot synthesize a target",
 		#board.with_agents({}, { feed }, {}, NOW, true, locations, false, owners) == 0)
 
